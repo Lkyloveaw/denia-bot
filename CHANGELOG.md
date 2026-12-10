@@ -9,6 +9,9 @@
 - 管理面板 v2 基础（T1）：新增 Vue 3 + Vite + TypeScript SPA（`nonebot/web/`），FastAPI 直接托管构建产物；保留现有 12 套主题、背景上传与圆角，新增 7 组 12 入口、命令面板（⌘K/Ctrl+K）、自绘 Listbox/Combobox/Dialog/Drawer/Toast/Dropzone/ContextMenu、双区概览与 Bot 基本设置 6 页。未迁移页面暂时通过 `/legacy#<hash>` 访问，侧栏标“旧版”。
 - 管理面板新增只读概览接口 `GET /api/overview`：聚合 Bot 今日（连接、消息、回复、Token、告警）与服务器监控；分区独立降级，数据缺失显示 `—` 而不是伪造 0。
 - 管理面板新增公开元数据接口 `GET /api/meta`：版本、构建 commit/时间与功能开关；不包含密钥。
+- 管理面板 v2 运维可信（T2）：新增 `/status` 运行状态页（Bot/QQ/SnowLuma/RAG/解析缓存、主机资源、重启控制）与 `/logs` 日志页（运行日志 SSE + 轮询回退、只读沟通日志筛选）；新增 `/tools/plugins` 参数页，对 5 个 `.env` 型插件提供 schema、严格校验、版本冲突、0600 备份与原子写入。启用/停用开关仍保留旧版入口。
+- 面板更新改为受控 supervisor：预检/停止/备份/fast-forward/依赖/迁移/启动/健康与版本校验，失败自动回滚并持久化 `nonebot/data/update_state.json`；新增 `/api/version` 版本握手，健康接口携带版本但不暴露 `start_token`。
+- 面板新增只读沟通日志 `GET /api/conversations` 与运行日志 `GET /api/logs/stream`；沟通日志不复制消息正文，数据库缺失时局部降级。
 - 面板 v2 构建产物 `nonebot/web/dist` 与 `contract.json` 提交入库；CI 校验构建后无 diff，生产环境不依赖 Node。
 - 链接解析：管理面板支持导入浏览器扩展导出的 Netscape `cookies.txt`。B 站沿用现有导入接口，其他含 `cookies` 字段的平台使用通用 `POST /api/parser/cookies`；按目标平台域名过滤、保留 `#HttpOnly_`、丢弃过期项、拒绝超过 32 KiB 的文件，并原子写入 `data/media_parser/cookies/<platform>_cookies.txt`（POSIX 0600）以便运行中的解析器按 mtime 重载，无需重启机器人。B 站凭据模板与小红书等动态凭据区都增加了文件选择入口。
 

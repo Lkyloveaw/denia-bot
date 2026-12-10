@@ -557,6 +557,14 @@ journalctl -u qqbot -n 80 --no-pager | grep -i epic
 - Windows 下次运行 `启动所有` 时会读取 `nonebot/data/plugins.json`，关闭 gsuid 后不再拉起 gsuid_core。
 - 修改后需重启机器人；数据库和私有配置不会被清理。
 
+## 8.9.2 T2 运维可信（面板 v2）
+
+- **运行状态** `/status`：Bot/QQ/SnowLuma/RAG/解析缓存、重启控制、主机 CPU/内存/磁盘/负载/运行时长、系统信息与最近事件。两个数据源分别降级，任一失败不会清空另一区。
+- **日志与更新** `/logs`：运行日志读取（白名单来源、tail、搜索、复制/下载）与 SSE 实时增量；SSE 断线自动回退轮询。沟通日志只读打开 `nonebot/data/db.sqlite3` 的 `muicebot_msg`，按人格/群聊/私聊/关键词筛选，不复制消息正文，凭据形态自动打码；数据库缺失时显示不可用原因。
+- **插件参数** `/tools/plugins`：对 5 个 `.env` 型 pilot 插件（引用修复、提示词隔离、图片理解、昵称保护、引用 @ 计数）提供 schema、严格类型/范围校验、版本冲突检测、0600 备份与原子写入。保存后需重启机器人；其他插件在页面标记为专用面板管理或无可配置参数。启用/停用插件仍从本页的「旧版管理」入口进入。
+- **受控更新**：`POST /api/update` 现在走 supervisor 状态机：预检 → 停止 → 备份 `nonebot/data` 与 `configs/` → fast-forward → 依赖安装（仅锁文件变化）→ 迁移（仅迁移脚本变化）→ 启动 → 健康/版本校验；失败回滚并持久化 `nonebot/data/update_state.json`。`GET /api/version` 返回面板、Bot 健康与 Git 信息，不返回 `start_token`。
+- 更新仍要求工作区干净且只允许 fast-forward；自动停止/安装/迁移只在对应平台工具存在时执行。失败状态在页面刷新后仍可见，不会把半更新显示为成功。
+
 ## 8.10 B站动态订阅
 
 面板「B站动态订阅」展示每个群聊 / 私聊订阅了哪些 UP 主、订阅时间、最近检查时间与投递计数，并可增删「接收目标」；接收目标写入 `.env` 的 `BILI_TARGETS`，重启机器人生效。增删订阅仍然只在会话里做。数据来自机器人持有的 `nonebot/data/bilibili_dynamic/state.sqlite3`，面板以只读 URI（`mode=ro`）打开同一文件，不写库、不触发抓取或投递；机器人正在写入时最多等 2 秒，超时提示稍后刷新。
@@ -670,6 +678,8 @@ sudo systemctl start qqbot qqbot-dashboard
 ```
 
 先停 qqbot/面板再跑安装脚本，避免迁移和 pip 安装与正在使用的进程并发；SnowLuma 容器可以保持运行。`install.sh` 会按 `requirements.lock` 的摘要判断是否需要更新 `.venv`，并重装 systemd 单元；不覆盖已有的 `.env`、模型/人格配置和 SnowLuma 数据。手动排查时也可以继续用 `cd /opt/qqbot/nonebot && ../.venv/bin/python migrate_db.py upgrade`。
+
+面板「日志与更新」里的受控更新会执行同一顺序（预检 → 停止 → 备份 → fast-forward → 依赖/迁移 → 启动 → 健康/版本校验），失败自动恢复旧检出与备份，状态写入 `nonebot/data/update_state.json`。生产环境仍建议在维护窗口先停服务、保留终端回滚路径；面板更新不能绕过本地改动/非快进保护。
 
 **禁止把下载的 zip/tar 解压覆盖到旧检出。** 覆盖不会删除旧检出里已从仓库移除的文件，`git status` / `git diff` 失去可比对基线，示例配置和旧数据还可能盖掉真实文件。需要全新目录时：
 
