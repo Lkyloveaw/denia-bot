@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在保留现有 FastAPI API、鉴权和数据的前提下，交付可构建、可测试的 Vue 3 SPA 外壳：自绘控件、3 套主题、7 组导航、概览双区、Bot 基本设置 6 页迁移，未迁移页面通过 `/legacy` 保持可达。
+**Goal:** 在保留现有 FastAPI API、鉴权和数据的前提下，交付可构建、可测试的 Vue 3 SPA 外壳：自绘控件、现有 12 套主题、7 组导航、概览双区、Bot 基本设置 6 页迁移，未迁移页面通过 `/legacy` 保持可达。
 
 **Architecture:** 前端源码在 `nonebot/web/`，构建产物 `nonebot/web/dist/` 提交入库；`dashboard.py` 托管 `/`、`/assets/*` 与 `/legacy`。hash 路由 + 旧 hash 归一化保留深链接；导航/页面关系由 `navigation.json`、`pages.json` 生成 `contract.json`，pytest 只读契约文件做布局门禁，不 import 重后端模块。
 
@@ -13,7 +13,7 @@
 ## Preconditions（T0 退出检查）
 
 - [ ] 设计文档已补交，或维护者书面批准总体方案第 2、3、5 节作为设计决议。
-- [ ] 第 8 节 8 个待决策已确认，至少确认：IA、3 套主题、`dist` 入库、旧主题映射。
+- [ ] 维护者问答已确认：IA、12 套主题保留、`dist` 入库、沟通日志管理员只读、图片预算口径、暖场默认、可选扩展范围。
 - [ ] 子 issue 01/02 已创建并挂到 #100；本计划链接写进两个 issue。
 - [ ] 当前 `origin/main` 基线为 `8941d5c` 或更新；分支从最新 `origin/main` 创建。
 
@@ -21,7 +21,7 @@
 
 - 不修改现有 API 的请求/响应语义；新增字段只能追加，不能改名/删除。
 - 新面板用户流程不出现原生 `confirm/prompt/alert`；不使用原生 `<select>` 外观；所有控件键盘可操作。
-- 3 套主题 × 亮/暗；主题文件只允许 CSS 变量，不允许布局属性。
+- 保留现有 12 套 skin + 亮/暗；每套逐页验证；布局型 skin 允许作用域规则，但新页面在所有 skin 下不得横向溢出。
 - 正文最小 12px，提示最小 13px；长帮助默认折叠。
 - 1440/1024/390 逐页无横向溢出；深链接、前进/后退可用；未知 hash 回退概览。
 - `nonebot/web/dist` 与 `contract.json` 提交入库；CI 必须验证构建后无 diff。
@@ -32,7 +32,7 @@
 ## Review Focus
 
 1. **构建物一致性**：改源码未重建 `dist`、`contract.json` 未更新、hash 文件名不匹配。期望：CI `git diff --exit-code` 失败；`/assets/*` 返回 404 而不是旧缓存。
-2. **旧链接与旧主题**：`/#persona` 直达、localStorage 里旧 skin、服务器旧预设。期望：全部归一化到新路由/`paper`，背景上传不丢。
+2. **旧链接与 12 套主题**：`/#persona` 直达、localStorage 里旧 skin、服务器旧预设。期望：12 个 skin 名称继续有效，切换不白屏、不横向溢出，背景上传/圆角不丢。
 3. **接口失败**：`/api/overview` 的 bot/today/server 任一区失败。期望：该区显示“暂不可用”，其他区仍渲染；不出现伪造的 0/曲线。
 4. **自绘控件键盘/焦点**：Tab 进入、方向键选择、Esc 关闭、焦点回退、遮罩后不可聚焦。期望：组件测试 + Playwright 键盘路径全绿。
 5. **legacy 泄漏**：T1 结束后仍有入口把用户送到旧页面且没有提示。期望：契约标记 `legacy`；侧栏显示“旧版”标记；发布门禁检查 legacy 数量。
@@ -53,7 +53,7 @@ nonebot/web/
     router/index.ts / router/legacy-hash.ts
     api/client.ts / api/types.ts / api/session.ts
     stores/session.ts / stores/theme.ts
-    design/tokens.css / design/typography.css / design/themes/{paper,shader,academia}.css
+    design/tokens.css / design/typography.css / design/skins/{default,macos,neumorphism,ghibli,watercolor,photo,korean,shader,holy,scandi,liquid,academia}.css / design/skins/index.ts
     components/ui/{AppButton,AppField,AppSwitch,Listbox,Combobox,Dialog,Drawer,ToastHost,Dropzone,ContextMenu,AppTable,EmptyState,StatusDot}.vue
     components/shell/{Sidebar,NavGroup,PageHeader,CommandPalette,ThemePicker,Footer}.vue
     components/onboarding/BasicsGuide.vue
@@ -249,53 +249,47 @@ git commit -m "feat(panel): serve built Vue SPA with meta and legacy routes"
 
 ---
 
-### Task 2: 设计 token、3 套主题、旧 skin 迁移
+### Task 2: 设计 token、12 套 skin 兼容、主题存储
 
 **Files:**
-- Create: `nonebot/web/src/design/tokens.css`、`typography.css`、`themes/paper.css`、`themes/shader.css`、`themes/academia.css`、`src/design/theme-contract.json`、`src/stores/theme.ts`、`src/components/shell/ThemePicker.vue`
+- Create: `nonebot/web/src/design/tokens.css`、`typography.css`、`design/skins/{default,macos,neumorphism,ghibli,watercolor,photo,korean,shader,holy,scandi,liquid,academia}.css`、`design/skins/index.ts`、`src/design/theme-contract.json`、`src/stores/theme.ts`、`src/components/shell/ThemePicker.vue`
 - Test: `nonebot/web/tests/unit/theme.spec.ts`
 
 **Interfaces:**
-- Produces: `ThemeId = 'paper' | 'shader' | 'academia'`；`Mode = 'light' | 'dark' | 'system'`；`applyTheme({theme, mode})`；`migrateLegacyTheme(raw): {theme, mode}`。
-- Token 契约：`theme-contract.json` 列出必填变量；主题文件必须为 `:root` 和 `[data-theme="dark"]` 定义全部变量。
-- 旧映射：`paper ← default/korean/scandi/macos/neumorphism/ghibli/watercolor/photo/holy`；`shader ← shader/liquid`；`academia ← academia`。
+- Produces: `ThemeId = 'default' | 'macos' | 'neumorphism' | 'ghibli' | 'watercolor' | 'photo' | 'korean' | 'shader' | 'holy' | 'scandi' | 'liquid' | 'academia'`；`Mode = 'light' | 'dark' | 'system'`；`SKINS` 列表；`applyTheme({theme, mode})`；`migrateLegacyTheme(raw): {theme, mode}`。
+- Token 契约：`theme-contract.json` 列出必填变量；每套 skin 文件必须包含 `[data-skin="<id>"]` 和 `[data-skin="<id>"][data-theme="dark"]` 两块，并定义全部变量。
+- 兼容：旧 key `qqbot.dashboard.appearance.v1` 的 `skin` 名称原样保留；未知 skin 回退 `default`；`mode` 保留；背景/圆角/上传字段原样保留。
+- 布局型 skin 允许作用域内的布局/滤镜规则，但选择器必须包含 `[data-skin="<id>"]`，不得修改全局 shell 骨架。
 
 - [ ] **Step 1: 写失败测试**
 
 ```ts
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { migrateLegacyTheme } from '../../src/stores/theme'
+import { SKINS, migrateLegacyTheme } from '../../src/stores/theme'
 
-const themes = ['paper', 'shader', 'academia'] as const
+const skins = ['default','macos','neumorphism','ghibli','watercolor','photo','korean','shader','holy','scandi','liquid','academia'] as const
 
 describe('theme contract', () => {
-  it('every theme defines every required token in light and dark', () => {
+  it('has all 12 skins with required tokens in light and dark', () => {
     const required = JSON.parse(readFileSync('src/design/theme-contract.json', 'utf8')) as string[]
-    for (const theme of themes) {
-      const css = readFileSync(`src/design/themes/${theme}.css`, 'utf8')
+    expect(SKINS.map((skin) => skin.id)).toEqual([...skins])
+    for (const skin of skins) {
+      const css = readFileSync(`src/design/skins/${skin}.css`, 'utf8')
+      expect(css, `${skin} missing data-skin selector`).toContain(`[data-skin="${skin}"]`)
+      expect(css, `${skin} missing dark selector`).toContain(`[data-skin="${skin}"][data-theme="dark"]`)
       for (const token of required) {
-        expect(css, `${theme} missing ${token}`).toContain(`${token}:`)
+        expect(css, `${skin} missing ${token}`).toContain(`${token}:`)
       }
-      expect(css).toContain('[data-theme="dark"]')
     }
   })
 
-  it('theme files do not contain layout properties', () => {
-    const forbidden = /\b(display|grid-template|position|width|height|margin|padding|top|left|right|bottom)\s*:/
-    for (const theme of themes) {
-      const css = readFileSync(`src/design/themes/${theme}.css`, 'utf8')
-      expect(css).not.toMatch(forbidden)
-    }
-  })
-
-  it('maps legacy skins without losing mode', () => {
-    expect(migrateLegacyTheme({skin: 'korean', mode: 'dark'})).toEqual({theme: 'paper', mode: 'dark'})
-    expect(migrateLegacyTheme({skin: 'shader', mode: 'system'})).toEqual({theme: 'shader', mode: 'system'})
-    expect(migrateLegacyTheme({skin: 'liquid', mode: 'light'})).toEqual({theme: 'shader', mode: 'light'})
-    expect(migrateLegacyTheme({skin: 'academia'}).theme).toBe('academia')
-    expect(migrateLegacyTheme({skin: 'unknown-theme'}).theme).toBe('paper')
-    expect(migrateLegacyTheme(null)).toEqual({theme: 'paper', mode: 'system'})
+  it('keeps legacy skin identity and mode', () => {
+    expect(migrateLegacyTheme({skin: 'holy', mode: 'dark'})).toEqual({theme: 'holy', mode: 'dark'})
+    expect(migrateLegacyTheme({skin: 'liquid', mode: 'light'})).toEqual({theme: 'liquid', mode: 'light'})
+    expect(migrateLegacyTheme({skin: 'unknown-theme'}).theme).toBe('default')
+    expect(migrateLegacyTheme({skin: 'unknown-theme', mode: 'dark'})).toEqual({theme: 'default', mode: 'dark'})
+    expect(migrateLegacyTheme(null)).toEqual({theme: 'default', mode: 'system'})
   })
 
   it('keeps body and hint text at or above the minimum sizes', () => {
@@ -315,19 +309,20 @@ Expected: FAIL，模块/文件不存在。
 
 - [ ] **Step 3: 实现**
 
-- `tokens.css` 定义非颜色 token：字号、间距、圆角、控件高度、动效时长；`themes/*.css` 只定义颜色/阴影/背景变量和 `color-scheme`。
+- `tokens.css` 定义基础颜色和字号、间距、圆角、控件高度、动效时长；`skins/*.css` 定义各 skin 的颜色/阴影/背景/滤镜，以及作用域内的布局规则。
 - `typography.css`：`body` 15px；`.text-small` 12px；`.text-hint` 13px；`.prose` 最大行宽 72ch。
-- `theme.ts`：
+- `skins/index.ts` 导出 `SKINS`（12 个 `{id,label}`）和 `SKIN_IDS`；`theme.ts`：
   ```ts
-  export type ThemeId = 'paper' | 'shader' | 'academia'
+  export type ThemeId = (typeof SKIN_IDS)[number]
   export type Mode = 'light' | 'dark' | 'system'
-  export const LEGACY_SKINS: Record<string, ThemeId> = { ... }
+  export const SKINS: ReadonlyArray<{id: ThemeId; label: string}>
   export function migrateLegacyTheme(raw: unknown): { theme: ThemeId; mode: Mode }
   export function applyTheme(state: { theme: ThemeId; mode: Mode }): void
   ```
-  `applyTheme` 设置 `document.documentElement.dataset.theme`（解析 system 后为 light/dark）与 `dataset.skin`（theme id），并写 `localStorage['dashboard.theme.v2']`。
-- 读取旧 key `qqbot.dashboard.appearance.v1`（旧面板 `appearanceBoot` 使用）只在没有新 key 时执行；迁移后写新 key，不删除旧 key（回滚用）。旧值里 `skin`/`mode` 交给 `migrateLegacyTheme`，背景/上传字段原样保留到新状态，等外观页迁移时再应用。
-- `ThemePicker.vue`：3 个主题卡片 + 亮/暗/系统三态；键盘可选；使用 `Listbox` 或原生 radio 外观自绘（Task 3 后替换）。
+  `applyTheme` 设置 `document.documentElement.dataset.theme`（解析 system 后为 light/dark）与 `dataset.skin`，并写 `localStorage['dashboard.theme.v2']`。
+- 从 `nonebot/dashboard.html` 的现有 skin 规则迁移样式：保留 `[data-skin]` 选择器，改写旧 `.card`/`.sidebar` 选择器到新 shell 类名；布局型 skin 的规则必须带 `[data-skin="<id>"]` 前缀。不要删除原文件，T4 删 legacy 时再清理。
+- 读取旧 key `qqbot.dashboard.appearance.v1` 只在没有新 key 时执行；迁移后写新 key，不删除旧 key（回滚用）。旧值里 `skin`/`mode` 交给 `migrateLegacyTheme`，背景/上传/圆角字段原样保留到新状态。
+- `ThemePicker.vue`：12 个主题卡片（可搜索/分组）+ 亮/暗/系统三态；键盘可选；使用 `Listbox` 或原生 radio 外观自绘（Task 3 后替换）。
 
 - [ ] **Step 4: 运行通过**
 
@@ -338,7 +333,7 @@ Expected: PASS。
 
 ```bash
 git add nonebot/web/src/design nonebot/web/src/stores/theme.ts nonebot/web/src/components/shell/ThemePicker.vue nonebot/web/tests/unit/theme.spec.ts
-git commit -m "feat(panel): add three token-only themes with legacy migration"
+git commit -m "feat(panel): add token base and all twelve skin styles"
 ```
 
 ---
@@ -536,10 +531,15 @@ def test_no_native_dialogs_or_selects_in_v2_sources():
     assert offenders == []
 
 
-def test_theme_files_only_declare_tokens():
-    forbidden = re.compile(r'\b(display|position|width|height|margin|padding|grid-template)\s*:')
-    for path in (SRC / 'design' / 'themes').glob('*.css'):
-        assert not forbidden.search(path.read_text(encoding='utf-8')), path
+def test_all_twelve_skins_have_token_entries():
+    required = json.loads((SRC / 'design' / 'theme-contract.json').read_text(encoding='utf-8'))
+    skins = ['default','macos','neumorphism','ghibli','watercolor','photo','korean','shader','holy','scandi','liquid','academia']
+    for skin in skins:
+        css = (SRC / 'design' / 'skins' / f'{skin}.css').read_text(encoding='utf-8')
+        assert f'[data-skin="{skin}"]' in css
+        assert f'[data-skin="{skin}"][data-theme="dark"]' in css
+        for token in required:
+            assert token in css, (skin, token)
 
 
 def test_cutover_has_no_legacy_when_release_flag_is_set():
@@ -1120,7 +1120,7 @@ Expected: FAIL，配置/页面不存在。
 
 - `playwright.config.ts`：3 个项目、`webServer` 用 `npm run preview -- --port 4173`；`use.baseURL='http://127.0.0.1:4173'`。
 - 键盘用例：Tab 到侧栏、Enter 打开页面、Ctrl/Cmd+K 打开命令面板、Esc 关闭、焦点回退。
-- 主题用例：3 套 × 亮/暗切换后无 console error、无横向溢出。
+- 主题用例：12 套 × 亮/暗切换后无 console error、无横向溢出；布局型 skin 下概览和 Bot 设置仍可用。
 - `docs/OPERATIONS.md` 增加“面板 v2 开发/构建/测试”小节；`CHANGELOG.md` 的 `[未发布] / 新增` 写用户可见变化。
 - PR 描述包含：变更、验证命令与结果、未验证项、legacy 清单。
 
@@ -1154,7 +1154,7 @@ git commit -m "test(panel): add Playwright matrix and v2 documentation"
 ## 验收清单（T1 退出）
 
 - [ ] `/` 返回构建后的 SPA，`/legacy` 返回旧页面并带返回链接。
-- [ ] 3 套主题 × 亮/暗可切换；旧 skin/预设映射不白屏；背景上传不丢。
+- [ ] 现有 12 套 skin × 亮/暗可切换；旧 skin/预设继续有效；背景上传/圆角不丢。
 - [ ] 7 组 12 入口可导航；命令面板 Ctrl/Cmd+K 可用；移动端抽屉可用。
 - [ ] 概览双区渲染；任一接口失败时该区降级，另一区正常。
 - [ ] 组件 gallery `/dev/components` 可访问；生成入口占位显示“后端模型未装配”且按钮禁用。
