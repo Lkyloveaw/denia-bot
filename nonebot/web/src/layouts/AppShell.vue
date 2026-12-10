@@ -15,6 +15,15 @@ const paletteOpen = ref(false)
 
 const title = computed(() => String(route.meta.title ?? '概览'))
 const routeName = computed(() => String(route.name ?? 'overview'))
+const groupLabel = computed(() => {
+  const direct = groups.find((group) =>
+    group.items.some((item) => item.route === routeName.value),
+  )?.label
+  if (direct) return direct
+  if (routeName.value.startsWith('bot.')) return '对话'
+  if (routeName.value.startsWith('tools.')) return '工具'
+  return ''
+})
 const descriptions: Record<string, string> = {
   'bot.info': '名称、版本与基础显示；保存后立即生效。',
   'bot.persona': '从预设模板加载人格，或直接编辑 current.jinja2。',
@@ -48,6 +57,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
+  <div id="bgLayer" aria-hidden="true" />
   <div class="shell">
     <div v-if="navOpen" class="overlay nav-overlay" @click="navOpen = false" />
     <Sidebar

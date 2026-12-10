@@ -12,6 +12,7 @@ const emit = defineEmits<{ 'toggle-nav': [] }>()
   <header class="page-head">
     <div class="head-left">
       <button
+        id="nav-toggle"
         type="button"
         class="btn nav-toggle"
         aria-label="打开导航"
