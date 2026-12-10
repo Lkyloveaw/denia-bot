@@ -37,13 +37,22 @@
       "items": [
         {
           "id": "dialog-memory",
-          "label": "对话与记忆",
+          "label": "记忆",
           "icon": "◈",
-          "route": "dialog",
+          "route": "memory",
+          "status": "v2",
+          "keywords": [
+            "记忆"
+          ]
+        },
+        {
+          "id": "dialog-topics",
+          "label": "群话题",
+          "icon": "◈",
+          "route": "topics",
           "status": "legacy",
           "legacyHash": "#memory",
           "keywords": [
-            "记忆",
             "群话题"
           ]
         },
@@ -98,8 +107,7 @@
           "label": "表情包",
           "icon": "☺",
           "route": "memes",
-          "status": "legacy",
-          "legacyHash": "#memes",
+          "status": "v2",
           "keywords": [
             "贴纸",
             "表情"
@@ -264,14 +272,6 @@
       "nav": "secondary"
     },
     {
-      "id": "dialog",
-      "path": "/legacy#memory",
-      "title": "对话与记忆",
-      "status": "legacy",
-      "legacyHash": "#memory",
-      "nav": "primary"
-    },
-    {
       "id": "logs",
       "path": "/logs",
       "title": "日志与更新",
@@ -281,10 +281,18 @@
     },
     {
       "id": "memes",
-      "path": "/legacy#memes",
+      "path": "/memes",
       "title": "表情包",
-      "status": "legacy",
-      "legacyHash": "#memes",
+      "page": "pages/content/MemesPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "memory",
+      "path": "/memory",
+      "title": "记忆",
+      "page": "pages/dialog/MemoryPage.vue",
+      "status": "v2",
       "nav": "primary"
     },
     {
@@ -350,6 +358,14 @@
       "page": "pages/tools/PluginsPage.vue",
       "status": "v2",
       "nav": "secondary"
+    },
+    {
+      "id": "topics",
+      "path": "/legacy#memory",
+      "title": "群话题",
+      "status": "legacy",
+      "legacyHash": "#memory",
+      "nav": "primary"
     }
   ]
 }

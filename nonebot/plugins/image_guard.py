@@ -47,6 +47,7 @@ try:
 except ImportError:  # 不是从 nonebot\ 目录启动的，把工程根补进 sys.path
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import image_logic as il
+import media_budget as mb
 
 __plugin_meta__ = PluginMetadata(
     name="image_guard",
@@ -74,6 +75,10 @@ def _int(name: str, default: int, low: int, high: int) -> int:
     except Exception:  # noqa: BLE001
         return default
     return max(low, min(high, value))
+
+
+def daily_limit_value() -> int:
+    return _int('media_daily_limit', mb.DEFAULT_LIMIT, 1, 1000)
 
 
 def _muice_files_root() -> Optional[Path]:
@@ -191,6 +196,29 @@ async def prepare(message: ChatMessage) -> None:
     count = il.keep_images_only(message.resources, max_count)
     if count == 0:
         return
+
+    daily_limit = daily_limit_value()
+    try:
+        budget = mb.consume(count, limit=daily_limit)
+    except OSError:
+        logger.exception('[image] 预算状态写入失败，本轮图片已省略以免绕过上限')
+        message.resources = []
+        message.message = f'{(message.message or "").strip()} （图片预算状态不可用，本轮图片已省略）'.strip()
+        return
+    granted = int(budget.get('granted', count))
+    if granted < count:
+        message.resources = message.resources[:granted]
+        denied = count - granted
+        note = (
+            '（今日图片预算已用完，本轮图片已省略）'
+            if granted == 0
+            else f'（今日图片预算仅剩 {granted} 张，已省略 {denied} 张）'
+        )
+        message.message = f'{(message.message or "").strip()} {note}'.strip()
+        logger.info('[image] 每日预算 %s/%s，本轮省略 %s 张', budget['status']['used'], daily_limit, denied)
+        count = granted
+        if count == 0:
+            return
 
     files_root = _muice_files_root()
     normalized = 0

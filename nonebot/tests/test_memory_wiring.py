@@ -421,6 +421,28 @@ class MemoryWiringTest(unittest.TestCase):
             described = plugin.memory.describe_user(plugin.memory.DEFAULT_PATH, '1')
             self.assertEqual(described['memories'][0]['observation_count'], 2)
 
+    def test_group_extraction_persists_scope_id(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / 'tests') as folder:
+            old = plugin.memory.DEFAULT_PATH
+            old_embed = plugin._embed
+            plugin.memory.DEFAULT_PATH = Path(folder) / 'memory.sqlite3'
+            try:
+                async def fake_embed(_text):
+                    return [1.0, 0.0]
+                plugin._embed = fake_embed
+                origin = {'group_id': '123', 'bot_id': '1000', 'origin_ts': 1000,
+                          'participants': ['2']}
+                version = plugin.memory.revision(plugin.memory.DEFAULT_PATH, '1')
+                fake = FakeCompletions(extraction='{"memories":["群友喜欢猫"]}')
+                with patch.object(plugin.model_dispatch, 'complete', side_effect=fake.create):
+                    asyncio.run(plugin._extract('1', '群友喜欢猫', 'group', version,
+                                                origin=origin, event_id='e1'))
+                rows = plugin.memory.list_memories(plugin.memory.DEFAULT_PATH, '1')
+                self.assertEqual(rows[0]['scope_id'], '123')
+            finally:
+                plugin.memory.DEFAULT_PATH = old
+                plugin._embed = old_embed
+
     def test_group_session_origin_survives_prompt_guard(self):
         with _memory_env():
             async def fake_embed(_text):

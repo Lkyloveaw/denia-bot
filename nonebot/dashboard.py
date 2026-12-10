@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 import appearance_panel
 import app_version
+import assistant_panel
 import bilibili_panel
 import bot_updater
 import bot_identity
@@ -28,6 +29,7 @@ import dashboard_onboarding
 import meme_logic
 import meme_catalog
 import memory_logic as memory
+import memory_settings
 import model_chat
 import model_pref_panel
 import group_topics_logic as topics
@@ -42,6 +44,7 @@ import disaster_render as disaster_render_mod
 import render_settings
 import disaster_store as disaster_store_mod
 import log_viewer
+import media_budget
 import master_settings
 import parser_credentials
 import parser_settings
@@ -91,8 +94,14 @@ def onboarding_path() -> Path:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
-    await xhs_login.close()
+    assistant_worker = assistant_panel.start_worker()
+    try:
+        yield
+    finally:
+        try:
+            await assistant_panel.stop_worker(assistant_worker)
+        finally:
+            await xhs_login.close()
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -525,6 +534,21 @@ async def update_meme_metadata(req: Request):
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.post('/api/memes/metadata/batch')
+async def update_meme_metadata_batch(req: Request):
+    mutate(req)
+    try:
+        body = await req.json()
+    except Exception as exc:
+        raise HTTPException(400, '请求体不是合法 JSON') from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是对象')
+    try:
+        return {'images': meme_library.set_metadata_many(body.get('items'))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.post('/api/memes/image')
 async def upload_meme_image(req: Request, category: str, tags: str | None = None, weight: float | None = None):
     mutate(req)
@@ -532,7 +556,7 @@ async def upload_meme_image(req: Request, category: str, tags: str | None = None
     async for chunk in req.stream():
         content.extend(chunk)
         if len(content) > meme_logic.MAX_IMAGE_BYTES:
-            raise HTTPException(413, '图片大小须在 5 MB 以内')
+            raise HTTPException(413, '图片大小须在 20 MB 以内')
     payload = bytes(content)
     try:
         def save_upload():
@@ -617,7 +641,7 @@ def meta():
         'version': app_version.VERSION,
         'package_version': app_version.PACKAGE_VERSION,
         'build': build if isinstance(build, dict) else {},
-        'features': {'assistant': False, 'files': False, 'image_gen': False, 'tts': False},
+        'features': {'assistant': True, 'files': False, 'image_gen': False, 'tts': False},
     }
 
 
@@ -805,6 +829,17 @@ async def overview(req: Request):
         live = None
     return overview_service.snapshot(root=ROOT, bot=bot, server=live)
 
+@app.get('/api/media/budget')
+def media_budget_status(req: Request):
+    authorized(req)
+    try:
+        from plugins import image_guard
+        limit = image_guard.daily_limit_value()
+    except Exception:
+        limit = media_budget.DEFAULT_LIMIT
+    return media_budget.status(limit=limit)
+
+
 @app.get('/api/bot-status')
 async def bot_status(req: Request):
     authorized(req)
@@ -964,6 +999,71 @@ async def set_plugin_settings(req: Request):
             if service.get('warning'):
                 saved['warning'] = service['warning']
     return saved
+
+@app.get('/api/memory/settings')
+def memory_settings_view(req: Request):
+    authorized(req)
+    return {'settings': memory_settings.load()}
+
+
+@app.post('/api/memory/settings')
+async def save_memory_settings(req: Request):
+    mutate(req)
+    try:
+        body = await req.json()
+    except Exception as exc:
+        raise HTTPException(400, '请求体不是合法 JSON') from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是对象')
+    values = body.get('settings', body)
+    if not isinstance(values, dict):
+        raise HTTPException(400, '记忆设置必须是对象')
+    try:
+        saved = memory_settings.save({**memory_settings.load(), **values})
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        log.warning('记忆设置保存失败', exc_info=True)
+        raise HTTPException(503, '记忆设置无法保存')
+    return {'settings': saved}
+
+
+@app.post('/api/memory/meta')
+async def save_memory_meta(req: Request):
+    mutate(req)
+    try:
+        body = await req.json()
+    except Exception as exc:
+        raise HTTPException(400, '请求体不是合法 JSON') from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是对象')
+    uid = str(body.get('user', ''))
+    if not uid.isdigit():
+        raise HTTPException(400, '用户号无效')
+    try:
+        memory_id = int(body.get('id'))
+    except (TypeError, ValueError):
+        raise HTTPException(400, '记忆编号无效') from None
+    kind = body.get('kind', 'fact')
+    scope_id = body.get('scope_id', '')
+    confidence = body.get('confidence', 0.8)
+    if kind not in ('fact', 'impression'):
+        raise HTTPException(400, '记忆类型无效')
+    if not isinstance(scope_id, str) or (scope_id and scope_id != 'private' and not scope_id.isdigit()):
+        raise HTTPException(400, '记忆范围无效')
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+        raise HTTPException(400, '置信度须在 0 到 1 之间')
+    try:
+        changed = memory.set_memory_meta(
+            memory.DEFAULT_PATH, uid, memory_id,
+            kind=kind, scope_id=scope_id, confidence=float(confidence),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not changed:
+        raise HTTPException(404, '记忆不存在')
+    return {'ok': True}
+
 
 @app.get('/api/user/{uid}')
 def user(uid: str, req: Request):
@@ -1844,6 +1944,7 @@ async def set_superusers(req: Request):
 
 app.include_router(game_event_panel.router(authorized, mutate))
 
+assistant_panel.register(app, authorized=authorized, mutate=mutate)
 appearance_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 theme_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 bilibili_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)

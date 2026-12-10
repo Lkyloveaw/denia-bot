@@ -93,7 +93,7 @@ async def fetch_media(bot, segment):
                 async for part in response.aiter_bytes():
                     data.extend(part)
                     if len(data) > meme_logic.MAX_IMAGE_BYTES:
-                        raise ValueError('图片超过 5 MB')
+                        raise ValueError(f'图片超过 {meme_logic.MAX_IMAGE_BYTES // (1024 * 1024)} MB')
                 return bytes(data)
     raise ValueError('图片重定向次数过多')
 
