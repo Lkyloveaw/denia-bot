@@ -29,6 +29,7 @@ import dashboard_onboarding
 import meme_logic
 import meme_catalog
 import memory_logic as memory
+import memory_settings
 import model_chat
 import model_pref_panel
 import group_topics_logic as topics
@@ -978,6 +979,62 @@ async def set_plugin_settings(req: Request):
             if service.get('warning'):
                 saved['warning'] = service['warning']
     return saved
+
+@app.get('/api/memory/settings')
+def memory_settings_view(req: Request):
+    authorized(req)
+    return {'settings': memory_settings.load()}
+
+
+@app.post('/api/memory/settings')
+async def save_memory_settings(req: Request):
+    mutate(req)
+    body = await req.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是对象')
+    values = body.get('settings', body)
+    try:
+        saved = memory_settings.save(values)
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(503, '记忆设置无法保存')
+    return {'settings': saved}
+
+
+@app.post('/api/memory/meta')
+async def save_memory_meta(req: Request):
+    mutate(req)
+    body = await req.json()
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是对象')
+    uid = str(body.get('user', ''))
+    if not uid.isdigit():
+        raise HTTPException(400, '用户号无效')
+    try:
+        memory_id = int(body.get('id'))
+    except (TypeError, ValueError):
+        raise HTTPException(400, '记忆编号无效') from None
+    kind = body.get('kind', 'fact')
+    scope_id = body.get('scope_id', '')
+    confidence = body.get('confidence', 0.8)
+    if kind not in ('fact', 'impression'):
+        raise HTTPException(400, '记忆类型无效')
+    if not isinstance(scope_id, str) or (scope_id and scope_id != 'private' and not scope_id.isdigit()):
+        raise HTTPException(400, '记忆范围无效')
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+        raise HTTPException(400, '置信度须在 0 到 1 之间')
+    try:
+        changed = memory.set_memory_meta(
+            memory.DEFAULT_PATH, uid, memory_id,
+            kind=kind, scope_id=scope_id, confidence=float(confidence),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not changed:
+        raise HTTPException(404, '记忆不存在')
+    return {'ok': True}
+
 
 @app.get('/api/user/{uid}')
 def user(uid: str, req: Request):
