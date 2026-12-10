@@ -13,13 +13,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import appearance_panel
 import app_version
 import bilibili_panel
 import bot_updater
 import bot_identity
+import conversation_log
 import dashboard_onboarding
 import meme_logic
 import meme_catalog
@@ -1018,6 +1019,63 @@ def runtime_logs(req: Request, name: str = 'nonebot.log', tail: int = 200):
         raise HTTPException(400, str(exc))
     except OSError:
         raise HTTPException(503, '运行日志无法读取')
+
+
+@app.get('/api/conversations')
+def conversations(
+    req: Request,
+    limit: int = 50,
+    before: int | None = None,
+    profile: str = '',
+    scope: str = '',
+    keyword: str = '',
+):
+    authorized(req)
+    try:
+        return conversation_log.query(
+            limit=limit,
+            before=before,
+            profile=profile or None,
+            scope=scope or None,
+            keyword=keyword or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(503, '沟通日志无法读取')
+
+
+@app.get('/api/logs/stream')
+async def runtime_log_stream(req: Request, name: str = 'nonebot.log'):
+    authorized(req)
+    try:
+        cursor = log_viewer.LogCursor(name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    cursor.prime()
+
+    async def events():
+        tick = 0
+        try:
+            while True:
+                if await req.is_disconnected():
+                    break
+                lines = await asyncio.to_thread(cursor.read)
+                for line in lines:
+                    payload = json.dumps({'line': line}, ensure_ascii=False)
+                    yield f'event: line\ndata: {payload}\n\n'
+                if tick % 15 == 0:
+                    yield f': keepalive {int(time.time())}\n\n'
+                tick += 1
+                await asyncio.sleep(1)
+        finally:
+            cursor.close()
+
+    return StreamingResponse(
+        events(),
+        media_type='text/event-stream',
+        headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'},
+    )
 
 @app.post('/api/parser-events/clear')
 async def clear_parser_events(req: Request):
