@@ -3,6 +3,8 @@ import json
 import math
 import re
 import sqlite3
+
+import memory_settings
 import struct
 from contextlib import contextmanager
 from pathlib import Path
@@ -224,7 +226,7 @@ def _scope_for_source(source):
 
 def _memory_rows(con, user_id):
     return [dict(r) for r in con.execute('''
-        SELECT m.id, m.text, v.vector FROM memories m
+        SELECT m.id, m.text, m.source, v.vector FROM memories m
         LEFT JOIN memory_vectors v ON m.id=v.memory_id AND v.model='siliconflow-bge-m3-v1'
         WHERE m.user_id=? ORDER BY m.id''', (str(user_id),))]
 
@@ -530,14 +532,41 @@ def _link_cross(con, user_id, memory_id, packed, origin):
             VALUES(?,?,?,?,?,?)''', (a, b, 'shared_context', float(score), 'cross', 'cross'))
 
 
-def inspect_facts(path, user_id, facts, vectors):
-    """Return per-fact exact/capacity/near-duplicate/similar metadata."""
+def _source_limit(source):
+    """Hard cap and operator limit for a source; MAX_MEMORIES stays the test override."""
+    settings = memory_settings.load()
+    if source == 'private':
+        limit = settings.get('private_limit', 30)
+    elif source == 'group':
+        limit = settings.get('group_limit', 5)
+    else:
+        limit = MAX_MEMORIES
+    return max(1, min(int(limit), MAX_MEMORIES))
+
+
+def source_count(path, user_id, source):
+    with _connect(path) as con:
+        return con.execute('SELECT COUNT(*) FROM memories WHERE user_id=? AND source=?',
+                           (str(user_id), source)).fetchone()[0]
+
+
+def inspect_facts(path, user_id, facts, vectors, source=None):
+    """Return per-fact exact/capacity/near-duplicate/similar metadata.
+
+    ``source`` (private/group) scopes the capacity check to that memory source;
+    omitted, it keeps the legacy global check for old callers.
+    """
     if len(facts) != len(vectors):
         raise ValueError('facts/vectors mismatch')
     packed = [_pack(vector) for vector in vectors]
     with _connect(path) as con:
         rows = _memory_rows(con, user_id)
-    count = len(rows)
+    if source in ('private', 'group'):
+        count = sum(1 for row in rows if row['source'] == source)
+        limit = _source_limit(source)
+    else:
+        count = len(rows)
+        limit = MAX_MEMORIES
     result = []
     for text, vector in zip(facts, packed):
         text = _clean_fact(text)
@@ -554,7 +583,7 @@ def inspect_facts(path, user_id, facts, vectors):
         result.append({
             'text': text,
             'exact_id': exact,
-            'capacity': count >= MAX_MEMORIES,
+            'capacity': count >= limit,
             'near_duplicate': near,
             'similar': [{'id': mid, 'text': mtext, 'score': round(score, 4)}
                         for score, mid, mtext in scored[:4]],
@@ -584,7 +613,8 @@ def apply_facts(path, user_id, source, expected_revision, items, event_id='', or
         if (row['revision'] if row else 0) != expected_revision:
             return [{'status': 'stale', 'id': None} for _ in items]
         rows = _memory_rows(con, uid)
-        count = len(rows)
+        count = sum(1 for row in rows if row['source'] == source)
+        limit = _source_limit(source)
         by_id = {item['id']: item for item in rows}
         for index, item in enumerate(items):
             if not isinstance(item, dict):
@@ -592,6 +622,9 @@ def apply_facts(path, user_id, source, expected_revision, items, event_id='', or
             action = item.get('action')
             text = _clean_fact(item.get('text'))
             if action not in ('save', 'candidate', 'observe', 'corroborate') or text is None:
+                continue
+            if action == 'save' and count >= limit:
+                results[index] = {'status': 'capacity', 'id': None}
                 continue
             if action in ('observe', 'corroborate'):
                 target = by_id.get(_as_int(item.get('memory_id')))
@@ -618,7 +651,7 @@ def apply_facts(path, user_id, source, expected_revision, items, event_id='', or
                 results[index] = ({'status': 'candidate', 'id': cid} if cid is not None
                                   else {'status': 'candidate_full', 'id': None})
                 continue
-            if count >= MAX_MEMORIES:
+            if count >= limit:
                 cid = _add_candidate(con, uid, text, source, None, 'capacity', 0.5, event_id, clean_origin)
                 results[index] = ({'status': 'candidate', 'id': cid} if cid is not None
                                   else {'status': 'candidate_full', 'id': None})

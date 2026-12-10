@@ -166,3 +166,23 @@ def test_set_memory_meta_validates_and_updates(tmp_path):
                                   scope_id='', confidence=0.8) is False
     assert memory.set_memory_meta(db, '2', memory_id, kind='fact',
                                   scope_id='', confidence=0.8) is False
+
+
+def test_source_limits_scope_capacity_and_apply(tmp_path, monkeypatch):
+    db = tmp_path / 'memory.sqlite3'
+    memory.store(db, '1', ['用户喜欢咖啡', '用户喜欢茶'], 'private', 0)
+    memory.store(db, '1', ['群友喜欢猫'], 'group', 0)
+    with monkeypatch.context() as patch:
+        patch.setattr(memory.memory_settings, 'load',
+                      lambda: {'enabled': True, 'group_limit': 1, 'private_limit': 2})
+        inspected = memory.inspect_facts(db, '1', ['用户喜欢牛奶'], [[1.0, 0.0]],
+                                         source='private')
+        assert inspected[0]['capacity'] is True
+        group = memory.inspect_facts(db, '1', ['群友喜欢狗'], [[1.0, 0.0]], source='group')
+        assert group[0]['capacity'] is True
+        result = memory.apply_facts(
+            db, '1', 'private', memory.revision(db, '1'),
+            [{'action': 'save', 'text': '用户喜欢牛奶', 'vector': [1.0, 0.0]}],
+        )
+        assert result[0]['status'] == 'capacity'
+        assert len(memory.list_memories(db, '1')) == 3

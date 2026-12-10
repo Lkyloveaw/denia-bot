@@ -303,7 +303,7 @@ async def _extract(uid: str, text: str, source: str, version: int, context=None,
     if not facts:
         return
     vectors = [await _embed(fact) for fact in facts]
-    inspected = memory.inspect_facts(memory.DEFAULT_PATH, uid, facts, vectors)
+    inspected = memory.inspect_facts(memory.DEFAULT_PATH, uid, facts, vectors, source=source)
     links = await _classify_relations(inspected) or []
     by_fact = {}
     for link in links:
