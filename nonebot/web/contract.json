@@ -156,8 +156,7 @@
           "label": "运行状态",
           "icon": "◧",
           "route": "status",
-          "status": "legacy",
-          "legacyHash": "#status",
+          "status": "v2",
           "keywords": [
             "服务器",
             "监控",
@@ -315,10 +314,10 @@
     },
     {
       "id": "status",
-      "path": "/legacy#status",
+      "path": "/status",
       "title": "运行状态",
-      "status": "legacy",
-      "legacyHash": "#status",
+      "page": "pages/ops/StatusPage.vue",
+      "status": "v2",
       "nav": "primary"
     },
     {

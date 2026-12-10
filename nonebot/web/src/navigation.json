@@ -44,7 +44,7 @@
       "id": "ops",
       "label": "运维",
       "items": [
-        { "id": "status", "label": "运行状态", "icon": "◧", "route": "status", "status": "legacy", "legacyHash": "#status", "keywords": ["服务器", "监控", "进程"] },
+        { "id": "status", "label": "运行状态", "icon": "◧", "route": "status", "status": "v2", "keywords": ["服务器", "监控", "进程"] },
         { "id": "logs", "label": "日志与更新", "icon": "≡", "route": "logs", "status": "legacy", "legacyHash": "#events", "keywords": ["日志", "更新", "重启"] }
       ]
     },

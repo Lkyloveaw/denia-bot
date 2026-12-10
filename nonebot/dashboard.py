@@ -408,6 +408,44 @@ def meta():
         'features': {'assistant': False, 'files': False, 'image_gen': False, 'tts': False},
     }
 
+
+@app.get('/api/version')
+async def version(req: Request):
+    authorized(req)
+    try:
+        health = await monitor.bot_health()
+    except Exception:
+        health = {'state': 'unknown', 'connected': None}
+    try:
+        git = await asyncio.to_thread(updater.status)
+    except Exception:
+        git = {'available': False, 'reason': 'GIT_UNAVAILABLE'}
+    build = {}
+    try:
+        build = json.loads((WEB_DIR / 'build.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        pass
+    return {
+        'panel': {
+            'version': app_version.VERSION,
+            'package_version': app_version.PACKAGE_VERSION,
+            'build': build if isinstance(build, dict) else {},
+        },
+        'bot': {
+            'state': health.get('state'),
+            'connected': health.get('connected'),
+            'pid': health.get('pid'),
+            'started_at': health.get('started_at'),
+        },
+        'git': {
+            'available': bool(git.get('available')),
+            'branch': git.get('branch'),
+            'head': git.get('head'),
+            'short': git.get('short'),
+            'dirty': git.get('dirty'),
+        },
+    }
+
 @app.post('/api/login')
 async def login(req: Request):
     ip = req.client.host
