@@ -179,6 +179,18 @@ a:hover {
   text-decoration: none;
 }
 
+.nav-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nav-row .nav-link {
+  flex: 1;
+  min-width: 0;
+}
+
 .nav-link.router-link-active,
 .nav-link.active {
   background: var(--nav-active-bg);
