@@ -36,6 +36,8 @@ const descriptions: Record<string, string> = {
   logs: '运行日志、沟通日志与更新状态。',
   assistant: '任务输入、队列、执行轨迹与结果将在助手 v3 交付。',
   timeline: '统一内容时间线将在内容与服务阶段交付。',
+  memes: '按套管理表情包，批量调整权重与情绪标签。',
+  memory: '按用户查看记忆，调整类型、范围与置信度。',
   'dev.gallery': '自绘控件与状态总览，仅开发环境使用。',
 }
 const description = computed(() => descriptions[routeName.value] ?? '')

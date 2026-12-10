@@ -4,6 +4,8 @@
   "logs": {"page":"pages/ops/LogsPage.vue","path":"/logs","title":"日志与更新","nav":"primary"},
   "assistant": { "page": "pages/AssistantPage.vue", "path": "/assistant", "title": "助手", "nav": "primary" },
   "timeline": { "page": "pages/TimelinePage.vue", "path": "/timeline", "title": "时间线", "nav": "primary" },
+  "memory": { "page": "pages/dialog/MemoryPage.vue", "path": "/memory", "title": "记忆", "nav": "primary" },
+  "memes": { "page": "pages/content/MemesPage.vue", "path": "/memes", "title": "表情包", "nav": "primary" },
   "bot.info": { "page": "pages/bot/BotInfoPage.vue", "path": "/bot/info", "title": "Bot 基本信息", "nav": "primary" },
   "bot.persona": { "page": "pages/bot/PersonaPage.vue", "path": "/bot/persona", "title": "人格模板", "nav": "secondary" },
   "bot.model": { "page": "pages/bot/ModelPrefPage.vue", "path": "/bot/model", "title": "模型设置", "nav": "secondary" },

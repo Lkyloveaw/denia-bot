@@ -12,6 +12,8 @@ const routes = [
   '/#/tools/generate',
   '/#/assistant',
   '/#/timeline',
+  '/#/memes',
+  '/#/memory',
 ]
 
 test.beforeEach(async ({ page }) => {
