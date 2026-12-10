@@ -32,6 +32,16 @@ UNLIMITED = 0
 DEFAULT_CAP = 20
 DEFAULT_PATH = Path(__file__).resolve().parent / "data" / "gate.json"
 
+SCHEMA = {
+    'QUOTE_AT_COUNTS': {
+        'type': 'bool',
+        'default': True,
+        'label': '引用 @ 计入',
+        'description': 'QQ 回复自动补的 @ 是否算在叫机器人。',
+        'reload': 'restart',
+    },
+}
+
 GROUP_HELP_LIMIT = 5
 GROUP_HELP_WINDOW = 60
 

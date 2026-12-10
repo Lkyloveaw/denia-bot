@@ -168,8 +168,7 @@
           "label": "日志与更新",
           "icon": "≡",
           "route": "logs",
-          "status": "legacy",
-          "legacyHash": "#events",
+          "status": "v2",
           "keywords": [
             "日志",
             "更新",
@@ -274,10 +273,10 @@
     },
     {
       "id": "logs",
-      "path": "/legacy#events",
+      "path": "/logs",
       "title": "日志与更新",
-      "status": "legacy",
-      "legacyHash": "#events",
+      "page": "pages/ops/LogsPage.vue",
+      "status": "v2",
       "nav": "primary"
     },
     {

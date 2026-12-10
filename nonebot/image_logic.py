@@ -49,6 +49,36 @@ DEFAULT_MAX_SIDE = 1280
 DEFAULT_MAX_COUNT = 4
 JPEG_QUALITY = 90
 
+SCHEMA = {
+    'IMAGE_VISION': {
+        'type': 'bool',
+        'default': True,
+        'label': '图片理解',
+        'description': '把本轮图片压缩后交给模型；关闭则图片不进入模型。',
+        'reload': 'restart',
+    },
+    'IMAGE_MAX_SIDE': {
+        'type': 'int',
+        'default': DEFAULT_MAX_SIDE,
+        'label': '图片最长边',
+        'description': '压缩后的最长边像素；越大越清晰，也越耗 token。',
+        'min': 256,
+        'max': 4096,
+        'step': 64,
+        'reload': 'restart',
+    },
+    'IMAGE_MAX_COUNT': {
+        'type': 'int',
+        'default': DEFAULT_MAX_COUNT,
+        'label': '图片张数上限',
+        'description': '单条消息最多送入模型的图片数。',
+        'min': 0,
+        'max': 10,
+        'step': 1,
+        'reload': 'restart',
+    },
+}
+
 
 def is_image(resource: object) -> bool:
     """这个 Resource 是不是一张有本地文件的图。音频/视频/文件一律不算。"""

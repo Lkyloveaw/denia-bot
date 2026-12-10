@@ -70,6 +70,16 @@ AT_ALL = ("all", "everyone")
 
 SPACE_RUN = re.compile(r"[ \t]{2,}")
 
+SCHEMA = {
+    'QUOTE_FIX': {
+        'type': 'bool',
+        'default': True,
+        'label': '引用回复修复',
+        'description': '把 QQ 引用消息转成模型可读的纯文本。',
+        'reload': 'restart',
+    },
+}
+
 
 def segment_view(seg: Any) -> tuple[str, dict]:
     """把一段消息统一成 `(type, data)`，收 `MessageSegment` 也收二元组（好测）。"""

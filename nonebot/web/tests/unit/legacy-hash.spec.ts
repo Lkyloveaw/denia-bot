@@ -6,11 +6,12 @@ describe('legacy hash compatibility', () => {
     expect(normalizeLegacyHash('#persona')).toEqual({ kind: 'v2', hash: '#/bot/persona' })
     expect(normalizeLegacyHash('#bot-info')).toEqual({ kind: 'v2', hash: '#/bot/info' })
     expect(normalizeLegacyHash('#tokens')).toEqual({ kind: 'v2', hash: '#/bot/tokens' })
+    expect(normalizeLegacyHash('#events')).toEqual({ kind: 'v2', hash: '#/logs' })
   })
 
   it('keeps legacy-only pages on /legacy', () => {
     expect(normalizeLegacyHash('#weather')).toEqual({ kind: 'legacy', href: '/legacy#weather' })
-    expect(normalizeLegacyHash('#events')).toEqual({ kind: 'legacy', href: '/legacy#events' })
+    expect(normalizeLegacyHash('#monitor')).toEqual({ kind: 'legacy', href: '/legacy#monitor' })
   })
 
   it('falls back to overview for unknown hashes', () => {

@@ -57,6 +57,23 @@ UNKNOWN_PREFIX = "群友"
 TIME_FMT = "%Y.%m.%d %H:%M:%S"
 """MuiceBot `Message.time` 的格式（`models.py:68`）。"""
 
+SCHEMA = {
+    'PROMPT_GUARD': {
+        'type': 'bool',
+        'default': True,
+        'label': '提示词整理',
+        'description': '规范化发言人署名，避免昵称被模型当成话题。',
+        'reload': 'restart',
+    },
+    'PROMPT_GUARD_ISOLATE': {
+        'type': 'bool',
+        'default': True,
+        'label': '历史场景隔离',
+        'description': '历史只带当前群或私聊，不混入其他场景。',
+        'reload': 'restart',
+    },
+}
+
 
 class Turn(NamedTuple):
     """一条历史轮次，跟 muicebot 的 `Message` 解耦，方便脱离框架测。

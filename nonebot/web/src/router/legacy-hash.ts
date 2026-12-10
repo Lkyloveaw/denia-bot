@@ -9,6 +9,7 @@ const V2_ALIASES: Record<string, string> = {
   '#tokens': '#/bot/tokens',
   '#assistant': '#/assistant',
   '#timeline': '#/timeline',
+  '#events': '#/logs',
 }
 
 const LEGACY_HASHES: Record<string, true> = {
@@ -17,7 +18,6 @@ const LEGACY_HASHES: Record<string, true> = {
   '#disaster': true,
   '#embedding': true,
   '#epic': true,
-  '#events': true,
   '#game-events': true,
   '#group': true,
   '#memes': true,

@@ -34,6 +34,26 @@ PLACEHOLDER = "群友"
 #: 贴在包好的函数上，用来认出「这一处已经装过保险了」。
 GUARDED = "_name_guarded"
 
+SCHEMA = {
+    'NAME_GUARD': {
+        'type': 'bool',
+        'default': True,
+        'label': '昵称保护',
+        'description': '问名字时加超时，等不到就用现有称呼顶上。',
+        'reload': 'restart',
+    },
+    'NAME_GUARD_TIMEOUT': {
+        'type': 'float',
+        'default': DEFAULT_TIMEOUT,
+        'label': '问名字超时（秒）',
+        'description': '查询群名片或昵称最多等多久。',
+        'min': 0.1,
+        'max': 30,
+        'step': 0.1,
+        'reload': 'restart',
+    },
+}
+
 
 def name_of(user_id: object, event: object) -> str:
     """问不到名字时，手头上能确定下来的称呼。

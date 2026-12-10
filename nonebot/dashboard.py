@@ -44,6 +44,7 @@ import parser_credentials
 import parser_settings
 import persona_settings
 import plugin_control
+import plugin_schema
 import status_collect as status_live
 import status_cluster as status_cluster_mod
 import status_config as status_config_mod
@@ -672,6 +673,30 @@ async def update_bot(req: Request):
 def plugin_settings(req: Request):
     authorized(req)
     return plugin_control.view()
+
+@app.get('/api/plugins/schema')
+def plugin_schema_view(req: Request):
+    authorized(req)
+    return plugin_schema.catalog()
+
+@app.post('/api/plugins/batch')
+async def set_plugin_batch(req: Request):
+    mutate(req)
+    body = await req.json()
+    if not isinstance(body, dict) or not isinstance(body.get('updates'), dict):
+        raise HTTPException(400, '请求体必须包含 updates 对象')
+    try:
+        return await asyncio.to_thread(
+            plugin_schema.apply_batch,
+            body['updates'],
+            version=body.get('version'),
+        )
+    except plugin_schema.PluginSchemaConflict as exc:
+        raise HTTPException(409, str(exc))
+    except plugin_schema.PluginSchemaError as exc:
+        raise HTTPException(400, str(exc))
+    except OSError:
+        raise HTTPException(503, '插件参数无法保存')
 
 @app.post('/api/plugins')
 async def set_plugin_settings(req: Request):

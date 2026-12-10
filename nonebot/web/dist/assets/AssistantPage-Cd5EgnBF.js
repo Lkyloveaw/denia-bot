@@ -1,0 +1,1 @@
+import{C as e,E as t,_ as n,j as r,v as i}from"./index-vbdwyc6m.js";import{t as a}from"./SectionCard-BaRdUdt-.js";var o=e({__name:`AssistantPage`,setup(e){return(e,o)=>(t(),i(a,{title:`助手`,description:`任务输入、队列、执行轨迹与结果将在助手 v3 交付。`,icon:`✳`},{default:r(()=>[...o[0]||=[n(`div`,{class:`notice`},`该页面已占位。当前聊天仍由 Bot 设置中的模型与人格驱动。`,-1)]]),_:1}))}});export{o as default};
