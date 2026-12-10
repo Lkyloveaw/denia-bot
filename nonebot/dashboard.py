@@ -564,6 +564,7 @@ LEGACY_BANNER = (
     'background:#c66e4e;color:#fff;font:13px/1.5 -apple-system,BlinkMacSystemFont,'
     '\'Segoe UI\',\'Microsoft YaHei\',sans-serif;text-align:center" role="status">'
     '旧版页面，功能迁移中。 <a href="/" style="color:#fff;text-decoration:underline">返回新版</a></div>'
+    '<style>body{padding-top:36px!important}</style>'
 )
 
 @app.get('/', response_class=HTMLResponse)

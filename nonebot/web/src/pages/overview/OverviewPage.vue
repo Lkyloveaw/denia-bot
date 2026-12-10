@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useApi } from '../../api/useApi'
 import type { OverviewResponse } from '../../api/types'
 import StatusDot from '../../components/ui/StatusDot.vue'
@@ -8,6 +8,8 @@ const api = useApi()
 const data = ref<OverviewResponse | null>(null)
 const error = ref('')
 const loading = ref(false)
+const stale = ref(false)
+const lastUpdated = ref<number | null>(null)
 let timer: number | undefined
 
 function number(value: number | null | undefined): string {
@@ -27,12 +29,27 @@ async function load() {
   try {
     data.value = await api.get<OverviewResponse>('/api/overview?days=1')
     error.value = ''
+    stale.value = false
+    lastUpdated.value = Date.now()
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : '概览暂不可用'
+    stale.value = data.value !== null
   } finally {
     loading.value = false
   }
 }
+
+const connected = computed(() => data.value?.bot.connected)
+const connectionTone = computed(() =>
+  connected.value === true ? 'good' : connected.value === false ? 'bad' : 'unknown',
+)
+const connectionLabel = computed(() =>
+  connected.value === true ? '已连接' : connected.value === false ? '未连接' : '连接未知',
+)
+const updatedLabel = computed(() => {
+  if (lastUpdated.value === null) return ''
+  return new Date(lastUpdated.value).toLocaleTimeString('zh-CN', { hour12: false })
+})
 
 onMounted(() => {
   void load()
@@ -47,9 +64,10 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="overview-page">
-    <div v-if="error && !data" class="notice error" role="alert">
+    <div v-if="error" class="notice error" role="alert">
       {{ error }}
-      <button type="button" class="btn sm" @click="load">重试</button>
+      <span v-if="stale && updatedLabel"> · 显示上次数据（{{ updatedLabel }}）</span>
+      <button v-if="!data" type="button" class="btn sm" @click="load">重试</button>
     </div>
 
     <section class="hero" aria-labelledby="hero-title">
@@ -59,8 +77,8 @@ onBeforeUnmount(() => {
             <span class="avatar" aria-hidden="true">达</span>
             <strong>达妮娅 · OneBot</strong>
             <span class="pill">
-              <StatusDot :tone="data?.bot.connected ? 'good' : 'bad'" />
-              {{ data?.bot.connected ? '已连接' : '未连接' }}
+              <StatusDot :tone="connectionTone" />
+              {{ connectionLabel }}
             </span>
           </div>
           <h2 id="hero-title" class="hero-sub">
@@ -88,7 +106,7 @@ onBeforeUnmount(() => {
       <div class="zone-head"><h2>Bot 今日</h2><span class="text-hint">每 10 秒刷新</span></div>
       <div v-if="!data?.today.ok" class="notice">Bot 今日暂不可用：{{ data?.today.error || '数据源未就绪' }}</div>
       <div v-else class="zone-grid">
-        <div class="metric"><span>连接</span><strong>{{ data.bot.connected ? '正常' : '断开' }}</strong></div>
+        <div class="metric"><span>连接</span><strong>{{ connectionLabel }}</strong></div>
         <div class="metric"><span>运行时长</span><strong>{{ uptime(data.bot.uptime) }}</strong></div>
         <div class="metric"><span>今日消息</span><strong>{{ number(data.today.messages) }}</strong></div>
         <div class="metric"><span>今日回复</span><strong>{{ number(data.today.replies) }}</strong></div>

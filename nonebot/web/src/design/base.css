@@ -19,6 +19,89 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+#bgLayer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-position: center;
+  background-size: cover;
+  background-repeat: no-repeat;
+}
+
+html[data-bg='none'] #bgLayer {
+  display: none;
+}
+
+html[data-bg='preset'] #bgLayer {
+  display: block;
+}
+
+html[data-bg='preset'][data-bg-preset='paper'] #bgLayer {
+  background-image: radial-gradient(circle at 15% 10%, #f3e6da 0, transparent 42%),
+    radial-gradient(circle at 85% 20%, #e8efe7 0, transparent 38%),
+    linear-gradient(180deg, #faf9f5, #f3efe6);
+}
+
+html[data-bg='preset'][data-bg-preset='dawn'] #bgLayer {
+  background-image: linear-gradient(135deg, #f7d9c4 0%, #f2e3d5 38%, #dfeaf2 100%);
+}
+
+html[data-bg='preset'][data-bg-preset='forest'] #bgLayer {
+  background-image: linear-gradient(135deg, #dfeae2 0%, #eef3ea 45%, #dce8ec 100%);
+}
+
+html[data-bg='preset'][data-bg-preset='night'] #bgLayer {
+  background-image: radial-gradient(circle at 20% 10%, #243447 0, transparent 50%),
+    linear-gradient(135deg, #0f1722, #1b2430 60%, #101820);
+}
+
+html[data-bg='preset'][data-bg-preset='grid'] #bgLayer {
+  background-image: linear-gradient(rgba(120, 110, 95, 0.08) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(120, 110, 95, 0.08) 1px, transparent 1px),
+    linear-gradient(180deg, #faf9f5, #f5f1e8);
+  background-size: 28px 28px, 28px 28px, auto;
+}
+
+html[data-theme='dark'][data-bg='preset'][data-bg-preset='paper'] #bgLayer {
+  background-image: radial-gradient(circle at 15% 10%, #2a211b 0, transparent 42%),
+    radial-gradient(circle at 85% 20%, #1e2a24 0, transparent 38%),
+    linear-gradient(180deg, #171612, #1d1a15);
+}
+
+html[data-theme='dark'][data-bg='preset'][data-bg-preset='dawn'] #bgLayer {
+  background-image: linear-gradient(135deg, #2a1d18, #1f2026);
+}
+
+html[data-theme='dark'][data-bg='preset'][data-bg-preset='forest'] #bgLayer {
+  background-image: linear-gradient(135deg, #16241f, #182022);
+}
+
+html[data-theme='dark'][data-bg='preset'][data-bg-preset='grid'] #bgLayer {
+  background-image: linear-gradient(rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(180deg, #171612, #1d1a15);
+  background-size: 28px 28px, 28px 28px, auto;
+}
+
+html[data-bg='url'] #bgLayer,
+html[data-bg='upload'] #bgLayer {
+  display: block;
+  background-image: var(--app-bg);
+}
+
+html[data-bg-scope='hero'] #bgLayer {
+  position: absolute;
+  height: min(620px, 80vh);
+  inset: 0 0 auto 0;
+  -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent);
+  mask-image: linear-gradient(to bottom, #000 62%, transparent);
+}
+
+html[data-bg]:not([data-bg='none']) body {
+  background-color: transparent;
+}
+
 button,
 input,
 textarea,
@@ -61,6 +144,8 @@ a:hover {
 }
 
 .shell {
+  position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
   min-height: 100vh;

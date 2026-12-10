@@ -1,6 +1,6 @@
 /* academia: legacy dashboard skin, ported from dashboard.html. */
 [data-skin="academia"]{
-color-scheme:light;--bg:#faf9f5;--paper:#fffefa;--sidebar:#f0eee7;--ink:#292721;--muted:#817e73;--line:#e8e5dc;--accent:#c66e4e;--accent-dark:#a9563c;--accent-soft:#f7eae2;--radius:16px
+color-scheme:light;--bg:#faf9f5;--paper:#fffefa;--sidebar:#f0eee7;--ink:#292721;--muted:#817e73;--line:#e8e5dc;--accent:#c66e4e;--accent-dark:#a9563c;--accent-soft:#f7eae2;--radius:16px;
 --surface-2:#f8f5ef;--surface-3:#fbf9f4;--surface-hover:#f3f0e9;--surface-active:#e8e4db;--nav-active-bg:#e5e1d7;
   --line-strong:#ddd9cf;--line-soft:#f0ece4;--line-faint:#efede7;--line-mid:#dfdbd0;--line-hover:#cfc8ba;--focus:#db9c83;
   --sidebar-border:#e5e1d7;--ink-soft:#332e27;--text-2:#4a443a;--text-3:#554f44;--text-4:#575248;--text-5:#625e53;--text-6:#716a5f;--text-7:#7c756a;--text-8:#8a8375;--text-9:#938d81;--text-10:#a19b8f;--text-11:#a5a095;--text-12:#aaa398;

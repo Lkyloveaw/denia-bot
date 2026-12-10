@@ -89,7 +89,7 @@ def test_navigation_shell_keeps_one_page_header_and_mobile_hook():
     assert '<PageHeader' in shell
     assert '<router-view' in shell
     assert header.count('<h1>') == 1
-    assert 'nav-toggle' in header
+    assert 'id="nav-toggle"' in header
     assert 'aria-controls="app-sidebar"' in header
 
 
