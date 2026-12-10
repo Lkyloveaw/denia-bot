@@ -62,6 +62,32 @@ class MemoryApiTest(unittest.TestCase):
         )
         self.assertEqual(bad.status_code, 400)
 
+    def test_settings_merge_partial_and_reject_bad_json(self):
+        response = self.client.post(
+            '/api/memory/settings',
+            json={'settings': {'group_limit': 9}},
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        saved = response.json()['settings']
+        self.assertEqual(saved['group_limit'], 9)
+        self.assertEqual(saved['private_limit'], 30)
+        self.assertTrue(saved['enabled'])
+        bad = self.client.post(
+            '/api/memory/settings',
+            content=b'{',
+            headers={**self.headers, 'Content-Type': 'application/json'},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+    def test_meta_rejects_bad_json(self):
+        response = self.client.post(
+            '/api/memory/meta',
+            content=b'{',
+            headers={**self.headers, 'Content-Type': 'application/json'},
+        )
+        self.assertEqual(response.status_code, 400)
+
     def test_meta_updates_and_rejects_invalid(self):
         response = self.client.post(
             '/api/memory/meta',

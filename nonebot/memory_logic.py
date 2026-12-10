@@ -37,7 +37,14 @@ def _migrate(con):
     )
     for name, declaration in additions:
         if name not in columns:
-            con.execute(f'ALTER TABLE memories ADD COLUMN {name} {declaration}')
+            try:
+                con.execute(f'ALTER TABLE memories ADD COLUMN {name} {declaration}')
+            except sqlite3.OperationalError:
+                # Bot and panel may upgrade the same file concurrently; the
+                # loser sees "duplicate column name" after the winner commits.
+                now = {str(row[1]) for row in con.execute('PRAGMA table_info(memories)')}
+                if name not in now:
+                    raise
     con.execute('CREATE INDEX IF NOT EXISTS memories_user_scope_kind '
                 'ON memories(user_id, scope_id, kind)')
     # user_version only advances after every column/index step succeeded.
@@ -530,6 +537,11 @@ def _link_cross(con, user_id, memory_id, packed, origin):
         a, b = sorted((int(memory_id), int(other)))
         con.execute('''INSERT OR IGNORE INTO memory_edges(a_id,b_id,kind,weight,origin,scope)
             VALUES(?,?,?,?,?,?)''', (a, b, 'shared_context', float(score), 'cross', 'cross'))
+
+
+def globally_enabled():
+    """Bot-wide memory switch shared with the panel."""
+    return bool(memory_settings.load().get('enabled', True))
 
 
 def _source_limit(source):

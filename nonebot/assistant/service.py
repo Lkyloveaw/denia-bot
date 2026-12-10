@@ -94,6 +94,9 @@ class AssistantService:
             task['id'], 'done', result=result, duration=time.monotonic() - started
         )
 
+    def recover_running(self) -> int:
+        return self._store().recover_running()
+
     def warmup(self) -> dict:
         return self._store().warmup()
 

@@ -6,6 +6,7 @@ before a task is queued.
 """
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable
 
 
@@ -115,4 +116,21 @@ def execute(name: str, args: dict) -> Any:
     tool = get_tool(name)
     validate_arguments(tool, args)
     runner: Callable[[dict], Any] = tool['run']
-    return runner(dict(args))
+    timeout = tool.get('timeout')
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        return runner(dict(args))
+    box: dict[str, Any] = {}
+    def run():
+        try:
+            box['value'] = runner(dict(args))
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+            box['error'] = exc
+    thread = threading.Thread(target=run, name=f'assistant-tool-{name}', daemon=True)
+    thread.start()
+    thread.join(float(timeout))
+    if thread.is_alive():
+        raise TimeoutError(f'工具执行超时（{timeout} 秒）')
+    error = box.get('error')
+    if error is not None:
+        raise error
+    return box.get('value')

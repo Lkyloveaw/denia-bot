@@ -282,3 +282,43 @@ def test_worker_task_cancels_on_shutdown(monkeypatch):
         assert task.cancelled()
 
     asyncio.run(scenario())
+
+
+def test_tool_timeout_fails_task_and_frees_worker(service, monkeypatch):
+    import time
+
+    def slow(_args):
+        time.sleep(0.3)
+        return {'ok': True}
+
+    monkeypatch.setitem(tools.REGISTRY['status'], 'run', slow)
+    monkeypatch.setitem(tools.REGISTRY['status'], 'timeout', 0.05)
+    task = service.submit('status')
+    failed = service.process_next()
+    assert failed['status'] == 'failed'
+    assert '超时' in failed['error']
+    events = service.events(task_id=task['id'])
+    assert [event['stage'] for event in events] == ['queued', 'running', 'failed']
+
+
+def test_recover_running_marks_interrupted_tasks(service):
+    task = service.submit('status')
+    claimed = service._store().claim_next()
+    assert claimed['status'] == 'running'
+    assert service.recover_running() == 1
+    recovered = service.get_task(task['id'])
+    assert recovered['status'] == 'failed'
+    assert '中断' in recovered['error']
+    events = service.events(task_id=task['id'])
+    assert [event['stage'] for event in events] == ['queued', 'running', 'failed']
+    assert service.recover_running() == 0
+
+
+def test_cancel_wins_over_late_finish_without_done_event(service):
+    task = service.submit('status')
+    service._store().claim_next()
+    service.cancel(task['id'])
+    finished = service._store().finish_task(task['id'], 'done', result={'late': True})
+    assert finished['status'] == 'cancelled'
+    events = service.events(task_id=task['id'])
+    assert [event['stage'] for event in events] == ['queued', 'running', 'cancelled']

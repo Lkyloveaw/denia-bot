@@ -186,3 +186,12 @@ def test_source_limits_scope_capacity_and_apply(tmp_path, monkeypatch):
         )
         assert result[0]['status'] == 'capacity'
         assert len(memory.list_memories(db, '1')) == 3
+
+
+def test_global_switch_reads_panel_settings(monkeypatch):
+    monkeypatch.setattr(memory.memory_settings, 'load',
+                        lambda: {'enabled': False, 'group_limit': 5, 'private_limit': 30})
+    assert memory.globally_enabled() is False
+    monkeypatch.setattr(memory.memory_settings, 'load',
+                        lambda: {'enabled': True, 'group_limit': 5, 'private_limit': 30})
+    assert memory.globally_enabled() is True

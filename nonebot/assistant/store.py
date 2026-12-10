@@ -332,11 +332,16 @@ class Store:
             if row['status'] != 'running':
                 # A concurrent cancel wins; keep the terminal/cancelled state.
                 return _task(row)
-            db.execute(
+            changed = db.execute(
                 'UPDATE assistant_tasks SET status=?, updated_at=?, result=?, error=? '
                 "WHERE id=? AND status='running'",
                 (status, now, None if result is None else _json(result), error, task_id),
-            )
+            ).rowcount
+            if not changed:
+                current = db.execute(
+                    f'SELECT {_TASK_COLUMNS} FROM assistant_tasks WHERE id=?', (task_id,)
+                ).fetchone()
+                return _task(current)
             self._insert_event(
                 db, task_id, now, status, row['tool'], status == 'done', error, '', duration
             )
@@ -355,16 +360,45 @@ class Store:
                 raise TaskNotFound(task_id)
             if row['status'] in TERMINAL:
                 raise TaskConflict('任务已结束')
-            db.execute(
+            changed = db.execute(
                 "UPDATE assistant_tasks SET status='cancelled', updated_at=? "
                 "WHERE id=? AND status IN ('queued','running')",
                 (now, task_id),
-            )
+            ).rowcount
+            if not changed:
+                current = db.execute(
+                    f'SELECT {_TASK_COLUMNS} FROM assistant_tasks WHERE id=?', (task_id,)
+                ).fetchone()
+                return _task(current)
             self._insert_event(db, task_id, now, 'cancelled', row['tool'], True)
             current = db.execute(
                 f'SELECT {_TASK_COLUMNS} FROM assistant_tasks WHERE id=?', (task_id,)
             ).fetchone()
         return _task(current)
+
+    def recover_running(self) -> int:
+        """Fail tasks left running by a previous process; never invents success."""
+        if not self.path.exists():
+            return 0
+        now = time.time()
+        recovered = 0
+        with self._session(write=True) as db:
+            rows = db.execute(
+                f"SELECT {_TASK_COLUMNS} FROM assistant_tasks WHERE status='running'"
+            ).fetchall()
+            for row in rows:
+                changed = db.execute(
+                    "UPDATE assistant_tasks SET status='failed', updated_at=?, error=? "
+                    "WHERE id=? AND status='running'",
+                    (now, '进程中断，任务未完成', row['id']),
+                ).rowcount
+                if changed:
+                    self._insert_event(
+                        db, row['id'], now, 'failed', row['tool'], False,
+                        '进程中断，任务未完成', '', 0.0,
+                    )
+                    recovered += 1
+        return recovered
 
     def counts(self) -> dict:
         with self._session() as db:

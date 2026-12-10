@@ -832,7 +832,12 @@ async def overview(req: Request):
 @app.get('/api/media/budget')
 def media_budget_status(req: Request):
     authorized(req)
-    return media_budget.status()
+    try:
+        from plugins import image_guard
+        limit = image_guard.daily_limit_value()
+    except Exception:
+        limit = media_budget.DEFAULT_LIMIT
+    return media_budget.status(limit=limit)
 
 
 @app.get('/api/bot-status')
@@ -1004,15 +1009,21 @@ def memory_settings_view(req: Request):
 @app.post('/api/memory/settings')
 async def save_memory_settings(req: Request):
     mutate(req)
-    body = await req.json()
+    try:
+        body = await req.json()
+    except Exception as exc:
+        raise HTTPException(400, '请求体不是合法 JSON') from exc
     if not isinstance(body, dict):
         raise HTTPException(400, '请求体必须是对象')
     values = body.get('settings', body)
+    if not isinstance(values, dict):
+        raise HTTPException(400, '记忆设置必须是对象')
     try:
-        saved = memory_settings.save(values)
+        saved = memory_settings.save({**memory_settings.load(), **values})
     except (ValueError, TypeError) as exc:
         raise HTTPException(400, str(exc))
     except OSError:
+        log.warning('记忆设置保存失败', exc_info=True)
         raise HTTPException(503, '记忆设置无法保存')
     return {'settings': saved}
 
@@ -1020,7 +1031,10 @@ async def save_memory_settings(req: Request):
 @app.post('/api/memory/meta')
 async def save_memory_meta(req: Request):
     mutate(req)
-    body = await req.json()
+    try:
+        body = await req.json()
+    except Exception as exc:
+        raise HTTPException(400, '请求体不是合法 JSON') from exc
     if not isinstance(body, dict):
         raise HTTPException(400, '请求体必须是对象')
     uid = str(body.get('user', ''))

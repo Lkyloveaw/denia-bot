@@ -35,6 +35,7 @@ def _call(operation):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except (StoreUnavailable, OSError, sqlite3.Error) as exc:
+        log.warning('助手存储不可用', exc_info=True)
         raise HTTPException(503, '助手任务暂时不可用') from exc
 
 
@@ -134,6 +135,13 @@ def start_worker(service: AssistantService | None = None):
     """Create the polling task during the dashboard lifespan."""
     if not WORKER_ENABLED:
         return None
+    try:
+        current = service if service is not None else get_service()
+        recover = getattr(current, 'recover_running', None)
+        if recover is not None:
+            recover()
+    except Exception:
+        log.warning('助手中断任务恢复失败', exc_info=True)
     return asyncio.create_task(worker_loop(service), name='assistant-worker')
 
 

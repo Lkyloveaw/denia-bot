@@ -19,7 +19,7 @@ from fastapi.responses import Response
 
 import meme_logic
 
-MAX_IMAGE_BYTES = meme_logic.MAX_IMAGE_BYTES
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_BACKGROUNDS = 20
 DIRECTORY = Path('data') / 'appearance-backgrounds'
 PRESET_FILE = Path('data') / 'theme-presets.json'

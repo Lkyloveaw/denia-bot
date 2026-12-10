@@ -405,7 +405,7 @@ async function cancelSelected() {
   const id = task.id
   const confirmed = await ask({
     title: '取消任务',
-    message: `确认取消任务 #${id}？正在执行的操作会停止。`,
+    message: `确认取消任务 #${id}？任务会标记为已取消，正在执行的一步可能仍会完成。`,
     confirmText: '确认取消',
     cancelText: '保留任务',
     danger: true,

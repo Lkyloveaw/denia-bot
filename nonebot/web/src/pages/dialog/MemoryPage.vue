@@ -70,7 +70,7 @@ const editId = ref<number | null>(null)
 const editText = ref('')
 const editKind = ref('fact')
 const editScope = ref('')
-const editConfidence = ref('0.8')
+const editConfidence = ref<string | number>('0.8')
 const original = ref<Memory | null>(null)
 
 const filtered = computed(() =>
@@ -210,16 +210,18 @@ async function loadUser(id = userId.value.trim()): Promise<void> {
   }
 }
 
-async function toggleUserMemory(): Promise<void> {
+async function toggleUserMemory(value: boolean): Promise<void> {
   if (!loaded.value) return
+  const previous = enabled.value
+  enabled.value = value
   try {
     await api.post('/api/memory', {
       user: loadedUser.value,
-      action: enabled.value ? '开启' : '关闭',
+      action: value ? '开启' : '关闭',
     })
-    toast.push(enabled.value ? '已开启该用户记忆' : '已关闭该用户记忆', 'success')
+    toast.push(value ? '已开启该用户记忆' : '已关闭该用户记忆', 'success')
   } catch (exc) {
-    enabled.value = !enabled.value
+    enabled.value = previous
     toast.push(errorText(exc, '切换失败'), 'error')
   }
 }
@@ -237,9 +239,19 @@ function openEdit(memory: Memory): void {
 
 async function saveEdit(): Promise<void> {
   if (!original.value || !loaded.value) return
-  const confidence = Number(editConfidence.value)
+  const confidenceText = String(editConfidence.value).trim()
+  if (confidenceText === '') {
+    drawerError.value = '置信度不能为空'
+    return
+  }
+  const confidence = Number(confidenceText)
   if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
     drawerError.value = '置信度须在 0 到 1 之间'
+    return
+  }
+  const scope = editScope.value.trim()
+  if (scope !== '' && scope !== 'private' && !/^\d+$/.test(scope)) {
+    drawerError.value = '范围须为空、private 或纯数字群号'
     return
   }
   if (editText.value.trim().length < 4 || editText.value.trim().length > 120) {
@@ -261,12 +273,16 @@ async function saveEdit(): Promise<void> {
       user: loadedUser.value,
       id: original.value.id,
       kind: editKind.value,
-      scope_id: editScope.value.trim(),
+      scope_id: scope,
       confidence,
     })
     drawerOpen.value = false
-    await loadUser(loadedUser.value)
     toast.push('记忆已保存', 'success')
+    try {
+      await loadUser(loadedUser.value)
+    } catch (exc) {
+      loadError.value = errorText(exc, '保存成功，但记忆刷新失败')
+    }
   } catch (exc) {
     drawerError.value = errorText(exc, '记忆保存失败')
   } finally {
@@ -288,10 +304,15 @@ async function removeMemory(memory: Memory): Promise<void> {
       action: '忘记',
       id: String(memory.id),
     })
-    await loadUser(loadedUser.value)
-    toast.push('记忆已删除', 'success')
   } catch (exc) {
     toast.push(errorText(exc, '删除失败'), 'error')
+    return
+  }
+  toast.push('记忆已删除', 'success')
+  try {
+    await loadUser(loadedUser.value)
+  } catch (exc) {
+    loadError.value = errorText(exc, '删除成功，但记忆刷新失败')
   }
 }
 
@@ -390,7 +411,11 @@ onMounted(async () => {
               {{ stats.conflicts ?? 0 }} 条冲突
             </p>
           </div>
-          <AppSwitch v-model="enabled" label="该用户启用记忆" @update:model-value="toggleUserMemory" />
+          <AppSwitch
+            :model-value="enabled"
+            label="该用户启用记忆"
+            @update:model-value="toggleUserMemory"
+          />
         </div>
 
         <div class="filters">

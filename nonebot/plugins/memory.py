@@ -222,7 +222,7 @@ async def _query_vector(uid: str, text: str):
 async def inject(request: ModelRequest, event: Event) -> None:
     try:
         uid = _identity(event)
-        if not memory.is_enabled(memory.DEFAULT_PATH, uid):
+        if not memory.globally_enabled() or not memory.is_enabled(memory.DEFAULT_PATH, uid):
             return
         key = _event_key(event)
         scope = str(getattr(event, 'group_id', '-1'))
@@ -344,8 +344,9 @@ async def _extract(uid: str, text: str, source: str, version: int, context=None,
                       'links': [{'target_id': link['to'], 'kind': link['kind'],
                                  'weight': link['weight']}
                                 for link in fact_links if link['kind'] != 'contradicts']})
+    scope_id = 'private' if source == 'private' else str((origin or {}).get('group_id') or '')
     outcomes = memory.apply_facts(memory.DEFAULT_PATH, uid, source, version, items,
-                                  event_id=event_id, origin=origin)
+                                  event_id=event_id, origin=origin, scope_id=scope_id)
     statuses = [outcome.get('status') for outcome in outcomes]
     logger.info(f"[memory] 已处理 {len(statuses)} 条；保存 {statuses.count('saved')}，"
                 f"候选 {statuses.count('candidate')}，观察 {statuses.count('observed')}")
@@ -480,6 +481,8 @@ async def collect(message: ChatMessage, event: Event) -> None:
         text = _text(event)
         key = _event_key(event)
         captured = _contexts.pop(key, None)
+        if not memory.globally_enabled():
+            return
         if len(text) < 4 or _pattern.match(text) or not message.respond.strip():
             return
         if captured is None:

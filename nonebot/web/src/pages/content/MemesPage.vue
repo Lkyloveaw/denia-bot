@@ -55,6 +55,7 @@ const batchTags = ref('')
 const batchWeight = ref<string | number>('')
 const batchBusy = ref(false)
 const uploadBusy = ref(false)
+const dragging = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 
 const categoryOpen = ref(false)
@@ -226,15 +227,21 @@ async function applyBatch(): Promise<void> {
   }
   batchBusy.value = true
   try {
-    const items = [...selectedImages.value].map((id) => ({
-      id,
-      ...(tags ? { tags } : {}),
-      ...(weight ? { weight: Number(weight) } : {}),
-    }))
-    const data = await api.post<MetadataResponse>('/api/memes/metadata/batch', { items })
-    const updated = Array.isArray(data.images)
-      ? data.images.map(parseImage).filter((image): image is MemeImage => image !== null)
-      : []
+    const ids = [...selectedImages.value]
+    const updated: MemeImage[] = []
+    for (let start = 0; start < ids.length; start += 200) {
+      const items = ids.slice(start, start + 200).map((id) => ({
+        id,
+        ...(tags ? { tags } : {}),
+        ...(weight ? { weight: Number(weight) } : {}),
+      }))
+      const data = await api.post<MetadataResponse>('/api/memes/metadata/batch', { items })
+      if (Array.isArray(data.images)) {
+        updated.push(
+          ...data.images.map(parseImage).filter((image): image is MemeImage => image !== null),
+        )
+      }
+    }
     const byId = new Map(updated.map((image) => [image.id, image]))
     for (const category of categories.value) {
       category.images = category.images.map((image) => {
@@ -257,49 +264,84 @@ function pickFiles(): void {
   fileInput.value?.click()
 }
 
-async function uploadFiles(event: Event): Promise<void> {
+function onFileInput(event: Event): void {
   const input = event.target as HTMLInputElement
   const files = [...(input.files ?? [])]
   input.value = ''
+  void uploadList(files)
+}
+
+function onDrop(event: DragEvent): void {
+  dragging.value = false
+  void uploadList([...(event.dataTransfer?.files ?? [])])
+}
+
+async function uploadList(files: File[]): Promise<void> {
   if (!files.length) return
-  if (!selected.value) {
+  const category = selected.value
+  if (!category) {
     toast.push('请先选择一套表情包', 'error')
     return
   }
+  const categoryId = category.id
   uploadBusy.value = true
   let uploaded = 0
+  let failed = 0
+  let firstError = ''
   try {
     for (const file of files) {
-      if (file.size > MAX_UPLOAD) throw new Error(`${file.name} 超过 20 MB`)
-      const response = await fetch(
-        `/api/memes/image?category=${encodeURIComponent(selected.value.id)}`,
-        {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'Content-Type': file.type || 'application/octet-stream',
-            'X-CSRF-Token': session.csrf,
-          },
-          body: file,
-        },
-      )
-      const raw = await response.text()
-      let detail = ''
-      if (raw) {
-        try {
-          const data = JSON.parse(raw) as unknown
-          if (isRecord(data)) detail = cleanText(data.detail)
-        } catch {
-          detail = ''
-        }
+      if (file.size > MAX_UPLOAD) {
+        failed += 1
+        firstError ||= `${file.name} 超过 20 MB`
+        continue
       }
-      if (!response.ok) throw new Error(detail || `${file.name} 上传失败`)
-      uploaded += 1
+      try {
+        const response = await fetch(
+          `/api/memes/image?category=${encodeURIComponent(categoryId)}`,
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': file.type || 'application/octet-stream',
+              'X-CSRF-Token': session.csrf,
+            },
+            body: file,
+          },
+        )
+        const raw = await response.text()
+        let detail = ''
+        if (raw) {
+          try {
+            const data = JSON.parse(raw) as unknown
+            if (isRecord(data)) detail = cleanText(data.detail)
+          } catch {
+            detail = ''
+          }
+        }
+        if (!response.ok) {
+          throw new Error(
+            response.status === 401
+              ? '登录已过期，请重新登录'
+              : detail || `${file.name} 上传失败`,
+          )
+        }
+        uploaded += 1
+      } catch (exc) {
+        failed += 1
+        firstError ||= errorText(exc, `${file.name} 上传失败`)
+      }
     }
-    await load()
-    toast.push(`已上传 ${uploaded} 张图片`, 'success')
-  } catch (exc) {
-    toast.push(errorText(exc, '上传失败'), 'error')
+    if (uploaded) {
+      try {
+        await load()
+      } catch (exc) {
+        loadError.value = errorText(exc, '上传成功，但列表刷新失败')
+      }
+      toast.push(`已上传 ${uploaded} 张图片`, 'success')
+    }
+    if (failed) {
+      toast.push(`有 ${failed} 张上传失败：${firstError}`, 'error')
+    }
   } finally {
     uploadBusy.value = false
   }
@@ -322,11 +364,16 @@ async function saveCategory(): Promise<void> {
       name: categoryName.value.trim(),
       description: categoryDescription.value.trim(),
     })
-    categoryOpen.value = false
     const id = cleanText(result.id)
-    await load()
-    if (id && categories.value.some((category) => category.id === id)) selectedId.value = id
-    toast.push(editingId.value ? '分类已更新' : '分类已创建', 'success')
+    const wasEditing = Boolean(editingId.value)
+    categoryOpen.value = false
+    toast.push(wasEditing ? '分类已更新' : '分类已创建', 'success')
+    try {
+      await load()
+      if (id && categories.value.some((category) => category.id === id)) selectedId.value = id
+    } catch (exc) {
+      loadError.value = errorText(exc, '保存成功，但列表刷新失败')
+    }
   } catch (exc) {
     categoryError.value = errorText(exc, '分类保存失败')
   } finally {
@@ -344,10 +391,15 @@ async function removeCategory(category: MemeCategory): Promise<void> {
   if (!ok) return
   try {
     await api.post('/api/memes/category/delete', { id: category.id })
-    await load()
-    toast.push('分类已删除', 'success')
   } catch (exc) {
     toast.push(errorText(exc, '删除失败'), 'error')
+    return
+  }
+  toast.push('分类已删除', 'success')
+  try {
+    await load()
+  } catch (exc) {
+    loadError.value = errorText(exc, '删除成功，但列表刷新失败')
   }
 }
 
@@ -361,10 +413,15 @@ async function removeImage(image: MemeImage): Promise<void> {
   if (!ok) return
   try {
     await api.post('/api/memes/image/delete', { id: image.id })
-    await load()
-    toast.push('图片已删除', 'success')
   } catch (exc) {
     toast.push(errorText(exc, '删除失败'), 'error')
+    return
+  }
+  toast.push('图片已删除', 'success')
+  try {
+    await load()
+  } catch (exc) {
+    loadError.value = errorText(exc, '删除成功，但列表刷新失败')
   }
 }
 
@@ -462,14 +519,18 @@ onMounted(async () => {
                 accept="image/png,image/jpeg,image/gif,image/webp"
                 multiple
                 data-test="meme-file"
-                @change="uploadFiles"
+                @change="onFileInput"
               />
               <button
                 type="button"
                 class="dropzone"
+                :class="{ dragging }"
                 :disabled="uploadBusy"
                 data-test="meme-upload"
                 @click="pickFiles"
+                @dragover.prevent="dragging = true"
+                @dragleave="dragging = false"
+                @drop.prevent="onDrop"
               >
                 <strong>{{ uploadBusy ? '上传中…' : '拖入或点击上传' }}</strong>
                 <span>PNG / JPEG / GIF / WebP，单张 ≤ 20 MB</span>
@@ -672,8 +733,10 @@ onMounted(async () => {
   color: var(--text);
   font-weight: 600;
 }
-.dropzone:hover:not(:disabled) {
+.dropzone:hover:not(:disabled),
+.dropzone.dragging {
   border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .toolbar {
   display: flex;
