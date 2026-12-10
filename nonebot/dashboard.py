@@ -1065,6 +1065,45 @@ async def save_memory_meta(req: Request):
     return {'ok': True}
 
 
+@app.post('/api/memory/update')
+async def update_memory(req: Request):
+    mutate(req)
+    try:
+        body = await req.json()
+    except Exception as exc:
+        raise HTTPException(400, '请求体不是合法 JSON') from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是对象')
+    allowed = {'user', 'id', 'text', 'kind', 'scope_id', 'confidence'}
+    if set(body) - allowed:
+        raise HTTPException(400, '请求包含未知字段')
+    uid = str(body.get('user', ''))
+    if not uid.isdigit():
+        raise HTTPException(400, '用户号无效')
+    memory_id = body.get('id')
+    if isinstance(memory_id, bool) or not isinstance(memory_id, int):
+        raise HTTPException(400, '记忆编号无效')
+    editable = allowed - {'user', 'id'}
+    if not set(body) & editable:
+        raise HTTPException(400, '至少需要提供一个可修改字段')
+    try:
+        row = memory.update_memory(
+            memory.DEFAULT_PATH, uid, memory_id,
+            text=body.get('text'), kind=body.get('kind'),
+            scope_id=body.get('scope_id'), confidence=body.get('confidence'),
+        )
+    except memory.MemoryConflict:
+        raise HTTPException(409, '已存在相同记忆')
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except sqlite3.Error:
+        log.warning('记忆更新失败', exc_info=True)
+        raise HTTPException(503, '记忆暂时不可用')
+    if row is None:
+        raise HTTPException(404, '记忆不存在')
+    return {'ok': True, 'memory': row}
+
+
 @app.get('/api/user/{uid}')
 def user(uid: str, req: Request):
     authorized(req)

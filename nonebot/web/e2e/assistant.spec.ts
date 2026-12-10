@@ -11,8 +11,27 @@ type TaskRow = {
   error: string | null
 }
 
+type WarmupConfig = {
+  enabled: boolean
+  groups: string[]
+  private: boolean
+  quiet_start: string
+  quiet_end: string
+  daily_cap: number
+  probability: number
+}
+
 const CREATED_AT = 1765359000
 const BUILT_AT = '2026-12-10T00:00:00Z'
+const WARMUP_DEFAULTS: WarmupConfig = {
+  enabled: false,
+  groups: [],
+  private: false,
+  quiet_start: '23:00',
+  quiet_end: '08:00',
+  daily_cap: 30,
+  probability: 0,
+}
 
 function makeTask(overrides: Partial<TaskRow> = {}): TaskRow {
   return {
@@ -119,6 +138,12 @@ test('assistant submits a task and shows its event timeline without errors', asy
       }
       return route.fulfill({ json: { tasks, counts: countTasks(tasks) } })
     }
+    if (path === '/api/assistant/warmup') {
+      if (request.method() === 'POST') {
+        return route.fulfill({ json: request.postDataJSON() })
+      }
+      return route.fulfill({ json: WARMUP_DEFAULTS })
+    }
     const detail = path.match(/^\/api\/assistant\/tasks\/([^/]+)$/)
     if (detail) {
       const id = decodeURIComponent(detail[1])
@@ -172,6 +197,93 @@ test('assistant submits a task and shows its event timeline without errors', asy
   await expect(drawerEvents.nth(2)).toContainText('失败')
   await expect(page.locator('[data-test="assistant-list-error"]')).toHaveCount(0)
   await expect(page.locator('[data-test="assistant-detail-error"]')).toHaveCount(0)
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+  expect(pageErrors).toEqual([])
+})
+
+test('assistant loads and saves warmup configuration without errors', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  let saved: unknown = null
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/session') {
+      return route.fulfill({ json: { csrf: 'csrf-token', must_change: false } })
+    }
+    if (path === '/api/meta') {
+      return route.fulfill({
+        json: {
+          version: 'test',
+          package_version: 'test',
+          build: { commit: 'test', built_at: BUILT_AT },
+          features: { assistant: true },
+        },
+      })
+    }
+    if (path === '/api/bot-name') {
+      return route.fulfill({ json: { name: '达妮娅', source: 'default' } })
+    }
+    if (path === '/api/assistant/tasks') {
+      return route.fulfill({ json: { tasks: [], counts: countTasks([]) } })
+    }
+    if (path === '/api/assistant/warmup') {
+      if (request.method() === 'POST') {
+        saved = request.postDataJSON()
+        return route.fulfill({ json: saved })
+      }
+      return route.fulfill({ json: WARMUP_DEFAULTS })
+    }
+    return route.fulfill({ json: {} })
+  })
+
+  await page.goto('/#/assistant')
+
+  const card = page.locator('[data-test="assistant-warmup"]')
+  await expect(card).toBeVisible()
+  await expect(card).toContainText('暖场配置')
+  await expect(page.locator('[data-test="assistant-warmup-quiet-start"]')).toHaveValue(
+    WARMUP_DEFAULTS.quiet_start,
+  )
+  await expect(page.locator('[data-test="assistant-warmup-save"]')).toBeEnabled()
+  await expect(
+    page.locator('[data-test="assistant-warmup-enabled"] input'),
+  ).not.toBeChecked()
+  await expect(
+    page.locator('[data-test="assistant-warmup-private"] input'),
+  ).not.toBeChecked()
+  await page.locator('[data-test="assistant-warmup-enabled"] input').check()
+  await page.locator('[data-test="assistant-warmup-private"] input').check()
+
+  await page
+    .locator('[data-test="assistant-warmup-groups"]')
+    .fill('10001, 10002 10002\n10003，10004')
+  await page.locator('[data-test="assistant-warmup-quiet-start"]').fill('22:30')
+  await page.locator('[data-test="assistant-warmup-quiet-end"]').fill('07:15')
+  await page.locator('[data-test="assistant-warmup-cap"]').fill('50')
+  await page.locator('[data-test="assistant-warmup-probability"]').fill('0.25')
+
+  await page.locator('[data-test="assistant-warmup-save"]').click()
+
+  await expect.poll(() => saved).toEqual({
+    enabled: true,
+    groups: ['10001', '10002', '10003', '10004'],
+    private: true,
+    quiet_start: '22:30',
+    quiet_end: '07:15',
+    daily_cap: 50,
+    probability: 0.25,
+  })
+
+  await expect(page.locator('.toast-host')).toContainText('暖场配置已保存')
+  await expect(page.locator('[data-test="assistant-warmup-error"]')).toHaveCount(0)
+  await expect(page.locator('[data-test="assistant-task-row"]')).toHaveCount(0)
 
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,

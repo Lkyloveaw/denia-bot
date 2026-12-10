@@ -197,18 +197,45 @@ async def prepare(message: ChatMessage) -> None:
     if count == 0:
         return
 
+    # 先压缩再算预算：坏图不占额度，也不会把原路径当成本轮要发给模型的图留下。
+    files_root = _muice_files_root()
+    normalized = []
+    failed = 0
+    for resource in message.resources:
+        old_path = resource.path
+        new_path = il.normalize_image(old_path, max_side=max_side)
+        if not new_path:
+            failed += 1
+            continue
+        resource.path = new_path
+        normalized.append(resource)
+        # 原图已不再被引用（历史图一会儿也会剥掉），当场删掉，别等清理任务。
+        if files_root and old_path and Path(old_path).resolve() != Path(new_path).resolve():
+            il.safe_unlink(old_path, files_root)
+
+    message.resources = normalized
+    normalized_count = len(normalized)
+
+    if failed:
+        # 处理失败的图已从资源里去掉，必须说一声，别让模型/用户以为图都还在。
+        note = f'（有 {failed} 张图片无法处理，已省略）'
+        message.message = f'{(message.message or "").strip()} {note}'.strip()
+        logger.info(f'[image] 本轮有 {failed} 张图片无法处理，已省略')
+        if normalized_count == 0:
+            return  # 一张都没处理成功：本来也没图可发，不扣预算
+
     daily_limit = daily_limit_value()
     try:
-        budget = mb.consume(count, limit=daily_limit)
+        budget = mb.consume(normalized_count, limit=daily_limit)
     except OSError:
         logger.exception('[image] 预算状态写入失败，本轮图片已省略以免绕过上限')
         message.resources = []
         message.message = f'{(message.message or "").strip()} （图片预算状态不可用，本轮图片已省略）'.strip()
         return
-    granted = int(budget.get('granted', count))
-    if granted < count:
+    granted = int(budget.get('granted', normalized_count))
+    if granted < normalized_count:
         message.resources = message.resources[:granted]
-        denied = count - granted
+        denied = normalized_count - granted
         note = (
             '（今日图片预算已用完，本轮图片已省略）'
             if granted == 0
@@ -216,30 +243,17 @@ async def prepare(message: ChatMessage) -> None:
         )
         message.message = f'{(message.message or "").strip()} {note}'.strip()
         logger.info('[image] 每日预算 %s/%s，本轮省略 %s 张', budget['status']['used'], daily_limit, denied)
-        count = granted
-        if count == 0:
+        if granted == 0:
             return
 
-    files_root = _muice_files_root()
-    normalized = 0
-    for resource in message.resources:
-        old_path = resource.path
-        new_path = il.normalize_image(old_path, max_side=max_side)
-        if not new_path:
-            continue
-        resource.path = new_path
-        normalized += 1
-        # 原图已不再被引用（历史图一会儿也会剥掉），当场删掉，别等清理任务。
-        if files_root and old_path and Path(old_path).resolve() != Path(new_path).resolve():
-            il.safe_unlink(old_path, files_root)
-
     # 占位符已在函数开头剥掉；这里只判断正文是否真的为空。
-    hinted = not (message.message or "").strip()
+    hinted = not (message.message or '').strip()
     if hinted:
         message.message = il.EMPTY_IMAGE_HINT
 
+    kept = len(message.resources)
     logger.info(
-        f"[image] 本轮 {count} 张图（压缩 {normalized} 张，最长边 {max_side}px"
+        f"[image] 本轮 {kept} 张图（压缩 {normalized_count} 张，最长边 {max_side}px"
         f"{'，纯图片已补说明' if hinted else ''}）"
     )
 

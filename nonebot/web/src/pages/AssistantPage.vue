@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useApi } from '../api/useApi'
 import AppButton from '../components/ui/AppButton.vue'
+import AppField from '../components/ui/AppField.vue'
+import AppSwitch from '../components/ui/AppSwitch.vue'
 import Drawer from '../components/ui/Drawer.vue'
 import Listbox from '../components/ui/Listbox.vue'
 import SectionCard from '../components/ui/SectionCard.vue'
@@ -39,6 +41,16 @@ type TaskListResponse = { tasks?: unknown; counts?: unknown }
 type TaskDetailResponse = { task?: unknown; events?: unknown }
 type SubmitResponse = { task?: unknown }
 
+type WarmupConfig = {
+  enabled: boolean
+  groups: string[]
+  private: boolean
+  quiet_start: string
+  quiet_end: string
+  daily_cap: number
+  probability: number
+}
+
 const STATUS_META: Record<TaskStatus, { label: string; tone: Tone }> = {
   queued: { label: '排队中', tone: 'warn' },
   running: { label: '执行中', tone: 'warn' },
@@ -71,6 +83,19 @@ const STAGE_LABELS: Record<string, string> = {
 const POLL_INTERVAL = 2000
 const LIST_LIMIT = 50
 
+const WARMUP_DEFAULTS: WarmupConfig = {
+  enabled: false,
+  groups: [],
+  private: false,
+  quiet_start: '23:00',
+  quiet_end: '08:00',
+  daily_cap: 30,
+  probability: 0,
+}
+const WARMUP_GROUP_LIMIT = 100
+const GROUP_ID_PATTERN = /^\d{1,20}$/
+const QUIET_TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+
 const api = useApi()
 const { ask } = useConfirm()
 const toast = useToast()
@@ -85,6 +110,19 @@ const counts = ref<Record<string, number>>({})
 const listError = ref('')
 const listLoading = ref(false)
 const listLoaded = ref(false)
+
+const warmupEnabled = ref(WARMUP_DEFAULTS.enabled)
+const warmupPrivate = ref(WARMUP_DEFAULTS.private)
+const warmupGroupsText = ref('')
+const warmupQuietStart = ref(WARMUP_DEFAULTS.quiet_start)
+const warmupQuietEnd = ref(WARMUP_DEFAULTS.quiet_end)
+const warmupCap = ref<number | string>(WARMUP_DEFAULTS.daily_cap)
+const warmupProbability = ref<number | string>(WARMUP_DEFAULTS.probability)
+const warmupLoading = ref(false)
+const warmupLoaded = ref(false)
+const warmupSaving = ref(false)
+const warmupAttempted = ref(false)
+const warmupError = ref('')
 
 const drawerOpen = ref(false)
 const selectedId = ref<string | number | null>(null)
@@ -112,6 +150,36 @@ const statusCounts = computed(() =>
   }),
 )
 const hasCounts = computed(() => statusCounts.value.some((item) => item.value > 0))
+
+const warmupGroups = computed(() => parseGroupIds(warmupGroupsText.value))
+const warmupGroupsError = computed(() => {
+  for (const id of warmupGroups.value) {
+    if (!GROUP_ID_PATTERN.test(id)) return '群号须为 1–20 位数字'
+    if (!/[1-9]/.test(id)) return '群号不能全为 0'
+  }
+  if (warmupGroups.value.length > WARMUP_GROUP_LIMIT) {
+    return `群号最多 ${WARMUP_GROUP_LIMIT} 个`
+  }
+  return ''
+})
+const warmupQuietStartError = computed(() =>
+  QUIET_TIME_PATTERN.test(warmupQuietStart.value.trim()) ? '' : '静默开始须为 HH:MM',
+)
+const warmupQuietEndError = computed(() =>
+  QUIET_TIME_PATTERN.test(warmupQuietEnd.value.trim()) ? '' : '静默结束须为 HH:MM',
+)
+const warmupCapError = computed(() => {
+  const value = numeric(warmupCap.value)
+  if (value === null || !Number.isInteger(value)) return '每日上限须为整数'
+  if (value < 1 || value > 500) return '每日上限须在 1 到 500 之间'
+  return ''
+})
+const warmupProbabilityError = computed(() => {
+  const value = numeric(warmupProbability.value)
+  if (value === null) return '概率须为数字'
+  if (value < 0 || value > 1) return '概率须在 0 到 1 之间'
+  return ''
+})
 
 const canCancel = computed(() => {
   const key = statusKey(detailTask.value?.status)
@@ -276,6 +344,127 @@ function upsertTask(task: AssistantTask) {
   const index = tasks.value.findIndex((item) => String(item.id) === id)
   if (index >= 0) tasks.value.splice(index, 1, task)
   else tasks.value.unshift(task)
+}
+
+function parseGroupIds(raw: string): string[] {
+  const groups: string[] = []
+  for (const part of raw.split(/[\s,，;；]+/)) {
+    const id = part.trim()
+    if (id && !groups.includes(id)) groups.push(id)
+  }
+  return groups
+}
+
+function warmupConfigFrom(value: unknown): WarmupConfig {
+  if (!isRecord(value)) return { ...WARMUP_DEFAULTS, groups: [] }
+  const groups: string[] = []
+  if (Array.isArray(value.groups)) {
+    for (const raw of value.groups) {
+      if (typeof raw !== 'string' || !GROUP_ID_PATTERN.test(raw) || !/[1-9]/.test(raw)) continue
+      if (!groups.includes(raw)) groups.push(raw)
+    }
+  }
+  const cap = numeric(value.daily_cap)
+  const probability = numeric(value.probability)
+  return {
+    enabled: value.enabled === true,
+    groups: groups.slice(0, WARMUP_GROUP_LIMIT),
+    private: value.private === true,
+    quiet_start:
+      typeof value.quiet_start === 'string' && QUIET_TIME_PATTERN.test(value.quiet_start)
+        ? value.quiet_start
+        : WARMUP_DEFAULTS.quiet_start,
+    quiet_end:
+      typeof value.quiet_end === 'string' && QUIET_TIME_PATTERN.test(value.quiet_end)
+        ? value.quiet_end
+        : WARMUP_DEFAULTS.quiet_end,
+    daily_cap:
+      cap !== null && Number.isInteger(cap) && cap >= 1 && cap <= 500
+        ? cap
+        : WARMUP_DEFAULTS.daily_cap,
+    probability:
+      probability !== null && probability >= 0 && probability <= 1
+        ? probability
+        : WARMUP_DEFAULTS.probability,
+  }
+}
+
+function applyWarmup(config: WarmupConfig) {
+  warmupEnabled.value = config.enabled
+  warmupPrivate.value = config.private
+  warmupGroupsText.value = config.groups.join(', ')
+  warmupQuietStart.value = config.quiet_start
+  warmupQuietEnd.value = config.quiet_end
+  warmupCap.value = config.daily_cap
+  warmupProbability.value = config.probability
+  warmupAttempted.value = false
+}
+
+async function loadWarmup() {
+  if (disposed || warmupLoading.value) return
+  warmupLoading.value = true
+  warmupError.value = ''
+  try {
+    const data = await api.get<unknown>('/api/assistant/warmup')
+    if (disposed) return
+    applyWarmup(warmupConfigFrom(data))
+    warmupLoaded.value = true
+  } catch (exc) {
+    if (disposed) return
+    warmupError.value = `暖场配置加载失败：${errorText(exc, '请稍后重试')}`
+  } finally {
+    if (!disposed) warmupLoading.value = false
+  }
+}
+
+function buildWarmupConfig(): WarmupConfig | null {
+  warmupAttempted.value = true
+  const cap = numeric(warmupCap.value)
+  const probability = numeric(warmupProbability.value)
+  if (
+    warmupGroupsError.value ||
+    warmupQuietStartError.value ||
+    warmupQuietEndError.value ||
+    warmupCapError.value ||
+    warmupProbabilityError.value ||
+    cap === null ||
+    probability === null
+  ) {
+    return null
+  }
+  return {
+    enabled: warmupEnabled.value,
+    groups: [...warmupGroups.value],
+    private: warmupPrivate.value,
+    quiet_start: warmupQuietStart.value.trim(),
+    quiet_end: warmupQuietEnd.value.trim(),
+    daily_cap: cap,
+    probability,
+  }
+}
+
+async function saveWarmup() {
+  if (warmupSaving.value || disposed) return
+  const config = buildWarmupConfig()
+  if (!config) {
+    warmupError.value = '请检查暖场配置中的错误后再保存'
+    return
+  }
+  warmupSaving.value = true
+  warmupError.value = ''
+  try {
+    const data = await api.post<unknown>('/api/assistant/warmup', config)
+    if (disposed) return
+    applyWarmup(warmupConfigFrom(data))
+    warmupLoaded.value = true
+    toast.push('暖场配置已保存', 'success')
+  } catch (exc) {
+    if (disposed) return
+    warmupError.value = `暖场配置保存失败：${errorText(exc, '请稍后重试')}`
+    toast.push(warmupError.value, 'error')
+  } finally {
+    if (!disposed) warmupSaving.value = false
+  }
 }
 
 async function loadTasks(options: { force?: boolean; silent?: boolean } = {}) {
@@ -464,7 +653,7 @@ function onVisibilityChange() {
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibilityChange)
-  void loadTasks()
+  void Promise.all([loadTasks(), loadWarmup()])
   startPolling()
 })
 
@@ -609,6 +798,138 @@ onBeforeUnmount(() => {
 
       <div v-else-if="listLoaded && !listError" class="empty" data-test="assistant-empty">
         队列为空，提交一个任务开始。
+      </div>
+    </SectionCard>
+
+    <SectionCard
+      title="暖场配置"
+      description="默认关闭；目标群号须显式列出，私聊仅发送给超级用户；静默时段内不发送；每日上限按成功发送次数计算；概率为调度器每次尝试命中的概率。"
+      icon="☀"
+      data-test="assistant-warmup"
+    >
+      <div
+        v-if="warmupLoading && !warmupLoaded"
+        class="notice"
+        data-test="assistant-warmup-loading"
+      >
+        正在读取暖场配置…
+      </div>
+      <form class="warmup-form" novalidate @submit.prevent="saveWarmup">
+        <div class="warmup-switches">
+          <AppSwitch
+            v-model="warmupEnabled"
+            label="启用暖场"
+            data-test="assistant-warmup-enabled"
+          />
+          <AppSwitch
+            v-model="warmupPrivate"
+            label="私聊发送给超级用户"
+            data-test="assistant-warmup-private"
+          />
+        </div>
+        <div class="warmup-grid">
+          <AppField
+            class="warmup-groups"
+            id="assistant-warmup-groups"
+            label="目标群号"
+            hint="多个群号用逗号、分号或空白分隔，最多 100 个；留空表示不向群发送。"
+            :error="warmupAttempted ? warmupGroupsError : ''"
+          >
+            <textarea
+              id="assistant-warmup-groups"
+              v-model="warmupGroupsText"
+              rows="3"
+              placeholder="例如：123456789, 987654321"
+              data-test="assistant-warmup-groups"
+            />
+          </AppField>
+          <AppField
+            id="assistant-warmup-quiet-start"
+            label="静默开始"
+            hint="HH:MM，静默时段内不发送。"
+            :error="warmupAttempted ? warmupQuietStartError : ''"
+          >
+            <input
+              id="assistant-warmup-quiet-start"
+              v-model="warmupQuietStart"
+              type="time"
+              data-test="assistant-warmup-quiet-start"
+            />
+          </AppField>
+          <AppField
+            id="assistant-warmup-quiet-end"
+            label="静默结束"
+            hint="HH:MM，静默时段内不发送。"
+            :error="warmupAttempted ? warmupQuietEndError : ''"
+          >
+            <input
+              id="assistant-warmup-quiet-end"
+              v-model="warmupQuietEnd"
+              type="time"
+              data-test="assistant-warmup-quiet-end"
+            />
+          </AppField>
+          <AppField
+            id="assistant-warmup-cap"
+            label="每日上限"
+            hint="按成功发送次数计算，1–500。"
+            :error="warmupAttempted ? warmupCapError : ''"
+          >
+            <input
+              id="assistant-warmup-cap"
+              v-model.number="warmupCap"
+              type="number"
+              min="1"
+              max="500"
+              step="1"
+              data-test="assistant-warmup-cap"
+            />
+          </AppField>
+          <AppField
+            id="assistant-warmup-probability"
+            label="发送概率"
+            hint="每次调度尝试命中的概率，0–1。"
+            :error="warmupAttempted ? warmupProbabilityError : ''"
+          >
+            <input
+              id="assistant-warmup-probability"
+              v-model.number="warmupProbability"
+              type="number"
+              min="0"
+              max="1"
+              step="0.05"
+              data-test="assistant-warmup-probability"
+            />
+          </AppField>
+        </div>
+        <div class="form-actions warmup-actions">
+          <AppButton
+            type="submit"
+            variant="primary"
+            :disabled="warmupSaving || warmupLoading || !warmupLoaded"
+            data-test="assistant-warmup-save"
+          >
+            {{ warmupSaving ? '保存中…' : '保存配置' }}
+          </AppButton>
+          <span class="text-hint">保存后按新配置调度。</span>
+        </div>
+      </form>
+      <div
+        v-if="warmupError"
+        class="notice error assistant-notice"
+        role="alert"
+        data-test="assistant-warmup-error"
+      >
+        <span>{{ warmupError }}</span>
+        <AppButton
+          v-if="!warmupLoaded"
+          size="sm"
+          :disabled="warmupLoading"
+          data-test="assistant-warmup-retry"
+          @click="loadWarmup"
+        >
+          重试
+        </AppButton>
       </div>
     </SectionCard>
 
@@ -800,6 +1121,32 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex-wrap: wrap;
   margin-top: 12px;
+}
+
+.warmup-form {
+  display: grid;
+  gap: var(--gap-grid);
+}
+
+.warmup-switches {
+  display: flex;
+  align-items: center;
+  gap: 4px 24px;
+  flex-wrap: wrap;
+}
+
+.warmup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--gap-grid);
+}
+
+.warmup-groups {
+  grid-column: 1 / -1;
+}
+
+.warmup-actions {
+  margin-top: 0;
 }
 
 .assistant-counts {
@@ -1056,6 +1403,10 @@ onBeforeUnmount(() => {
 
   .assistant-actions {
     grid-column: auto;
+  }
+
+  .warmup-grid {
+    grid-template-columns: 1fr;
   }
 
   .task-time {

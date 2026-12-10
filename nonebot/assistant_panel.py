@@ -32,6 +32,8 @@ def _call(operation):
         raise HTTPException(404, '任务不存在') from exc
     except TaskConflict as exc:
         raise HTTPException(409, str(exc) or '任务已结束') from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc) or '没有权限') from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except (StoreUnavailable, OSError, sqlite3.Error) as exc:

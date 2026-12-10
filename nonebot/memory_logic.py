@@ -27,6 +27,10 @@ MEMORY_KINDS = ('fact', 'impression')
 DEFAULT_CONFIDENCE = 0.8
 
 
+class MemoryConflict(RuntimeError):
+    """The edited text duplicates another memory of the same user."""
+
+
 def _migrate(con):
     """Add schema v2 columns in place; existing rows keep their data."""
     columns = {str(row[1]) for row in con.execute('PRAGMA table_info(memories)')}
@@ -226,6 +230,16 @@ def _clean_confidence(value, default=DEFAULT_CONFIDENCE):
     return number
 
 
+def _ranking_confidence(value):
+    """Confidence used only for recall ordering: clamp valid numbers, 0.8 otherwise."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return DEFAULT_CONFIDENCE
+    number = float(value)
+    if not math.isfinite(number):
+        return DEFAULT_CONFIDENCE
+    return min(1.0, max(0.0, number))
+
+
 def _scope_for_source(source):
     """Old writers passed only a source; private maps to the private scope."""
     return 'private' if source == 'private' else ''
@@ -379,13 +393,97 @@ def set_memory_meta(path, user_id, memory_id, *, kind, scope_id, confidence):
         return bool(cur.rowcount)
 
 
+def update_memory(path, user_id, memory_id, *, text=None, kind=None, scope_id=None,
+                  confidence=None):
+    """Edit text and metadata in one transaction.
+
+    Metadata-only edits leave the revision, vectors, observations, edges and
+    queued jobs untouched. Text edits invalidate all of that derived data so the
+    new statement is re-extracted and re-embedded from scratch.
+    """
+    if isinstance(memory_id, bool) or not str(memory_id).isdigit():
+        raise ValueError('记忆编号无效')
+    mid = int(memory_id)
+    if text is None and kind is None and scope_id is None and confidence is None:
+        raise ValueError('至少需要提供一个可修改字段')
+    clean_text = None
+    if text is not None:
+        if not isinstance(text, str):
+            raise ValueError('记忆内容须为 4 到 120 个字')
+        clean_text = text.strip()
+        if not 4 <= len(clean_text) <= 120:
+            raise ValueError('记忆内容须为 4 到 120 个字')
+    clean_kind = None
+    if kind is not None:
+        if not isinstance(kind, str) or kind not in MEMORY_KINDS:
+            raise ValueError('记忆类型无效')
+        clean_kind = kind
+    clean_scope = None
+    if scope_id is not None:
+        clean_scope = _clean_scope_id(scope_id, None)
+        if clean_scope is None:
+            raise ValueError('记忆范围无效')
+    clean_confidence = None
+    if confidence is not None:
+        clean_confidence = _clean_confidence(confidence, None)
+        if clean_confidence is None:
+            raise ValueError('置信度须在 0 到 1 之间')
+    uid = str(user_id)
+    with _connect(path) as con:
+        con.execute('BEGIN IMMEDIATE')
+        row = con.execute(
+            'SELECT id,text,kind,scope_id,confidence FROM memories WHERE id=? AND user_id=?',
+            (mid, uid)).fetchone()
+        if row is None:
+            return None
+        if clean_text is None or clean_text == row['text']:
+            assignments = []
+            params = []
+            for column, value in (('kind', clean_kind), ('scope_id', clean_scope),
+                                  ('confidence', clean_confidence)):
+                if value is not None:
+                    assignments.append(f'{column}=?')
+                    params.append(value)
+            if assignments:
+                params.extend((mid, uid))
+                con.execute(f'UPDATE memories SET {",".join(assignments)} '
+                            'WHERE id=? AND user_id=?', params)
+        else:
+            new_kind = clean_kind if clean_kind is not None else row['kind']
+            new_scope = clean_scope if clean_scope is not None else row['scope_id']
+            new_confidence = (clean_confidence if clean_confidence is not None
+                              else row['confidence'])
+            try:
+                con.execute('UPDATE memories SET text=?,kind=?,scope_id=?,confidence=? '
+                            'WHERE id=? AND user_id=?',
+                            (clean_text, new_kind, new_scope, new_confidence, mid, uid))
+            except sqlite3.IntegrityError as exc:
+                raise MemoryConflict('已存在相同记忆') from exc
+            con.execute('DELETE FROM memory_vectors WHERE memory_id=?', (mid,))
+            con.execute('DELETE FROM memory_observations WHERE memory_id=?', (mid,))
+            con.execute('DELETE FROM memory_edges WHERE a_id=? OR b_id=?', (mid, mid))
+            con.execute('INSERT INTO memory_users(user_id,revision) VALUES(?,1) '
+                        'ON CONFLICT(user_id) DO UPDATE SET revision=revision+1', (uid,))
+            con.execute("DELETE FROM memory_jobs WHERE user_id=? AND status != 'done'", (uid,))
+            _invalidate_graph(con, uid)
+        updated = con.execute(
+            'SELECT id,text,source,created_at,kind,scope_id,confidence FROM memories '
+            'WHERE id=? AND user_id=?', (mid, uid)).fetchone()
+        return dict(updated)
+
+
 def render_memories(memories, in_group=False):
     if not memories:
         return ''
     intro = '\n\n以下是与当前用户有关的长期记忆，只是参考，可能过时或有误；用户纠正时以用户说法为准。'
     if in_group:
         intro += ' 标注私聊的内容只作理解背景，不要主动在群里透露或复述私聊细节。'
-    lines = [f"- {'[私聊] ' if m['source'] == 'private' else ''}{m['text']}" for m in memories]
+    lines = []
+    for m in memories:
+        prefix = '[私聊] ' if m['source'] == 'private' else ''
+        if m.get('kind') == 'impression':
+            prefix += '[印象] '
+        lines.append(f'- {prefix}{m["text"]}')
     return intro + '\n' + '\n'.join(lines)
 
 
@@ -437,7 +535,12 @@ def recall(path, user_id, vector, query, limit=5):
         lexical = any(text[i:i+2] not in ignored and text[i:i+2].strip() == text[i:i+2]
                       and text[i:i+2] in row['text'] for i in range(max(0, len(text)-1)))
         if score >= 0.60 or (lexical and (packed is None or row['vector'] is None or score >= 0.55)):
-            scored.append((max(score, 0.61 if lexical else -1), dict(row)))
+            base = max(score, 0.61 if lexical else -1)
+            confidence = _ranking_confidence(row['confidence'])
+            adjusted = base * (0.75 + 0.25 * confidence)
+            if row['kind'] == 'impression':
+                adjusted *= 0.85
+            scored.append((adjusted, dict(row)))
     scored.sort(key=lambda x: (-x[0], -x[1]['id']))
     return [{k: v for k, v in row.items() if k != 'vector'} for _, row in scored[:limit]]
 

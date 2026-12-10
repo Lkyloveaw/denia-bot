@@ -8,9 +8,12 @@ never leaves a truncated file behind.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path(__file__).resolve().parent / 'data' / 'memory_settings.json'
 MIN_LIMIT = 1
@@ -67,15 +70,35 @@ def load(path=None):
     """Read settings, falling back to defaults for missing or corrupt data."""
     target = Path(path) if path is not None else DEFAULT_PATH
     try:
-        raw = json.loads(target.read_text(encoding='utf-8'))
-    except (OSError, ValueError, TypeError):
+        raw_text = target.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return defaults()
+    except (OSError, ValueError) as exc:
+        log.warning('记忆设置读取失败：%s', exc)
+        return defaults()
+    try:
+        raw = json.loads(raw_text)
+    except (ValueError, TypeError) as exc:
+        log.warning('记忆设置不是合法 JSON：%s', exc)
         return defaults()
     if not isinstance(raw, dict):
+        log.warning('记忆设置必须是 JSON 对象')
         return defaults()
     current = defaults()
-    current['enabled'] = _load_bool(raw.get('enabled'), current['enabled'])
-    current['group_limit'] = _load_limit(raw.get('group_limit'), current['group_limit'])
-    current['private_limit'] = _load_limit(raw.get('private_limit'), current['private_limit'])
+    if 'enabled' in raw:
+        if not isinstance(raw['enabled'], bool):
+            log.warning('记忆设置 enabled 必须是布尔值，使用默认值')
+        current['enabled'] = _load_bool(raw['enabled'], current['enabled'])
+    for name in ('group_limit', 'private_limit'):
+        if name not in raw:
+            continue
+        value = raw[name]
+        if isinstance(value, bool) or not isinstance(value, int):
+            log.warning('记忆设置 %s 必须是整数，使用默认值', name)
+        elif not MIN_LIMIT <= value <= MAX_LIMIT:
+            log.warning('记忆设置 %s 须在 %s 到 %s 之间，使用默认值', name,
+                        MIN_LIMIT, MAX_LIMIT)
+        current[name] = _load_limit(value, current[name])
     return current
 
 

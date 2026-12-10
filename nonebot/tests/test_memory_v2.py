@@ -89,6 +89,24 @@ class MemoryV2Test(unittest.TestCase):
         self.assertEqual(m.recall(self.db, '1', [0.55, 0.835], '你好啊'), [])
         self.assertEqual(len(m.recall(self.db, '1', [0.58, 0.815], '你知道我喜欢什么吗')), 1)
 
+    def test_recall_ranks_higher_confidence_first(self):
+        m.store(self.db, '1', ['用户喜欢喝茶'], 'private', 0, confidence=0.9)
+        m.store(self.db, '1', ['用户喜欢咖啡'], 'private', 0, confidence=0.2)
+        for row in m.list_memories(self.db, '1'):
+            m.set_vector(self.db, '1', row['id'], row['text'], [1, 0])
+        ranked = m.recall(self.db, '1', [1, 0], '完全无关')
+        self.assertEqual([row['text'] for row in ranked], ['用户喜欢喝茶', '用户喜欢咖啡'])
+        self.assertEqual([row['confidence'] for row in ranked], [0.9, 0.2])
+
+    def test_recall_prefers_fact_over_impression_at_equal_confidence(self):
+        m.store(self.db, '1', ['用户喜欢喝茶'], 'private', 0, kind='fact')
+        m.store(self.db, '1', ['用户喜欢咖啡'], 'private', 0, kind='impression')
+        for row in m.list_memories(self.db, '1'):
+            m.set_vector(self.db, '1', row['id'], row['text'], [1, 0])
+        ranked = m.recall(self.db, '1', [1, 0], '完全无关')
+        self.assertEqual([row['text'] for row in ranked], ['用户喜欢喝茶', '用户喜欢咖啡'])
+        self.assertEqual([row['kind'] for row in ranked], ['fact', 'impression'])
+
     def test_existing_v1_database_is_preserved_during_migration(self):
         with closing(sqlite3.connect(self.db)) as con:
             con.executescript('''CREATE TABLE memory_users(user_id TEXT PRIMARY KEY,revision INTEGER NOT NULL DEFAULT 0);

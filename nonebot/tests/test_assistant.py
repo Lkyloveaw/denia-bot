@@ -1,5 +1,6 @@
 """Assistant API, queue and persistence tests; no real sampling or worker threads."""
 import asyncio
+import logging
 import sqlite3
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ import assistant_panel
 import dashboard
 from assistant import tools
 from assistant.service import AssistantService
-from assistant.store import DEFAULT_WARMUP
+from assistant.store import DEFAULT_WARMUP, Store
 
 PASSWORD = 'assistant-test-password'
 EMPTY_COUNTS = {'queued': 0, 'running': 0, 'done': 0, 'failed': 0, 'cancelled': 0}
@@ -201,15 +202,103 @@ def test_store_schema_is_versioned_and_uses_wal(service):
     service.submit('status')
     db = sqlite3.connect(service.path)
     try:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 1
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 2
         assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal'
         tables = {
             row[0]
             for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        assert {'assistant_tasks', 'assistant_events', 'assistant_warmup'} <= tables
+        assert {
+            'assistant_tasks', 'assistant_events', 'assistant_warmup',
+            'assistant_warmup_sends',
+        } <= tables
     finally:
         db.close()
+
+
+def test_schema_v1_migrates_warmup_sends_and_keeps_rows(tmp_path):
+    path = tmp_path / 'assistant.sqlite3'
+    first = AssistantService(path)
+    task = first.submit('status')
+    db = sqlite3.connect(path)
+    try:
+        db.execute('DROP TABLE assistant_warmup_sends')
+        db.execute('PRAGMA user_version=1')
+        db.commit()
+    finally:
+        db.close()
+
+    migrated = AssistantService(path)
+    assert migrated.get_task(task['id'])['status'] == 'queued'
+    db = sqlite3.connect(path)
+    try:
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_warmup_sends'"
+        ).fetchone() is not None
+        assert db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' "
+            "AND name='idx_assistant_warmup_sends_day'"
+        ).fetchone() is not None
+    finally:
+        db.close()
+    assert Store(path).warmup_sent_today('2026-12-10') == 0
+    assert AssistantService(path).warmup() == DEFAULT_WARMUP
+
+
+def test_warmup_send_records_counts_and_excludes_attempted_targets(tmp_path):
+    store = Store(tmp_path / 'assistant.sqlite3')
+    day = '2026-12-10'
+    assert store.warmup_sent_today(day) == 0
+    assert store.warmup_attempted_targets(day) == set()
+
+    store.record_warmup_send(day=day, target='111111', kind='group', ok=True)
+    store.record_warmup_send(day=day, target='222222', kind='group', ok=False, error='发送失败')
+    store.record_warmup_send(day=day, target='10001', kind='private', ok=True)
+    assert store.warmup_sent_today(day) == 2
+    assert store.warmup_attempted_targets(day) == {
+        ('group', '111111'),
+        ('group', '222222'),
+        ('private', '10001'),
+    }
+
+    other = '2026-12-11'
+    assert store.warmup_sent_today(other) == 0
+    assert store.warmup_attempted_targets(other) == set()
+
+    store.record_warmup_send(day=day, target='333333', kind='group', ok=False, error='x' * 600)
+    db = sqlite3.connect(store.path)
+    try:
+        stored = db.execute(
+            "SELECT error FROM assistant_warmup_sends WHERE target='333333'"
+        ).fetchone()[0]
+    finally:
+        db.close()
+    assert len(stored) == 500
+
+    with pytest.raises(ValueError):
+        store.record_warmup_send(day=day, target='', kind='group', ok=True)
+    with pytest.raises(ValueError):
+        store.record_warmup_send(day=day, target='1', kind='channel', ok=True)
+
+
+def test_corrupt_warmup_json_warns_and_falls_back_to_defaults(service, caplog):
+    assert service.warmup() == DEFAULT_WARMUP
+    db = sqlite3.connect(service.path)
+    try:
+        db.execute(
+            "INSERT INTO assistant_warmup(id,data) VALUES(1,'{broken') "
+            'ON CONFLICT(id) DO UPDATE SET data=excluded.data'
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    with caplog.at_level(logging.WARNING, logger='assistant.store'):
+        assert AssistantService(service.path).warmup() == DEFAULT_WARMUP
+    messages = [record.getMessage() for record in caplog.records]
+    assert any('warmup' in message.lower() for message in messages)
+    assert not any('{broken' in message for message in messages)
 
 
 def test_warmup_defaults_validation_and_persistence(service):

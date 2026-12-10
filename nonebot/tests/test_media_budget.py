@@ -1,6 +1,7 @@
 """媒体预算用例：首日计数、边界部分授予、跨日、坏文件、并发与权限。"""
 
 import json
+import logging
 import os
 import stat
 import sys
@@ -156,6 +157,20 @@ def test_corrupt_or_stale_state_resets_safely(tmp_path, body):
     assert result['denied'] == 0
     assert result['status']['used'] == 2
     assert read_state(path) == {'day': day_of(DAY1), 'used': 2}
+
+
+def test_corrupt_state_logs_warning_but_returns_zero_snapshot(tmp_path, caplog):
+    path = tmp_path / 'media_budget.json'
+    path.write_text('{not json', encoding='utf-8')
+
+    with caplog.at_level(logging.WARNING, logger=media_budget.__name__):
+        result = media_budget.status(path, limit=2, now=DAY1)
+
+    assert result['used'] == 0
+    assert result['remaining'] == 2
+    assert result['full'] is False
+    assert any(record.levelno == logging.WARNING for record in caplog.records)
+    assert '按 0 处理' in caplog.text
 
 
 def test_stored_used_is_capped_by_current_limit(tmp_path):

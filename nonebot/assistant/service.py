@@ -36,6 +36,11 @@ class AssistantService:
 
     def submit(self, tool, args=None, prompt='', actor='admin') -> dict:
         spec = tools.get_tool(tool)
+        if spec.get('destructive'):
+            raise PermissionError('破坏性工具不能直接入队，需人工二次确认')
+        if not isinstance(actor, str):
+            raise ValueError('actor 须为字符串')
+        tools.authorize(spec, actor)
         if args is None:
             args = {}
         if not isinstance(args, dict):
@@ -45,8 +50,6 @@ class AssistantService:
             raise ValueError('prompt 须为字符串')
         if len(prompt) > 8000:
             raise ValueError('prompt 过长')
-        if not isinstance(actor, str):
-            raise ValueError('actor 须为字符串')
         try:
             json.dumps(args, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
@@ -81,7 +84,7 @@ class AssistantService:
             return None
         started = time.monotonic()
         try:
-            result = tools.execute(task['tool'], task['args'])
+            result = tools.execute(task['tool'], task['args'], actor=task['actor'])
             json.dumps(result, ensure_ascii=False, allow_nan=False)
         except Exception as exc:
             duration = time.monotonic() - started
