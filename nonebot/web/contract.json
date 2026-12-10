@@ -342,6 +342,14 @@
       "page": "pages/tools/GeneratePage.vue",
       "status": "v2",
       "nav": "primary"
+    },
+    {
+      "id": "tools.plugins",
+      "path": "/tools/plugins",
+      "title": "插件管理",
+      "page": "pages/tools/PluginsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
     }
   ]
 }

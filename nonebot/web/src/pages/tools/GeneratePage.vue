@@ -59,7 +59,7 @@ function enabled(kind: 'image' | 'tts'): boolean {
       <p v-if="!enabled('tts')" class="notice" style="margin-top: 12px">后端模型未装配</p>
     </div>
     <p class="text-hint" style="margin-top: 18px">
-      需要管理插件、文件或提醒？<a href="/legacy#plugins">打开旧版工具页</a>
+      需要管理插件参数？<router-link :to="{ name: 'tools.plugins' }">打开插件管理</router-link>
     </p>
   </SectionCard>
 </template>

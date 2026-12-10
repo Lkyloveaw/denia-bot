@@ -7,7 +7,10 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -55,8 +58,11 @@ import status_store as status_store_mod
 import system_info
 import superuser_settings
 import theme_panel
+import update_supervisor
 import xhs_login
-from bot_monitor import Monitor, Restart, RestartController, WindowsRestart  # noqa: F401 - 测试仍按旧名引用
+from bot_monitor import (  # noqa: F401 - 测试仍按旧名引用
+    Monitor, Restart, RestartController, SERVICE_NAME, WindowsRestart,
+)
 
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / 'web' / 'dist'
@@ -105,6 +111,191 @@ monitor = Monitor()
 restart_worker = Restart(monitor)
 restart_controller = RestartController(restart_worker)
 updater = bot_updater.BotUpdater()
+
+# 更新命令的超时（秒）。pip 在慢网络下可能很久，迁移则应当很快。
+STOP_TIMEOUT = 60
+INSTALL_TIMEOUT = 1800
+MIGRATE_TIMEOUT = 300
+
+
+class _LiveUpdater:
+    """延迟到调用时解析 ``dashboard.updater``，方便测试替换模块全局。"""
+
+    def __getattr__(self, name):
+        return getattr(updater, name)
+
+
+def _bot_python():
+    """机器人虚拟环境的解释器；Windows 在 nonebot/.venv，Linux 在仓库根 .venv。"""
+    if sys.platform == 'win32':
+        return ROOT / '.venv' / 'Scripts' / 'python.exe'
+    return ROOT.parent / '.venv' / 'bin' / 'python'
+
+
+def _run_update_command(phase, command, *, cwd, timeout, label):
+    """执行一个受控更新命令，把超时/缺失/退出码映射成稳定错误码。"""
+    try:
+        result = subprocess.run(
+            command,
+            cwd=str(cwd),
+            capture_output=True,
+            timeout=timeout,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise update_supervisor.UpdateFailure(
+            f'{phase.upper()}_TIMEOUT',
+            f'{label}超时（{timeout} 秒）',
+            phase=phase,
+            detail={'timeout': timeout},
+        ) from exc
+    except OSError as exc:
+        raise update_supervisor.UpdateFailure(
+            f'{phase.upper()}_UNAVAILABLE',
+            f'无法执行{label}：{exc}',
+            phase=phase,
+            detail={'exception': exc.__class__.__name__},
+        ) from exc
+    if result.returncode:
+        log.warning('%s failed with exit code %s', phase, result.returncode)
+        raise update_supervisor.UpdateFailure(
+            f'{phase.upper()}_FAILED',
+            f'{label}失败（退出码 {result.returncode}）',
+            phase=phase,
+            detail={'returncode': result.returncode},
+        )
+    return result
+
+
+def _stop_bot():
+    """按部署方式停止机器人；缺少对应工具时给出明确的不可用错误。"""
+    if not restart_worker.available:
+        raise update_supervisor.UpdateFailure(
+            'STOP_UNAVAILABLE', '当前环境不支持自动停止机器人', phase='stop',
+        )
+    if sys.platform == 'win32':
+        script = ROOT.parent / 'tools' / 'restart-nonebot.ps1'
+        if not script.is_file():
+            raise update_supervisor.UpdateFailure(
+                'STOP_UNAVAILABLE',
+                '当前环境不支持自动停止机器人：缺少 tools/restart-nonebot.ps1',
+                phase='stop',
+            )
+        command = [
+            'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', str(script),
+        ]
+    else:
+        systemctl = shutil.which('systemctl')
+        if systemctl is None:
+            raise update_supervisor.UpdateFailure(
+                'STOP_UNAVAILABLE',
+                '当前环境不支持自动停止机器人：找不到 systemctl',
+                phase='stop',
+            )
+        unit = getattr(restart_worker, 'unit', SERVICE_NAME)
+        command = [systemctl, 'stop', unit]
+    _run_update_command(
+        'stop', command, cwd=ROOT.parent, timeout=STOP_TIMEOUT, label='停止机器人',
+    )
+
+
+def _install_dependencies(check):
+    """仅当依赖锁变化时用机器人虚拟环境安装依赖。"""
+    if not check.get('requirements_changed'):
+        return {'skipped': True, 'reason': 'REQUIREMENTS_UNCHANGED'}
+    python = _bot_python()
+    if not python.is_file():
+        raise update_supervisor.UpdateFailure(
+            'INSTALL_UNAVAILABLE', '找不到机器人虚拟环境 Python', phase='install',
+        )
+    requirements = ROOT.parent / 'requirements.lock'
+    if not requirements.is_file():
+        raise update_supervisor.UpdateFailure(
+            'INSTALL_UNAVAILABLE', '找不到 requirements.lock', phase='install',
+        )
+    _run_update_command(
+        'install',
+        [str(python), '-m', 'pip', 'install', '-r', 'requirements.lock'],
+        cwd=ROOT.parent,
+        timeout=INSTALL_TIMEOUT,
+        label='依赖安装',
+    )
+    return {'skipped': False}
+
+
+def _migrate_database(check):
+    """仅当迁移脚本变化时用机器人虚拟环境执行数据库迁移。"""
+    if not check.get('migration_changed'):
+        return {'skipped': True, 'reason': 'MIGRATION_UNCHANGED'}
+    python = _bot_python()
+    if not python.is_file():
+        raise update_supervisor.UpdateFailure(
+            'MIGRATE_UNAVAILABLE', '找不到机器人虚拟环境 Python', phase='migrate',
+        )
+    script = ROOT / 'migrate_db.py'
+    if not script.is_file():
+        raise update_supervisor.UpdateFailure(
+            'MIGRATE_UNAVAILABLE', '找不到 migrate_db.py', phase='migrate',
+        )
+    _run_update_command(
+        'migrate',
+        [str(python), 'migrate_db.py', 'upgrade'],
+        cwd=ROOT,
+        timeout=MIGRATE_TIMEOUT,
+        label='数据库迁移',
+    )
+    return {'skipped': False}
+
+
+def _update_runner(phase, context):
+    """受控更新的阶段执行器；start/verify 由 restart/health 包装接管。"""
+    check = (context or {}).get('check') or {}
+    if phase == 'stop':
+        _stop_bot()
+        return {'ok': True}
+    if phase == 'install':
+        return _install_dependencies(check)
+    if phase == 'migrate':
+        return _migrate_database(check)
+    if phase == 'rollback':
+        raise update_supervisor.UpdateFailure(
+            'ROLLBACK_UNAVAILABLE', '当前更新器无法恢复 Git 检出', phase='rollback',
+        )
+    raise update_supervisor.UpdateFailure(
+        'RUNNER_UNSUPPORTED', f'不支持的更新阶段：{phase}', phase=phase,
+    )
+
+
+def _restart_bot():
+    """在工作线程里同步等待重启完成；一次性启动令牌不离开进程。"""
+    worker = restart_worker
+    if not worker.available:
+        raise RuntimeError('当前环境不支持自动重启')
+    asyncio.run(worker())
+
+
+def _bot_health():
+    """读取健康状态，并移除仅供内部重启握手的启动令牌。"""
+    result = asyncio.run(monitor.bot_health())
+    if not isinstance(result, dict):
+        return result
+    return {key: value for key, value in result.items() if key != 'start_token'}
+
+
+supervisor = update_supervisor.UpdateSupervisor(
+    ROOT.parent,
+    data_dir=ROOT / 'data',
+    state_path=ROOT / 'data' / 'update_state.json',
+    updater=_LiveUpdater(),
+    runner=_update_runner,
+    restart=_restart_bot,
+    health=_bot_health,
+    version=app_version.VERSION,
+)
 
 INITIAL_PASSWORD_FILE = 'dashboard-initial-password'
 """首次初始化时写入一次性明文密码的文件名（与认证文件同目录）。"""
@@ -624,16 +815,46 @@ def update_error(exc: bot_updater.UpdateError):
     raise HTTPException(503, str(exc))
 
 def update_view(result):
-    return {
+    view = {
         'version': app_version.VERSION,
         'restart_available': restart_worker.available,
-        **result,
     }
+    if isinstance(result, dict):
+        for key, value in result.items():
+            if key == 'version' and (value is None or not str(value).strip()):
+                continue
+            view[key] = value
+    return view
+
+
+def _update_failure(result):
+    error = result.get('error')
+    if isinstance(error, dict):
+        code = str(error.get('code') or result.get('error_code') or 'UPDATE_FAILED')
+        message = str(error.get('message') or '更新失败')
+    elif error:
+        code = str(result.get('error_code') or 'UPDATE_FAILED')
+        message = str(error)
+    else:
+        code = str(result.get('error_code') or 'UPDATE_FAILED')
+        message = '更新失败'
+    return code, message
+
+
+def _update_failure_response(result):
+    """回滚/预检失败返回状态体；未配置执行器时用 503。"""
+    code, message = _update_failure(result)
+    body = update_view(result)
+    body['detail'] = message
+    status_code = 503 if code == 'NOT_CONFIGURED' else 409
+    return JSONResponse(status_code=status_code, content=body)
 
 @app.get('/api/update')
 def update_status(req: Request):
     authorized(req)
-    return update_view(updater.status())
+    view = update_view(updater.status())
+    view['supervisor'] = supervisor.status()
+    return view
 
 @app.post('/api/update')
 async def update_bot(req: Request):
@@ -643,7 +864,7 @@ async def update_bot(req: Request):
         raise HTTPException(400, '更新动作无效')
     if body['action'] == 'check':
         try:
-            result = await asyncio.to_thread(updater.check)
+            result = await asyncio.to_thread(supervisor.check)
         except bot_updater.UpdateError as exc:
             update_error(exc)
         return update_view(result)
@@ -652,21 +873,16 @@ async def update_bot(req: Request):
     if restart_controller.running:
         raise HTTPException(409, '机器人正在重启，请等待启动完成')
     try:
-        result = await asyncio.to_thread(updater.apply)
+        result = await asyncio.to_thread(supervisor.apply)
     except bot_updater.UpdateError as exc:
         update_error(exc)
-    if not result.get('updated'):
+    if not isinstance(result, dict):
+        raise HTTPException(503, '更新流程返回了无效结果')
+    status = result.get('status')
+    if status in {'rolled_back', 'rollback_failed', 'busy'}:
+        return _update_failure_response(result)
+    if status == 'up_to_date' or result.get('updated') is False:
         return update_view(result)
-    if not await restart_controller.start():
-        raise HTTPException(409, '代码已更新，但机器人正在重启；请等待启动完成后手动检查')
-    result['restart_started'] = True
-    warnings = []
-    if result.get('requirements_changed'):
-        warnings.append('requirements.lock 已变化，请确认依赖已更新后再使用新版本')
-    if result.get('migration_changed'):
-        warnings.append('数据库迁移脚本已变化，请确认迁移已完成')
-    if warnings:
-        result['warning'] = '；'.join(warnings)
     return JSONResponse(status_code=202, content=update_view(result))
 
 @app.get('/api/plugins')
