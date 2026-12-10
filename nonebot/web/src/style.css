@@ -1,0 +1,16 @@
+@import './design/tokens.css';
+@import './design/typography.css';
+@import './design/base.css';
+@import './design/skins/default.css';
+@import './design/skins/macos.css';
+@import './design/skins/neumorphism.css';
+@import './design/skins/ghibli.css';
+@import './design/skins/watercolor.css';
+@import './design/skins/photo.css';
+@import './design/skins/korean.css';
+@import './design/skins/shader.css';
+@import './design/skins/holy.css';
+@import './design/skins/scandi.css';
+@import './design/skins/liquid.css';
+@import './design/skins/academia.css';
+@import './design/compat.css';

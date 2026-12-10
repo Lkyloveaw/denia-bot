@@ -82,6 +82,9 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 node_modules/
+nonebot/web/test-results/
+nonebot/web/playwright-report/
+nonebot/web/dist/build.json
 docker/playwright-renderer/vendor/
 parser_deps/
 

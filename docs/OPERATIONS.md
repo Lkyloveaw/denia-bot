@@ -598,6 +598,27 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8092/api/bilibili   # 
 cd nonebot && python -m pytest tests/test_parser_credentials.py tests/test_parser_credentials_api.py -q
 ```
 
+## 8.12 面板 v2（SPA）开发与构建
+
+面板 v2 源码在 `nonebot/web/`，构建产物 `nonebot/web/dist/` 与 `contract.json` 提交入库。生产环境只装 Python；Node 只用于开发/CI。
+
+```bash
+cd nonebot/web
+npm ci
+npm run dev                 # Vite dev server，/api 代理到 127.0.0.1:8092
+npm run typecheck
+npm run test:unit
+npm run build               # 产出 dist 与 dist/build.json
+npm run contract            # 生成/校验 contract.json
+npm run test:e2e            # Playwright 1440/1024/390
+```
+
+- 新路由使用 hash：`/#/overview`、`/#/bot/persona`；旧 `/#persona` 等启动时归一化。
+- 未迁移页面走 `/legacy#<hash>`；`dashboard.py` 的 `/legacy` 会注入“旧版页面”横幅。
+- 全部迁移完成后设置 `DASHBOARD_V2_CUTOVER=1` 跑契约测试，禁止残留 `status: legacy` 的路由。
+- 12 套主题全部保留；每套一个 `nonebot/web/src/design/skins/<id>.css`，必须包含 `[data-skin]` 与 `[data-skin][data-theme="dark"]` 的完整 token。
+- 构建后必须提交 `dist` 与 `contract.json`；CI 用 `git diff --exit-code` 阻断漂移。
+
 ## 9. 上线前检查
 
 - [ ] 5099 / 6081 / 8080 全都只绑内网或 `127.0.0.1`，**不要对公网开**

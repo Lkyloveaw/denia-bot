@@ -1,0 +1,61 @@
+export type SessionResponse = {
+  csrf: string
+  must_change?: boolean
+}
+
+export type MetaResponse = {
+  version: string
+  package_version: string
+  build: { commit?: string; built_at?: string }
+  features: {
+    assistant?: boolean
+    files?: boolean
+    image_gen?: boolean
+    tts?: boolean
+  }
+}
+
+export type SectionState = {
+  ok: boolean
+  error?: string | null
+}
+
+export type OverviewResponse = {
+  generated_at: number
+  cache_ttl?: number
+  bot: SectionState & {
+    connected?: boolean | null
+    pid?: number | null
+    uptime?: number | null
+    version?: string | null
+    started_at?: number | null
+  }
+  today: SectionState & {
+    messages?: number | null
+    replies?: number | null
+    tokens?: number | null
+    tasks_pending?: number | null
+    tasks_running?: number | null
+    subscriptions_due?: number | null
+    alerts?: number | null
+  }
+  recent: Array<{ at: number; kind: string; title: string; detail?: string; href?: string }>
+  server: SectionState & {
+    enabled?: boolean
+    cpu?: number | null
+    memory?: number | null
+    disk?: number | null
+    load?: string | null
+    uptime?: number | null
+    temp?: number | null
+  }
+  errors: string[]
+}
+
+export type BotNameResponse = { name: string; source: string }
+export type TokenSummary = {
+  totals: { today: number; week: number; month: number; all?: number }
+  models: Array<{ model: string; tokens: number; calls: number; share: number }>
+  daily: Array<{ day: string; tokens: number; calls: number }>
+  range: { days: number; from?: string; to?: string }
+}

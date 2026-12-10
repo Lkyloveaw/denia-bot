@@ -1,0 +1,57 @@
+/* macos: legacy dashboard skin, ported from dashboard.html. */
+[data-skin="macos"]{
+color-scheme:light;--bg:#faf9f5;--paper:#fffefa;--sidebar:#f0eee7;--ink:#292721;--muted:#817e73;--line:#e8e5dc;--accent:#c66e4e;--accent-dark:#a9563c;--accent-soft:#f7eae2;--radius:16px
+--surface-2:#f8f5ef;--surface-3:#fbf9f4;--surface-hover:#f3f0e9;--surface-active:#e8e4db;--nav-active-bg:#e5e1d7;
+  --line-strong:#ddd9cf;--line-soft:#f0ece4;--line-faint:#efede7;--line-mid:#dfdbd0;--line-hover:#cfc8ba;--focus:#db9c83;
+  --sidebar-border:#e5e1d7;--ink-soft:#332e27;--text-2:#4a443a;--text-3:#554f44;--text-4:#575248;--text-5:#625e53;--text-6:#716a5f;--text-7:#7c756a;--text-8:#8a8375;--text-9:#938d81;--text-10:#a19b8f;--text-11:#a5a095;--text-12:#aaa398;
+  --text-topic:#a65c44;--text-topic-2:#bc856e;--nav-icon:#9a705d;--dot:#b3a998;
+  --danger:#a2513e;--danger-bg:#faede7;--danger-border:#efd7ca;
+  --success:#6d9d78;--warn:#d9a33f;--warn-text:#8a6a1e;--warn-bg:#fbf2dc;--warn-border:#efdfb8;
+  --neutral-bg:#f2efe8;--neutral-border:#e4e0d5;
+  --chart-fill:#dcb8a6;--chart-cpu:#c66e4e;--chart-mem:#6d9d78;--topic-fill:#c97d60;--track:#eee9df;
+  --on-accent:#fff;--shadow-card:#4b3b2510;--shadow-dialog:#29272133;--backdrop:#29272180;
+  --paper-translucent:rgba(255,254,250,.86);--sidebar-translucent:rgba(240,238,231,.86);
+  --fs-10:10px;--fs-11:11px;--fs-12:12px;--fs-13:13px;--fs-14:14px;--fs-15:15px;--fs-16:16px;--fs-17:17px;--fs-18:18px;--fs-19:19px;--fs-20:20px;--fs-29:29px;--fs-31:31px;--fs-37:37px;
+  --r-8:8px;--r-9:9px;--r-10:10px;--r-11:11px;--r-12:12px;--r-20:20px;--r-999:999px;
+  --pad-card:26px 28px;--pad-workspace:42px 64px 80px;--control-h:40px;--nav-pad:11px 12px;--gap-card:20px;--gap-grid:16px 22px;
+--tray: var(--surface-2);
+  --paper-2: var(--surface-3);
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  --r-core: max(0px, calc(var(--r-20) - 4px));
+  --r-hero: calc(var(--r-20) + 6px);
+  --sb-w: 264px;
+}
+[data-skin="macos"][data-theme="dark"]{
+color-scheme:dark;
+  --bg:#171612;--paper:#201e1a;--sidebar:#1b1a16;--ink:#f0ece2;--muted:#a8a092;--line:#3a3630;
+  --surface-2:#26231e;--surface-3:#1d1b17;--surface-hover:#2b2822;--surface-active:#332f28;--nav-active-bg:#3a352d;
+  --line-strong:#4a453b;--line-soft:#332f2a;--line-faint:#2b2823;--line-mid:#4a453b;--line-hover:#5a5448;--focus:#f0a184;
+  --sidebar-border:#3a3630;--ink-soft:#faf6ec;--text-2:#d6cfc0;--text-3:#c7c0b1;--text-4:#bdb6a7;--text-5:#b3ab9c;--text-6:#a9a192;--text-7:#9f9788;--text-8:#958d7e;--text-9:#9a9284;--text-10:#8f8778;--text-11:#8a8274;--text-12:#847c6e;
+  --text-topic:#e0a48c;--text-topic-2:#c98a72;--nav-icon:#c98a72;--dot:#5a5347;
+  --accent:#e08a68;--accent-dark:#f0a184;--accent-soft:#3a2620;--on-accent:#1b1310;
+  --danger:#e0775f;--danger-bg:#3a221c;--danger-border:#5a342a;
+  --success:#8fbf9a;--warn:#e0b45f;--warn-text:#e6c47a;--warn-bg:#3a3018;--warn-border:#5a4a24;
+  --neutral-bg:#2a2722;--neutral-border:#433e35;
+  --chart-fill:#8a5a45;--chart-cpu:#e08a68;--chart-mem:#8fbf9a;--topic-fill:#b06a4e;--track:#332f29;
+  --shadow-card:#00000066;--shadow-dialog:#000000a6;--backdrop:#000000b3;
+  --paper-translucent:rgba(32,30,26,.86);--sidebar-translucent:rgba(27,26,22,.86);
+}
+/* Theme skins. Each block redefines the surface tokens so dark mode and the density presets keep working; `default` stays on the base tokens above. */
+[data-skin="macos"]{--bg:#f2f2f7;--paper:rgba(255,255,255,.68);--sidebar:rgba(242,242,247,.72);--ink:#1c1c1e;--muted:rgba(60,60,67,.62);--line:rgba(60,60,67,.12);--line-strong:rgba(60,60,67,.18);--line-soft:rgba(60,60,67,.08);--line-faint:rgba(60,60,67,.06);--line-mid:rgba(60,60,67,.16);--line-hover:rgba(60,60,67,.28);--sidebar-border:rgba(60,60,67,.12);--surface-2:rgba(255,255,255,.55);--surface-3:rgba(255,255,255,.40);--surface-hover:rgba(0,0,0,.045);--surface-active:rgba(0,0,0,.07);--nav-active-bg:rgba(0,122,255,.18);--ink-soft:#000;--text-2:#2c2c2e;--text-3:#3a3a3c;--text-4:#48484a;--text-5:#545456;--text-6:#636366;--text-7:#727276;--text-8:#8e8e93;--text-9:#98989d;--text-10:#a1a1a6;--text-11:#aeaeb2;--text-12:#b8b8bd;--text-topic:#0066d6;--text-topic-2:#0a84ff;--nav-icon:#0a84ff;--dot:#8e8e93;--accent:#007aff;--accent-dark:#0066d6;--accent-soft:rgba(0,122,255,.12);--on-accent:#fff;--focus:#0a84ff;--danger:#ff3b30;--danger-bg:rgba(255,59,48,.10);--danger-border:rgba(255,59,48,.28);--success:#34c759;--warn:#ff9f0a;--warn-text:#a05a00;--warn-bg:rgba(255,159,10,.12);--warn-border:rgba(255,159,10,.30);--neutral-bg:rgba(120,120,128,.12);--neutral-border:rgba(120,120,128,.20);--chart-fill:rgba(0,122,255,.35);--chart-cpu:#007aff;--chart-mem:#34c759;--topic-fill:#007aff;--track:rgba(120,120,128,.16);--shadow-card:rgba(0,0,0,.08);--shadow-dialog:rgba(0,0,0,.20);--backdrop:rgba(0,0,0,.40);--paper-translucent:rgba(255,255,255,.78);--sidebar-translucent:rgba(242,242,247,.82);--radius:10px;--r-9:6px;--r-10:8px;--r-11:10px;--r-12:14px;--r-20:14px}
+[data-skin="macos"][data-theme="dark"]{--bg:#1c1c1e;--paper:rgba(44,44,46,.72);--sidebar:rgba(28,28,30,.80);--ink:rgba(255,255,255,.92);--muted:rgba(235,235,245,.60);--line:rgba(255,255,255,.10);--line-strong:rgba(255,255,255,.16);--line-soft:rgba(255,255,255,.07);--line-faint:rgba(255,255,255,.05);--line-mid:rgba(255,255,255,.14);--line-hover:rgba(255,255,255,.24);--sidebar-border:rgba(255,255,255,.10);--surface-2:rgba(255,255,255,.06);--surface-3:rgba(255,255,255,.04);--surface-hover:rgba(255,255,255,.08);--surface-active:rgba(255,255,255,.12);--nav-active-bg:rgba(10,132,255,.18);--ink-soft:#fff;--text-2:#f2f2f7;--text-3:#e5e5ea;--text-4:#dcdce1;--text-5:#d1d1d6;--text-6:#c7c7cc;--text-7:#bdbdc2;--text-8:#b0b0b8;--text-9:#a6a6ae;--text-10:#9d9da5;--text-11:#96969e;--text-12:#8e8e96;--text-topic:#64d2ff;--text-topic-2:#409cff;--nav-icon:#409cff;--dot:#8e8e93;--accent:#0a84ff;--accent-dark:#409cff;--accent-soft:rgba(10,132,255,.18);--on-accent:#fff;--focus:#0a84ff;--danger:#ff453a;--danger-bg:rgba(255,69,58,.16);--danger-border:rgba(255,69,58,.35);--success:#30d158;--warn:#ff9f0a;--warn-text:#ffb74d;--warn-bg:rgba(255,159,10,.14);--warn-border:rgba(255,159,10,.32);--neutral-bg:rgba(120,120,128,.24);--neutral-border:rgba(120,120,128,.34);--chart-fill:rgba(10,132,255,.40);--chart-cpu:#0a84ff;--chart-mem:#30d158;--topic-fill:#409cff;--track:rgba(120,120,128,.24);--shadow-card:rgba(0,0,0,.35);--shadow-dialog:rgba(0,0,0,.50);--backdrop:rgba(0,0,0,.55);--paper-translucent:rgba(44,44,46,.80);--sidebar-translucent:rgba(28,28,30,.86);--radius:10px;--r-9:6px;--r-10:8px;--r-11:10px;--r-12:14px;--r-20:14px}
+[data-skin="macos"] .card,[data-skin="macos"] .auth-card,[data-skin="macos"] .confirm-dialog,[data-skin="macos"] .appearance-popover,[data-skin="macos"] .token-card{background-color:var(--paper);border:1px solid var(--line);-webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px);box-shadow:0 1px 0 rgba(255,255,255,.60) inset,0 10px 30px rgba(60,60,67,.08)}
+[data-skin="macos"][data-theme="dark"] .card,[data-skin="macos"][data-theme="dark"] .auth-card,[data-skin="macos"][data-theme="dark"] .confirm-dialog,[data-skin="macos"][data-theme="dark"] .appearance-popover,[data-skin="macos"][data-theme="dark"] .token-card{box-shadow:0 1px 0 rgba(255,255,255,.10) inset,0 20px 48px rgba(0,0,0,.35)}
+[data-skin="macos"] .sidebar{background:var(--sidebar);border-right:1px solid var(--line);-webkit-backdrop-filter:blur(40px);backdrop-filter:blur(40px)}
+[data-skin="macos"] .nav-link{border-radius:var(--r-9);transition:background .2s ease,color .2s ease}
+[data-skin="macos"] .nav-link.active{background:var(--nav-active-bg);color:var(--accent);font-weight:600}
+[data-skin="macos"] button{border:0;border-radius:var(--r-9);transition:background .2s ease,color .2s ease,border-color .2s ease}
+[data-skin="macos"] .primary{background:var(--accent);color:var(--on-accent)}
+[data-skin="macos"] .primary:hover{background:var(--accent-dark);color:var(--on-accent)}
+[data-skin="macos"] input:not([type=checkbox]):not([type=radio]):not([type=file]),[data-skin="macos"] select,[data-skin="macos"] textarea{border:1px solid var(--line-strong);border-radius:var(--r-9);background-color:var(--surface-2)}
+[data-skin="macos"][data-bg="none"] #bgLayer::after{content:none}
+[data-skin="macos"][data-bg="none"] #bgLayer{display:block;background-image:radial-gradient(circle at 18% 8%,#dbeafe 0,transparent 42%),radial-gradient(circle at 82% 18%,#fce7f3 0,transparent 40%),linear-gradient(180deg,#f2f2f7,#e9e9ef)}
+[data-skin="macos"][data-theme="dark"][data-bg="none"] #bgLayer{background-image:radial-gradient(circle at 18% 8%,#1e3a5f 0,transparent 42%),radial-gradient(circle at 82% 18%,#3b1f3a 0,transparent 40%),linear-gradient(180deg,#1c1c1e,#111113)}
+[data-skin="macos"][data-bg="none"]{background:var(--bg)}
+[data-skin="macos"][data-bg="none"] body{background-color:transparent}
