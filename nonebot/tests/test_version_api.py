@@ -34,6 +34,7 @@ class VersionApiTest(unittest.TestCase):
             'pid': 42,
             'started_at': 100,
             'start_token': 'must-not-leak',
+            'version': 'V0.1.0-RC1',
         }
         git = {
             'available': True,
@@ -49,6 +50,8 @@ class VersionApiTest(unittest.TestCase):
         data = response.json()
         self.assertEqual(data['panel']['version'], d.app_version.VERSION)
         self.assertEqual(data['bot']['pid'], 42)
+        self.assertEqual(data['bot']['version'], 'V0.1.0-RC1')
+        self.assertEqual(data['deployed']['version'], d.app_version.VERSION)
         self.assertEqual(data['git']['head'], 'abcdef')
         self.assertNotIn('start_token', data['bot'])
         self.assertNotIn('must-not-leak', response.text)

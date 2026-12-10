@@ -191,10 +191,10 @@ def test_cursor_pagination_is_exclusive(tmp_path):
     path = _database(tmp_path, [{'id': index} for index in range(1, 6)])
     first = conversation_log.query(path=path, limit=2)
     assert [item['id'] for item in first['items']] == [5, 4]
-    assert first['next_before'] == 4
+    assert first['next_before'].endswith('|4')
     second = conversation_log.query(path=path, limit=2, before=first['next_before'])
     assert [item['id'] for item in second['items']] == [3, 2]
-    assert second['next_before'] == 2
+    assert second['next_before'].endswith('|2')
     third = conversation_log.query(path=path, limit=2, before=second['next_before'])
     assert [item['id'] for item in third['items']] == [1]
     assert third['next_before'] is None
@@ -208,7 +208,7 @@ def test_limit_is_clamped(tmp_path):
     small = conversation_log.query(path=path, limit=0)
     assert small['limit'] == 1
     assert [item['id'] for item in small['items']] == [3]
-    assert small['next_before'] == 3
+    assert small['next_before'].endswith('|3')
 
     huge = conversation_log.query(path=path, limit=10_000)
     assert huge['limit'] == conversation_log.MAX_LIMIT == 200

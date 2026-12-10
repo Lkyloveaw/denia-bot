@@ -36,7 +36,7 @@ const conversations = {
       scope: 'group',
     },
   ],
-  next_before: 41,
+  next_before: '2026-12-10 10:01:00|41',
   profiles: ['default', 'work'],
   limit: 50,
 }
@@ -56,6 +56,12 @@ const update = {
   commits: ['abc123 修复日志过滤', 'def456 增加更新状态'],
   requirements_changed: false,
   migration_changed: false,
+  supervisor: {
+    status: 'rolled_back',
+    failed_phase: 'install',
+    rolled_back: true,
+    error: { code: 'INSTALL_FAILED', message: '依赖安装失败' },
+  },
 }
 
 test('logs page renders runtime, conversation and update tabs without page errors', async ({
@@ -126,6 +132,8 @@ test('logs page renders runtime, conversation and update tabs without page error
   await expect(page.locator('[data-test="update-version"]')).toContainText('9.9.9')
   await expect(page.locator('[data-test="update-diff"]')).toContainText('落后 2 个提交')
   await expect(page.locator('[data-test="logs-update"]')).toContainText('abc123 修复日志过滤')
+  await expect(page.locator('[data-test="update-supervisor"]')).toContainText('失败阶段：install')
+  await expect(page.locator('[data-test="update-supervisor"]')).toContainText('依赖安装失败')
 
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,

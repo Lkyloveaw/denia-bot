@@ -14,6 +14,7 @@ type FieldType = 'bool' | 'int' | 'float' | 'str'
 type FieldSpec = {
   type: FieldType
   default: unknown
+  current?: unknown
   label: string
   description: string
   reload?: string
@@ -102,9 +103,10 @@ function fieldId(pluginId: string, key: string): string {
 }
 
 function initialValue(spec: FieldSpec): DraftValue {
-  if (spec.type === 'bool') return spec.default === true
-  if (spec.default === null || spec.default === undefined) return ''
-  return String(spec.default)
+  const value = spec.current === undefined ? spec.default : spec.current
+  if (spec.type === 'bool') return value === true
+  if (value === null || value === undefined) return ''
+  return String(value)
 }
 
 function setDraft(pluginId: string, key: string, value: DraftValue): void {

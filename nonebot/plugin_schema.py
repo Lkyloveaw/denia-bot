@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 import tempfile
+import threading
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,12 +59,20 @@ PANEL_OWNED = {
 }
 
 _BACKUP_LIMIT = 5
+_WRITE_LOCK = threading.Lock()
 _ENV_LINE = re.compile(r'^([ \t]*(?:export[ \t]+)?)([A-Za-z_][A-Za-z0-9_]*)([ \t]*=[ \t]*)(.*)$')
 _TRAILING_COMMENT = re.compile(r'[ \t]+#.*$')
 _TRUE_WORDS = frozenset({'1', 'true', 'yes', 'on', '是', '开'})
 # 与 plugins/*.py 的 `_flag` 保持同一组关掉的写法；不在里面的值都按开处理。
 _FALSE_WORDS = frozenset({'0', 'false', 'no', 'off', '关'})
 _MISSING = object()
+
+
+def _serialized(func):
+    def wrapper(*args, **kwargs):
+        with _WRITE_LOCK:
+            return func(*args, **kwargs)
+    return wrapper
 
 
 class PluginSchemaError(ValueError):
@@ -92,6 +101,29 @@ def env_version(path: str | Path | None = None) -> str | None:
     return 'sha256:' + hashlib.sha256(raw).hexdigest()
 
 
+
+def _env_values(target: Path) -> dict[str, str]:
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return {}
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return {}
+    values = {}
+    managed = {key for fields in SCHEMAS.values() for key in fields}
+    for line in text.splitlines():
+        content, _ = _split_ending(line)
+        match = _ENV_LINE.match(content)
+        if not match:
+            continue
+        key = match.group(2)
+        if key in managed:
+            values[key] = _strip_comment(match.group(4)).strip()
+    return values
+
+
 def catalog(path: str | Path | None = None) -> dict:
     """返回白名单插件的参数 schema；不可编辑的插件说明归属或原因。"""
     version = env_version(path)
@@ -105,8 +137,19 @@ def catalog(path: str | Path | None = None) -> dict:
         }
         fields = SCHEMAS.get(plugin_id)
         if fields is not None:
+            current = _env_values(_env_path(path))
             entry['editable'] = True
-            entry['fields'] = fields
+            entry['fields'] = {
+                key: {
+                    **spec,
+                    'current': (
+                        _parse_value(spec, current[key])
+                        if key in current and _parse_value(spec, current[key]) is not _MISSING
+                        else spec.get('default')
+                    ),
+                }
+                for key, spec in fields.items()
+            }
         elif plugin_id in PANEL_OWNED:
             entry['editable'] = False
             entry['panel'] = PANEL_OWNED[plugin_id]
@@ -189,6 +232,7 @@ def _check_value(key: str, spec: dict, value: Any) -> Any:
     return result
 
 
+@_serialized
 def apply_batch(
     updates: Mapping[str, Mapping[str, Any]],
     *,

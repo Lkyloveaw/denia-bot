@@ -123,13 +123,24 @@ def query(
     clauses: list[str] = []
     values: list[Any] = []
     if before is not None:
-        try:
-            cursor = int(before)
-        except (TypeError, ValueError):
-            cursor = None
-        if cursor is not None:
-            clauses.append('id < ?')
-            values.append(cursor)
+        text = str(before).strip()
+        if '|' in text:
+            time_part, id_part = text.rsplit('|', 1)
+            try:
+                cursor_id = int(id_part)
+            except (TypeError, ValueError):
+                cursor_id = None
+            if time_part and cursor_id is not None:
+                clauses.append('(time < ? OR (time = ? AND id < ?))')
+                values.extend((time_part, time_part, cursor_id))
+        else:
+            try:
+                cursor = int(text)
+            except (TypeError, ValueError):
+                cursor = None
+            if cursor is not None:
+                clauses.append('id < ?')
+                values.append(cursor)
     if profile:
         clauses.append('profile = ?')
         values.append(str(profile))
@@ -167,5 +178,5 @@ def query(
     items = [_item(row) for row in rows]
     result['items'] = items
     if len(items) == limit:
-        result['next_before'] = items[-1]['id']
+        result['next_before'] = f"{items[-1]['time']}|{items[-1]['id']}"
     return result

@@ -39,7 +39,8 @@ def test_supervisor_is_fully_configured():
     assert supervisor.runner is d._update_runner
     assert supervisor.restart is d._restart_bot
     assert supervisor.health is d._bot_health
-    assert supervisor.version == app_version.VERSION
+    assert callable(supervisor.version)
+    assert supervisor.version() == app_version.VERSION
     assert supervisor.repo == Path(d.ROOT).parent
     assert supervisor.data_dir == Path(d.ROOT) / 'data'
     assert supervisor.state_path == Path(d.ROOT) / 'data' / 'update_state.json'

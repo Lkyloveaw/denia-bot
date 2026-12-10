@@ -63,7 +63,8 @@ def test_catalog_marks_editable_panel_owned_and_unconfigured(tmp_path):
 
     quote_fix = entries['quote_fix']
     assert quote_fix['editable'] is True
-    assert quote_fix['fields'] is plugin_schema.SCHEMAS['quote_fix']
+    assert quote_fix['fields']['QUOTE_FIX']['type'] == 'bool'
+    assert quote_fix['fields']['QUOTE_FIX']['current'] is True
     assert 'panel' not in quote_fix
 
     weather = entries['weather']
@@ -237,6 +238,35 @@ def test_batch_is_all_or_nothing(tmp_path):
 
     assert env.read_bytes() == b'QUOTE_FIX=1\n'
     assert not backup_dir.exists()
+
+
+def test_concurrent_same_version_allows_only_one_writer(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    env = write_env(tmp_path, 'QUOTE_FIX=1\n')
+    version = plugin_schema.env_version(env)
+    barrier = __import__('threading').Barrier(2)
+
+    def write(updates):
+        barrier.wait()
+        try:
+            return plugin_schema.apply_batch(
+                updates,
+                version=version,
+                path=env,
+                backup_dir=tmp_path / 'backups',
+            )
+        except plugin_schema.PluginSchemaConflict as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(write, (
+            {'quote_fix': {'QUOTE_FIX': False}},
+            {'image_guard': {'IMAGE_MAX_SIDE': 2048}},
+        )))
+
+    assert sum(isinstance(item, dict) for item in results) == 1
+    assert sum(isinstance(item, plugin_schema.PluginSchemaConflict) for item in results) == 1
 
 
 def test_noop_writes_nothing_and_skips_backup(tmp_path):

@@ -1,6 +1,7 @@
 """受控地检查并快进更新当前部署的 Git 检出。"""
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -76,6 +77,27 @@ class BotUpdater:
         """只读本地状态；不访问远端。"""
         with self._lock:
             return self._status_locked()
+
+    def rollback(self, previous):
+        """Restore the tracked checkout to a previously recorded commit."""
+        previous = str(previous or '').strip()
+        if not re.fullmatch(r'[0-9a-fA-F]{7,64}', previous):
+            raise UpdateError('INVALID_PREVIOUS', '更新前的提交无效，无法回滚')
+        with self._lock:
+            info = self._status_locked()
+            if not info['available']:
+                raise UpdateError(info['reason'])
+            head = self._run('rev-parse', 'HEAD')
+            if head != previous:
+                self._run('reset', '--hard', previous)
+                head = self._run('rev-parse', 'HEAD')
+            return {
+                'available': True,
+                'updated': head != previous,
+                'previous': previous,
+                'head': head,
+                'short': head[:10],
+            }
 
     def _check_locked(self):
         info = self._status_locked()

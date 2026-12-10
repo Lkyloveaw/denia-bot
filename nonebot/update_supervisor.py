@@ -385,6 +385,7 @@ class UpdateSupervisor:
             self._enter_phase('stop')
             self._persist(self._state)
             self._run_runner_phase('stop', 'STOP_FAILED', context)
+            context['stopped'] = True
 
             self._enter_phase('backup')
             backup, manifest = self._create_backup(started)
@@ -653,6 +654,7 @@ class UpdateSupervisor:
             'checkout': 'not_modified',
             'data': 'not_modified',
             'configs': 'not_modified',
+            'restart': 'not_needed',
             'errors': [],
         }
         rollback_errors = []
@@ -687,6 +689,26 @@ class UpdateSupervisor:
                 except Exception as exc:
                     details[key] = 'failed'
                     payload = _exception_payload(exc, f'{key.upper()}_RESTORE_FAILED')
+                    rollback_errors.append(payload)
+                    details['errors'].append(payload)
+
+        if context.get('stopped'):
+            if self.restart is None:
+                payload = {
+                    'code': 'ROLLBACK_START_UNAVAILABLE',
+                    'message': '回滚完成但没有重启回调，机器人仍处于停止状态',
+                }
+                details['restart'] = 'unavailable'
+                rollback_errors.append(payload)
+                details['errors'].append(payload)
+            else:
+                try:
+                    result = self._call_flexible(self.restart, context)
+                    self._accept_result(result, 'ROLLBACK_START_FAILED', 'rollback', context)
+                    details['restart'] = 'started'
+                except Exception as exc:
+                    details['restart'] = 'failed'
+                    payload = _exception_payload(exc, 'ROLLBACK_START_FAILED')
                     rollback_errors.append(payload)
                     details['errors'].append(payload)
 

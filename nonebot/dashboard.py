@@ -262,9 +262,18 @@ def _update_runner(phase, context):
     if phase == 'migrate':
         return _migrate_database(check)
     if phase == 'rollback':
-        raise update_supervisor.UpdateFailure(
-            'ROLLBACK_UNAVAILABLE', '当前更新器无法恢复 Git 检出', phase='rollback',
-        )
+        previous = (context or {}).get('previous')
+        try:
+            result = updater.rollback(previous)
+        except bot_updater.UpdateError as exc:
+            raise update_supervisor.UpdateFailure(
+                exc.code, str(exc), phase='rollback'
+            ) from exc
+        if not isinstance(result, dict):
+            raise update_supervisor.UpdateFailure(
+                'ROLLBACK_FAILED', '更新器未返回回滚结果', phase='rollback'
+            )
+        return {'ok': True, **result}
     raise update_supervisor.UpdateFailure(
         'RUNNER_UNSUPPORTED', f'不支持的更新阶段：{phase}', phase=phase,
     )
@@ -276,6 +285,16 @@ def _restart_bot():
     if not worker.available:
         raise RuntimeError('当前环境不支持自动重启')
     asyncio.run(worker())
+
+
+def _deployed_version():
+    """Read the version from the checkout, not the long-lived dashboard module."""
+    try:
+        text = (ROOT / 'app_version.py').read_text(encoding='utf-8')
+    except OSError:
+        return None
+    match = re.search(r"(?m)^VERSION\s*=\s*['\"]([^'\"]+)", text)
+    return match.group(1) if match else None
 
 
 def _bot_health():
@@ -294,7 +313,7 @@ supervisor = update_supervisor.UpdateSupervisor(
     runner=_update_runner,
     restart=_restart_bot,
     health=_bot_health,
-    version=app_version.VERSION,
+    version=_deployed_version,
 )
 
 INITIAL_PASSWORD_FILE = 'dashboard-initial-password'
@@ -629,6 +648,12 @@ async def version(req: Request):
             'connected': health.get('connected'),
             'pid': health.get('pid'),
             'started_at': health.get('started_at'),
+            'version': health.get('version'),
+        },
+        'deployed': {'version': _deployed_version()},
+        'update': {
+            key: supervisor.status().get(key)
+            for key in ('status', 'phase', 'failed_phase', 'rolled_back', 'updated')
         },
         'git': {
             'available': bool(git.get('available')),
@@ -1305,7 +1330,7 @@ def runtime_logs(req: Request, name: str = 'nonebot.log', tail: int = 200):
 def conversations(
     req: Request,
     limit: int = 50,
-    before: int | None = None,
+    before: str | None = None,
     profile: str = '',
     scope: str = '',
     keyword: str = '',

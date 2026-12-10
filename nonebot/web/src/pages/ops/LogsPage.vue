@@ -44,7 +44,7 @@ type ConversationsResponse = {
   available: boolean
   reason: string | null
   items: ConversationItem[]
-  next_before: number | null
+  next_before: string | null
   profiles: string[]
   limit: number
 }
@@ -65,6 +65,14 @@ type UpdateResponse = {
   commits?: string[] | null
   requirements_changed?: boolean | null
   migration_changed?: boolean | null
+  supervisor?: {
+    status?: string | null
+    phase?: string | null
+    failed_phase?: string | null
+    rolled_back?: boolean | null
+    updated?: boolean | null
+    error?: { code?: string | null; message?: string | null } | null
+  } | null
 }
 
 type LiveState = 'connecting' | 'live' | 'polling' | 'closed'
@@ -128,7 +136,7 @@ const convScope = ref('')
 const convProfile = ref('')
 const convKeyword = ref('')
 const convAppliedKeyword = ref('')
-const convNextBefore = ref<number | null>(null)
+const convNextBefore = ref<string | null>(null)
 const convExtended = ref(false)
 const convError = ref('')
 const convLoading = ref(false)
@@ -522,7 +530,7 @@ function downloadLog() {
   window.setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-function conversationPath(before: number | null): string {
+function conversationPath(before: string | null): string {
   const params = new URLSearchParams({ limit: '50' })
   if (before !== null) params.set('before', String(before))
   if (convProfile.value) params.set('profile', convProfile.value)
@@ -551,7 +559,7 @@ function applyConversationPage(data: ConversationsResponse, append: boolean) {
     convItems.value = items
     convExtended.value = false
   }
-  convNextBefore.value = numeric(data.next_before)
+  convNextBefore.value = data.next_before ? String(data.next_before) : null
 }
 
 function applyConversationRefresh(data: ConversationsResponse) {
@@ -569,7 +577,7 @@ function applyConversationRefresh(data: ConversationsResponse) {
     convItems.value = mergeConversationItems(convItems.value, items)
   } else {
     convItems.value = items
-    convNextBefore.value = numeric(data.next_before)
+    convNextBefore.value = data.next_before ? String(data.next_before) : null
   }
 }
 
@@ -1054,6 +1062,23 @@ onBeforeUnmount(() => {
               工作区存在未提交的改动，自动更新会被拒绝。
             </div>
           </template>
+
+          <div v-if="updateData.supervisor" class="update-block" data-test="update-supervisor">
+            <h3>更新监督器</h3>
+            <p class="text-hint">
+              状态：{{ text(updateData.supervisor.status) || '未知' }}
+              <span v-if="updateData.supervisor.failed_phase">
+                · 失败阶段：{{ updateData.supervisor.failed_phase }}
+              </span>
+              <span v-if="updateData.supervisor.rolled_back"> · 已回滚</span>
+            </p>
+            <div v-if="updateData.supervisor.error" class="notice error" role="alert">
+              {{ text(updateData.supervisor.error.message) || text(updateData.supervisor.error.code) }}
+            </div>
+            <p class="text-hint">
+              应用更新与重启仍走 <a href="/legacy#monitor">旧版更新操作</a>；失败状态会持久化在此。
+            </p>
+          </div>
 
           <div class="update-block">
             <h3>远端提交</h3>

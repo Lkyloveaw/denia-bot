@@ -88,6 +88,22 @@ class UpdaterTest(unittest.TestCase):
         result = self.updater.apply()
         self.assertFalse(result['updated'])
 
+
+    def test_rollback_restores_previous_checkout_and_keeps_untracked(self):
+        previous = self.updater.status()['head']
+        self.publish()
+        self.assertTrue(self.updater.apply()['updated'])
+        (self.work / 'diagnostic.py').write_text('local\n', encoding='utf-8')
+        result = self.updater.rollback(previous)
+        self.assertEqual(result['head'], previous)
+        self.assertEqual((self.work / 'README.md').read_text(encoding='utf-8'), 'v1\n')
+        self.assertTrue((self.work / 'diagnostic.py').exists())
+
+    def test_rollback_rejects_invalid_previous(self):
+        with self.assertRaises(UpdateError) as raised:
+            self.updater.rollback('--help')
+        self.assertEqual(raised.exception.code, 'INVALID_PREVIOUS')
+
     def test_missing_checkout_is_unavailable(self):
         updater = BotUpdater(Path(self.temp.name) / 'missing')
         self.assertFalse(updater.status()['available'])

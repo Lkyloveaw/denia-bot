@@ -107,7 +107,7 @@ class Monitor:
                 if not isinstance(data, dict): return {'state':'unknown', 'connected':None}
                 if data.get('service') != 'qqbot-nonebot' or data.get('ready') is not True:
                     return {'state':'unknown', 'connected':None}
-                return {'state':'ready', 'connected':bool(data.get('connected')), 'start_token':data.get('start_token'), 'pid':data.get('pid'), 'started_at':data.get('started_at')}
+                return {'state':'ready', 'connected':bool(data.get('connected')), 'start_token':data.get('start_token'), 'pid':data.get('pid'), 'started_at':data.get('started_at'), 'version':data.get('version')}
         except httpx.ConnectError:
             return {'state':'offline', 'connected':None}
         except (httpx.RequestError, ValueError):

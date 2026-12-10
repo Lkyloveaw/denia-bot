@@ -103,6 +103,7 @@ def prepare_paths(tmp_path):
 def make_supervisor(paths, *, updater=None, runner=None, **kwargs):
     updater = FakeUpdater() if updater is None else updater
     runner = FakeRunner() if runner is None else runner
+    kwargs.setdefault('restart', lambda context: None)
     supervisor = UpdateSupervisor(
         paths.repo,
         data_dir=paths.data,
@@ -127,7 +128,7 @@ def test_happy_path_runs_phases_in_order_and_persists_success(tmp_path):
 
     result = supervisor.apply()
 
-    assert runner.calls == ['stop', 'install', 'migrate', 'start', 'verify']
+    assert runner.calls == ['stop', 'install', 'migrate', 'verify']
     assert result['status'] == 'succeeded'
     assert result['rolled_back'] is False
     assert result['failed_phase'] is None
@@ -210,12 +211,19 @@ def test_migrate_failure_falls_back_to_runner_rollback(tmp_path):
 
 def test_start_failure_rolls_back(tmp_path):
     paths = prepare_paths(tmp_path)
-    runner = FakeRunner(fail_on='start')
-    supervisor, updater, runner, _ = make_supervisor(paths, runner=runner)
+    runner = FakeRunner()
+    attempts = []
+    def fail_start(_context):
+        attempts.append('start')
+        if len(attempts) == 1:
+            raise RuntimeError('start failed')
+    supervisor, updater, runner, _ = make_supervisor(
+        paths, runner=runner, restart=fail_start
+    )
 
     result = supervisor.apply()
 
-    assert runner.calls == ['stop', 'install', 'migrate', 'start']
+    assert runner.calls == ['stop', 'install', 'migrate']
     assert result['status'] == 'rolled_back'
     assert result['rolled_back'] is True
     assert result['failed_phase'] == 'start'
@@ -239,7 +247,7 @@ def test_health_failure_rolls_back(tmp_path):
     result = supervisor.apply()
 
     assert health_calls
-    assert runner.calls == ['stop', 'install', 'migrate', 'start']
+    assert runner.calls == ['stop', 'install', 'migrate']
     assert result['status'] == 'rolled_back'
     assert result['rolled_back'] is True
     assert result['failed_phase'] == 'verify'
@@ -474,6 +482,41 @@ def test_restart_and_health_callables_take_start_and_verify(tmp_path):
     assert events == ['restart', 'health']
     assert result['status'] == 'succeeded'
     assert result['version'] == 'V2'
+
+
+def test_rollback_restarts_the_stopped_bot(tmp_path):
+    paths = prepare_paths(tmp_path)
+    events = []
+
+    def restart(_context):
+        events.append('restart')
+
+    runner = FakeRunner(fail_on='install')
+    supervisor, _, _, _ = make_supervisor(
+        paths, runner=runner, restart=restart
+    )
+    result = supervisor.apply()
+
+    assert events == ['restart']
+    assert result['status'] == 'rolled_back'
+    assert result['rollback']['restart'] == 'started'
+
+
+def test_rollback_restart_failure_is_not_reported_as_success(tmp_path):
+    paths = prepare_paths(tmp_path)
+
+    def restart(_context):
+        raise RuntimeError('cannot start')
+
+    runner = FakeRunner(fail_on='install')
+    supervisor, _, _, _ = make_supervisor(
+        paths, runner=runner, restart=restart
+    )
+    result = supervisor.apply()
+
+    assert result['status'] == 'rollback_failed'
+    assert result['rolled_back'] is False
+    assert result['rollback']['restart'] == 'failed'
 
 
 def test_state_file_is_atomic_and_readable(tmp_path):
