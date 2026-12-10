@@ -87,9 +87,6 @@ async function complete() {
       <button type="button" class="btn sm" :disabled="busy || step === 0" @click="go(step - 1)">
         上一步
       </button>
-      <button type="button" class="btn sm" :disabled="busy" @click="go(step + 1)">
-        下一步
-      </button>
       <button type="button" class="btn sm primary" :disabled="busy" @click="next">
         {{ step === steps.length - 1 ? '完成' : '下一步' }}
       </button>
