@@ -1,4 +1,4 @@
-"""SQLite persistence for assistant tasks, events and warmup settings.
+"""SQLite persistence for assistant tasks, events, warmup settings and sends.
 
 The dashboard and the bot may both open this database, so every connection uses
 WAL, a busy timeout and short explicit transactions.  A task leaves ``queued``
@@ -8,14 +8,17 @@ for it, but only one transition succeeds.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / 'data' / 'assistant.sqlite3'
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 STATUSES = ('queued', 'running', 'done', 'failed', 'cancelled')
 TERMINAL = frozenset(('done', 'failed', 'cancelled'))
 DEFAULT_WARMUP = {
@@ -31,6 +34,24 @@ _GROUP_ID = re.compile(r'^[0-9]{1,20}$')
 _CLOCK = re.compile(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')
 _TASK_COLUMNS = 'id,created_at,updated_at,status,tool,prompt,args,result,error,actor'
 _EVENT_LIMIT = 1000
+
+_WARMUP_SEND_DDL = (
+    """
+    CREATE TABLE IF NOT EXISTS assistant_warmup_sends (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at REAL NOT NULL,
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('group','private')),
+        target TEXT NOT NULL,
+        ok INTEGER NOT NULL,
+        error TEXT NOT NULL DEFAULT ''
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_assistant_warmup_sends_day
+        ON assistant_warmup_sends(day, kind, target)
+    """,
+)
 
 _DDL = (
     """
@@ -74,6 +95,7 @@ _DDL = (
         data TEXT NOT NULL
     )
     """,
+    *_WARMUP_SEND_DDL,
 )
 
 
@@ -129,12 +151,14 @@ def _json(value) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
 
-def _loads(raw, fallback):
+def _loads(raw, fallback, context=''):
     if raw is None:
         return fallback
     try:
         return json.loads(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as error:
+        where = f' ({context})' if context else ''
+        logger.warning('assistant stored JSON is corrupt%s: %s', where, error)
         return fallback
 
 
@@ -146,8 +170,8 @@ def _task(row) -> dict:
         'status': row['status'],
         'tool': row['tool'],
         'prompt': row['prompt'],
-        'args': _loads(row['args'], {}),
-        'result': _loads(row['result'], None),
+        'args': _loads(row['args'], {}, f"task {row['id']} args"),
+        'result': _loads(row['result'], None, f"task {row['id']} result"),
         'error': row['error'],
         'actor': row['actor'],
     }
@@ -205,7 +229,7 @@ class Store:
         version = db.execute('PRAGMA user_version').fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version not in (0, SCHEMA_VERSION):
+        if version not in (0, 1, SCHEMA_VERSION):
             raise StoreUnavailable(f'不支持的schema_version: {version}')
         db.execute('BEGIN IMMEDIATE')
         try:
@@ -213,6 +237,10 @@ class Store:
             version = db.execute('PRAGMA user_version').fetchone()[0]
             if version == 0:
                 for statement in _DDL:
+                    db.execute(statement)
+                db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
+            elif version == 1:
+                for statement in _WARMUP_SEND_DDL:
                     db.execute(statement)
                 db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
             elif version != SCHEMA_VERSION:
@@ -438,7 +466,8 @@ class Store:
             return validate_warmup({})
         try:
             return validate_warmup(json.loads(row['data']))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as error:
+            logger.warning('assistant warmup config is invalid; using defaults: %s', error)
             return validate_warmup({})
 
     def save_warmup(self, config) -> dict:
@@ -450,3 +479,34 @@ class Store:
                 (_json(config),),
             )
         return config
+
+    def warmup_sent_today(self, day: str) -> int:
+        with self._session() as db:
+            row = db.execute(
+                'SELECT COUNT(*) FROM assistant_warmup_sends WHERE day=? AND ok=1', (day,)
+            ).fetchone()
+        return int(row[0])
+
+    def warmup_attempted_targets(self, day: str) -> set[tuple[str, str]]:
+        with self._session() as db:
+            rows = db.execute(
+                'SELECT kind, target FROM assistant_warmup_sends WHERE day=?', (day,)
+            ).fetchall()
+        return {(row['kind'], row['target']) for row in rows}
+
+    def record_warmup_send(
+        self, *, day: str, target: str, kind: str, ok: bool, error: str = ''
+    ) -> None:
+        if kind not in ('group', 'private'):
+            raise ValueError('kind 须为 group 或 private')
+        if not isinstance(day, str) or not day:
+            raise ValueError('day 须为非空字符串')
+        if not isinstance(target, str) or not target:
+            raise ValueError('target 须为非空字符串')
+        error = '' if error is None else str(error)[:500]
+        with self._session(write=True) as db:
+            db.execute(
+                'INSERT INTO assistant_warmup_sends(at,day,kind,target,ok,error) '
+                'VALUES(?,?,?,?,?,?)',
+                (time.time(), day, kind, target, 1 if ok else 0, error),
+            )

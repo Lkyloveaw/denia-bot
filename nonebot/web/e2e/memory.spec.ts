@@ -27,7 +27,7 @@ test('memory page saves settings and edits metadata', async ({ page }) => {
   const pageErrors: string[] = []
   page.on('pageerror', (error) => pageErrors.push(error.message))
   let settingsBody: unknown = null
-  let metaBody: unknown = null
+  let updateBody: unknown = null
 
   await page.route('**/api/**', async (route) => {
     const request = route.request()
@@ -68,9 +68,9 @@ test('memory page saves settings and edits metadata', async ({ page }) => {
         },
       })
     }
-    if (path === '/api/memory/meta' && request.method() === 'POST') {
-      metaBody = request.postDataJSON()
-      return route.fulfill({ json: { ok: true } })
+    if (path === '/api/memory/update' && request.method() === 'POST') {
+      updateBody = request.postDataJSON()
+      return route.fulfill({ json: { ok: true, memory: {} } })
     }
     if (path === '/api/memory' && request.method() === 'POST') {
       return route.fulfill({ json: { ok: true } })
@@ -107,9 +107,10 @@ test('memory page saves settings and edits metadata', async ({ page }) => {
   await page.getByRole('button', { name: '保存', exact: true }).click()
 
   await expect(page.getByText('记忆已保存')).toBeVisible()
-  expect(metaBody).toEqual({
+  expect(updateBody).toEqual({
     user: '10001',
     id: 7,
+    text: '用户每天都要喝咖啡',
     kind: 'impression',
     scope_id: 'private',
     confidence: 0.65,

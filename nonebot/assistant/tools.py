@@ -14,6 +14,38 @@ class UnknownTool(ValueError):
     """The caller asked for a tool that is not registered."""
 
 
+ROLE_LEVELS = {'guest': 0, 'admin': 1, 'owner': 2, 'superuser': 3}
+
+_ROLE_ALIASES = {
+    'guest': 'guest',
+    'member': 'guest',
+    'user': 'guest',
+    '群友': 'guest',
+    'admin': 'admin',
+    'group_admin': 'admin',
+    '管理员': 'admin',
+    'panel': 'admin',
+    'owner': 'owner',
+    'master': 'owner',
+    '主人': 'owner',
+    'superuser': 'superuser',
+    'root': 'superuser',
+    '超级管理员': 'superuser',
+}
+
+
+def _normalize_key(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    key = ''.join(value.split()).lower()
+    return key or None
+
+
+def normalize_actor(value) -> str:
+    """Map an actor name or alias to a role; unknown actors fail closed to guest."""
+    return _ROLE_ALIASES.get(_normalize_key(value), 'guest')
+
+
 _STATUS_SCHEMA = {
     'type': 'object',
     'properties': {},
@@ -48,6 +80,22 @@ def get_tool(name: str) -> dict[str, Any]:
     if not isinstance(name, str) or name not in REGISTRY:
         raise UnknownTool(f'未知工具：{name}')
     return REGISTRY[name]
+
+
+def permission_of(tool) -> str:
+    """Return the canonical role a tool requires, rejecting broken configs."""
+    spec = tool if isinstance(tool, dict) else get_tool(tool)
+    role = _ROLE_ALIASES.get(_normalize_key(spec.get('permission')))
+    if role is None:
+        raise PermissionError('工具权限配置无效')
+    return role
+
+
+def authorize(tool, actor) -> None:
+    """Deny the call unless the actor's level reaches the tool's requirement."""
+    required = permission_of(tool)
+    if ROLE_LEVELS[normalize_actor(actor)] < ROLE_LEVELS[required]:
+        raise PermissionError(f'当前身份无权使用该工具（需要 {required} 权限）')
 
 
 def _check_value(value, spec: dict, name: str) -> None:
@@ -112,8 +160,13 @@ def validate_arguments(tool: dict, args) -> dict:
     return args
 
 
-def execute(name: str, args: dict) -> Any:
+def execute(
+    name: str, args: dict, *, actor: str = 'guest', confirmed: bool = False
+) -> Any:
     tool = get_tool(name)
+    authorize(tool, actor)
+    if tool.get('destructive') and not confirmed:
+        raise PermissionError('该工具需要二次确认')
     validate_arguments(tool, args)
     runner: Callable[[dict], Any] = tool['run']
     timeout = tool.get('timeout')

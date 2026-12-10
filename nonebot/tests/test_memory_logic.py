@@ -26,6 +26,17 @@ class MemoryTest(unittest.TestCase):
         self.assertIn('私聊', rendered)
         self.assertIn('不要主动', rendered)
 
+    def test_render_marks_impressions_and_treats_missing_kind_as_fact(self):
+        rendered = ml.render_memories([
+            {'text': '用户喜欢咖啡', 'source': 'private', 'kind': 'fact'},
+            {'text': '用户似乎很忙', 'source': 'private', 'kind': 'impression'},
+            {'text': '用户住在杭州', 'source': 'group'},
+        ], in_group=True)
+        self.assertIn('- [私聊] 用户喜欢咖啡', rendered)
+        self.assertIn('- [私聊] [印象] 用户似乎很忙', rendered)
+        self.assertIn('- 用户住在杭州', rendered)
+        self.assertNotIn('[印象] 用户住在杭州', rendered)
+
     def test_parse_relations_clamps_weights_and_prefers_conflicts(self):
         links = ml.parse_relations(
             '{"links":[{"from":0,"to":5,"kind":"related","weight":2},'

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -14,6 +15,8 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path(__file__).resolve().parent / 'data' / 'media_budget.json'
 DEFAULT_LIMIT = 100
@@ -44,13 +47,20 @@ def _reset_at(stamp: float) -> str:
 def _read_used(target: Path, day: str, limit: int) -> int:
     try:
         raw = json.loads(target.read_text(encoding='utf-8'))
-    except (OSError, ValueError, TypeError):
+    except FileNotFoundError:
+        return 0  # 首日还没写过状态，属于正常情况
+    except (OSError, ValueError, TypeError) as error:
+        logger.warning('媒体预算状态读取失败，按 0 处理：%s（%s）', target, error)
         return 0
-    if not isinstance(raw, dict) or raw.get('day') != day:
+    if not isinstance(raw, dict):
+        logger.warning('媒体预算状态不是 JSON 对象（%s），按 0 处理：%s', type(raw).__name__, target)
         return 0
+    if raw.get('day') != day:
+        return 0  # 昨天的文件，跨日归零，属于正常情况
     try:
         used = int(raw.get('used'))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as error:
+        logger.warning('媒体预算 used 字段无效，按 0 处理：%s（%s）', target, error)
         return 0
     return min(max(used, 0), limit)
 

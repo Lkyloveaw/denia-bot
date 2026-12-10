@@ -261,17 +261,10 @@ async function saveEdit(): Promise<void> {
   drawerBusy.value = true
   drawerError.value = ''
   try {
-    if (editText.value.trim() !== original.value.text) {
-      await api.post('/api/memory', {
-        user: loadedUser.value,
-        action: '纠正',
-        id: String(original.value.id),
-        text: editText.value.trim(),
-      })
-    }
-    await api.post('/api/memory/meta', {
+    await api.post('/api/memory/update', {
       user: loadedUser.value,
       id: original.value.id,
+      text: editText.value.trim(),
       kind: editKind.value,
       scope_id: scope,
       confidence,
