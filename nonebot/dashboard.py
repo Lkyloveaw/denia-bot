@@ -20,6 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 import appearance_panel
 import app_version
+import assistant_panel
 import bilibili_panel
 import bot_updater
 import bot_identity
@@ -42,6 +43,7 @@ import disaster_render as disaster_render_mod
 import render_settings
 import disaster_store as disaster_store_mod
 import log_viewer
+import media_budget
 import master_settings
 import parser_credentials
 import parser_settings
@@ -91,8 +93,14 @@ def onboarding_path() -> Path:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    yield
-    await xhs_login.close()
+    assistant_worker = assistant_panel.start_worker()
+    try:
+        yield
+    finally:
+        try:
+            await assistant_panel.stop_worker(assistant_worker)
+        finally:
+            await xhs_login.close()
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -617,7 +625,7 @@ def meta():
         'version': app_version.VERSION,
         'package_version': app_version.PACKAGE_VERSION,
         'build': build if isinstance(build, dict) else {},
-        'features': {'assistant': False, 'files': False, 'image_gen': False, 'tts': False},
+        'features': {'assistant': True, 'files': False, 'image_gen': False, 'tts': False},
     }
 
 
@@ -804,6 +812,12 @@ async def overview(req: Request):
     except Exception:
         live = None
     return overview_service.snapshot(root=ROOT, bot=bot, server=live)
+
+@app.get('/api/media/budget')
+def media_budget_status(req: Request):
+    authorized(req)
+    return media_budget.status()
+
 
 @app.get('/api/bot-status')
 async def bot_status(req: Request):
@@ -1844,6 +1858,7 @@ async def set_superusers(req: Request):
 
 app.include_router(game_event_panel.router(authorized, mutate))
 
+assistant_panel.register(app, authorized=authorized, mutate=mutate)
 appearance_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 theme_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 bilibili_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)

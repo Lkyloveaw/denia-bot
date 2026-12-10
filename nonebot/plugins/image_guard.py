@@ -47,6 +47,7 @@ try:
 except ImportError:  # 不是从 nonebot\ 目录启动的，把工程根补进 sys.path
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import image_logic as il
+import media_budget as mb
 
 __plugin_meta__ = PluginMetadata(
     name="image_guard",
@@ -191,6 +192,23 @@ async def prepare(message: ChatMessage) -> None:
     count = il.keep_images_only(message.resources, max_count)
     if count == 0:
         return
+
+    daily_limit = _int('media_daily_limit', mb.DEFAULT_LIMIT, 1, 1000)
+    budget = mb.consume(count, limit=daily_limit)
+    granted = int(budget.get('granted', count))
+    if granted < count:
+        message.resources = message.resources[:granted]
+        denied = count - granted
+        note = (
+            '（今日图片预算已用完，本轮图片已省略）'
+            if granted == 0
+            else f'（今日图片预算仅剩 {granted} 张，已省略 {denied} 张）'
+        )
+        message.message = f'{(message.message or "").strip()} {note}'.strip()
+        logger.info('[image] 每日预算 %s/%s，本轮省略 %s 张', budget.get('used'), daily_limit, denied)
+        count = granted
+        if count == 0:
+            return
 
     files_root = _muice_files_root()
     normalized = 0

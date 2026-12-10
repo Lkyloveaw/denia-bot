@@ -20,6 +20,27 @@ CROSS_WINDOW = 1800
 CROSS_LIMIT = 3
 REFINE_FLOOR = 0.80
 REFINE_LIMIT = 6
+SCHEMA_VERSION = 2
+MEMORY_KINDS = ('fact', 'impression')
+DEFAULT_CONFIDENCE = 0.8
+
+
+def _migrate(con):
+    """Add schema v2 columns in place; existing rows keep their data."""
+    columns = {str(row[1]) for row in con.execute('PRAGMA table_info(memories)')}
+    additions = (
+        ('kind', "TEXT NOT NULL DEFAULT 'fact'"),
+        ('scope_id', "TEXT NOT NULL DEFAULT ''"),
+        ('confidence', 'REAL NOT NULL DEFAULT 0.8'),
+    )
+    for name, declaration in additions:
+        if name not in columns:
+            con.execute(f'ALTER TABLE memories ADD COLUMN {name} {declaration}')
+    con.execute('CREATE INDEX IF NOT EXISTS memories_user_scope_kind '
+                'ON memories(user_id, scope_id, kind)')
+    # user_version only advances after every column/index step succeeded.
+    if con.execute('PRAGMA user_version').fetchone()[0] < SCHEMA_VERSION:
+        con.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
 
 
 @contextmanager
@@ -34,6 +55,8 @@ def _connect(path):
         CREATE TABLE IF NOT EXISTS memories (
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL,
             text TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            kind TEXT NOT NULL DEFAULT 'fact', scope_id TEXT NOT NULL DEFAULT '',
+            confidence REAL NOT NULL DEFAULT 0.8,
             UNIQUE(user_id, text));
         CREATE TABLE IF NOT EXISTS memory_vectors (
             memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
@@ -82,6 +105,8 @@ def _connect(path):
             user_id TEXT PRIMARY KEY, memory_count INTEGER NOT NULL DEFAULT 0);
     ''')
     try:
+        _migrate(con)
+        con.commit()
         with con:
             yield con
     finally:
@@ -164,6 +189,39 @@ def _clamp_weight(value, default):
     return min(1.0, max(0.5, weight))
 
 
+_SCOPE_ID = re.compile(r'[A-Za-z0-9_-]{1,64}')
+
+
+def _clean_kind(value, default='fact'):
+    return value if isinstance(value, str) and value in MEMORY_KINDS else default
+
+
+def _clean_scope_id(value, default=''):
+    """Return a valid group id, 'private', or the legacy empty scope."""
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        return default
+    text = value.strip()
+    if text in ('', 'private'):
+        return text
+    return text if _SCOPE_ID.fullmatch(text) else default
+
+
+def _clean_confidence(value, default=DEFAULT_CONFIDENCE):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        return default
+    return number
+
+
+def _scope_for_source(source):
+    """Old writers passed only a source; private maps to the private scope."""
+    return 'private' if source == 'private' else ''
+
+
 def _memory_rows(con, user_id):
     return [dict(r) for r in con.execute('''
         SELECT m.id, m.text, v.vector FROM memories m
@@ -192,11 +250,20 @@ def revision(path, user_id):
         return row['revision'] if row else 0
 
 
-def list_memories(path, user_id):
+def list_memories(path, user_id, kind=None, scope_id=None):
+    query = ('SELECT id, text, source, kind, scope_id, confidence FROM memories '
+             'WHERE user_id=?')
+    params = [str(user_id)]
+    if kind is not None:
+        query += ' AND kind=?'
+        params.append(kind)
+    if scope_id is not None:
+        query += ' AND scope_id=?'
+        params.append(scope_id)
+    query += ' ORDER BY id DESC LIMIT ?'
+    params.append(MAX_MEMORIES)
     with _connect(path) as con:
-        return [dict(r) for r in con.execute(
-            'SELECT id, text, source FROM memories WHERE user_id=? ORDER BY id DESC LIMIT ?',
-            (str(user_id), MAX_MEMORIES))]
+        return [dict(r) for r in con.execute(query, params)]
 
 
 def parse_extraction(raw):
@@ -216,8 +283,18 @@ def parse_extraction(raw):
         return []
 
 
-def store(path, user_id, facts, source, expected_revision):
+def store(path, user_id, facts, source, expected_revision,
+          kind='fact', scope_id=None, confidence=DEFAULT_CONFIDENCE):
+    """Insert facts with optional v2 metadata.
+
+    Old callers keep working: kind defaults to ``fact``, confidence to 0.8, and
+    scope_id to ``private`` for private sources or ``''`` (legacy/unscoped) for
+    group sources whose group id was never recorded.
+    """
     user_id = str(user_id)
+    clean_kind = _clean_kind(kind)
+    clean_scope = _clean_scope_id(scope_id, _scope_for_source(source))
+    clean_confidence = _clean_confidence(confidence)
     with _connect(path) as con:
         con.execute('BEGIN IMMEDIATE')
         row = con.execute('SELECT revision FROM memory_users WHERE user_id=?', (user_id,)).fetchone()
@@ -228,8 +305,10 @@ def store(path, user_id, facts, source, expected_revision):
         for fact in facts:
             if count >= MAX_MEMORIES:
                 break
-            cur = con.execute('INSERT OR IGNORE INTO memories(user_id,text,source) VALUES(?,?,?)',
-                              (user_id, fact, source))
+            cur = con.execute('INSERT OR IGNORE INTO memories'
+                              '(user_id,text,source,kind,scope_id,confidence) '
+                              'VALUES(?,?,?,?,?,?)',
+                              (user_id, fact, source, clean_kind, clean_scope, clean_confidence))
             inserted += cur.rowcount
             count += cur.rowcount
         if inserted:
@@ -271,6 +350,23 @@ def correct(path, user_id, memory_id, text):
             con.execute('INSERT INTO memory_users(user_id,revision) VALUES(?,1) ON CONFLICT(user_id) DO UPDATE SET revision=revision+1', (str(user_id),))
             con.execute("DELETE FROM memory_jobs WHERE user_id=? AND status != 'done'", (str(user_id),))
             _invalidate_graph(con, user_id)
+        return bool(cur.rowcount)
+
+
+def set_memory_meta(path, user_id, memory_id, *, kind, scope_id, confidence):
+    """Edit v2 metadata from the panel; invalid values or a missing row return False."""
+    if not str(memory_id).isdigit():
+        return False
+    clean_kind = _clean_kind(kind, None)
+    clean_scope = _clean_scope_id(scope_id, None)
+    clean_confidence = _clean_confidence(confidence, None)
+    if clean_kind is None or clean_scope is None or clean_confidence is None:
+        return False
+    with _connect(path) as con:
+        con.execute('BEGIN IMMEDIATE')
+        cur = con.execute(
+            'UPDATE memories SET kind=?,scope_id=?,confidence=? WHERE id=? AND user_id=?',
+            (clean_kind, clean_scope, clean_confidence, int(memory_id), str(user_id)))
         return bool(cur.rowcount)
 
 
@@ -320,7 +416,8 @@ def missing_vectors(path, user_id, limit=20):
 def recall(path, user_id, vector, query, limit=5):
     packed = _pack(vector) if vector is not None else None
     with _connect(path) as con:
-        rows = con.execute('''SELECT m.id,m.text,m.source,v.vector FROM memories m
+        rows = con.execute('''SELECT m.id,m.text,m.source,m.kind,m.scope_id,m.confidence,v.vector
+            FROM memories m
             LEFT JOIN memory_vectors v ON m.id=v.memory_id AND v.model='siliconflow-bge-m3-v1'
             WHERE m.user_id=?''', (str(user_id),)).fetchall()
     scored = []
@@ -465,14 +562,20 @@ def inspect_facts(path, user_id, facts, vectors):
     return result
 
 
-def apply_facts(path, user_id, source, expected_revision, items, event_id='', origin=None):
+def apply_facts(path, user_id, source, expected_revision, items, event_id='', origin=None,
+                kind='fact', scope_id=None, confidence=DEFAULT_CONFIDENCE):
     """Apply observe/corroborate/candidate/save decisions in one revision-guarded transaction.
 
     `corroborate` observes an equivalent restatement whose text differs from the target.
+    Saved rows accept the same v2 metadata as `store`; per-item ``kind``, ``scope_id``
+    and ``confidence`` override the call defaults.
     """
     uid = str(user_id)
     if source not in ('private', 'group'):
         return [{'status': 'invalid', 'id': None} for _ in items]
+    base_kind = _clean_kind(kind)
+    base_scope = _clean_scope_id(scope_id, _scope_for_source(source))
+    base_confidence = _clean_confidence(confidence)
     clean_origin = _clean_origin(origin, uid)
     results = [{'status': 'invalid', 'id': None} for _ in items]
     with _connect(path) as con:
@@ -532,7 +635,13 @@ def apply_facts(path, user_id, source, expected_revision, items, event_id='', or
                 results[index] = ({'status': 'candidate', 'id': cid} if cid is not None
                                   else {'status': 'candidate_full', 'id': None})
                 continue
-            cur = con.execute('INSERT INTO memories(user_id,text,source) VALUES(?,?,?)', (uid, text, source))
+            cur = con.execute('INSERT INTO memories'
+                              '(user_id,text,source,kind,scope_id,confidence) '
+                              'VALUES(?,?,?,?,?,?)',
+                              (uid, text, source,
+                               _clean_kind(item.get('kind'), base_kind),
+                               _clean_scope_id(item.get('scope_id'), base_scope),
+                               _clean_confidence(item.get('confidence'), base_confidence)))
             mid = cur.lastrowid
             con.execute('INSERT INTO memory_vectors(memory_id,vector,model) VALUES(?,?,?)',
                         (mid, packed, 'siliconflow-bge-m3-v1'))
@@ -543,12 +652,12 @@ def apply_facts(path, user_id, source, expected_revision, items, event_id='', or
                 if not isinstance(link, dict):
                     continue
                 target_id = _as_int(link.get('target_id'))
-                kind = link.get('kind')
+                link_kind = link.get('kind')
                 if target_id not in allowed or target_id not in by_id or target_id == mid:
                     continue
-                if kind not in ('corroborates', 'refines', 'related', 'unrelated'):
+                if link_kind not in ('corroborates', 'refines', 'related', 'unrelated'):
                     continue
-                _upsert_model_edge(con, mid, target_id, kind, _clamp_weight(link.get('weight'), 0.7))
+                _upsert_model_edge(con, mid, target_id, link_kind, _clamp_weight(link.get('weight'), 0.7))
             new_row = {'id': mid, 'text': text, 'vector': packed}
             rows.append(new_row)
             by_id[mid] = new_row
@@ -606,8 +715,11 @@ def resolve_candidate(path, user_id, candidate_id, action):
                 count = con.execute('SELECT COUNT(*) FROM memories WHERE user_id=?', (uid,)).fetchone()[0]
                 if count >= MAX_MEMORIES:
                     return False
-                cur = con.execute('INSERT INTO memories(user_id,text,source) VALUES(?,?,?)',
-                                  (uid, row['text'], row['source']))
+                cur = con.execute('INSERT INTO memories'
+                                  '(user_id,text,source,kind,scope_id,confidence) '
+                                  'VALUES(?,?,?,?,?,?)',
+                                  (uid, row['text'], row['source'], 'fact',
+                                   _scope_for_source(row['source']), DEFAULT_CONFIDENCE))
                 mid = cur.lastrowid
             _add_observation(con, mid, event_id, row['source'], origin)
             target = None
@@ -798,7 +910,8 @@ def describe_user(path, user_id):
     uid = str(user_id)
     with _connect(path) as con:
         mem_rows = [dict(r) for r in con.execute(
-            'SELECT id,text,source,created_at FROM memories WHERE user_id=? ORDER BY id DESC LIMIT ?',
+            'SELECT id,text,source,created_at,kind,scope_id,confidence FROM memories '
+            'WHERE user_id=? ORDER BY id DESC LIMIT ?',
             (uid, MAX_MEMORIES))]
         ids = [row['id'] for row in mem_rows]
         ids_set = set(ids)

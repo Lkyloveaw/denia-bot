@@ -47,6 +47,7 @@ VISION_NOTE = (
 
 DEFAULT_MAX_SIDE = 1280
 DEFAULT_MAX_COUNT = 4
+DEFAULT_DAILY_LIMIT = 100
 JPEG_QUALITY = 90
 
 SCHEMA = {
@@ -65,6 +66,16 @@ SCHEMA = {
         'min': 256,
         'max': 4096,
         'step': 64,
+        'reload': 'restart',
+    },
+    'MEDIA_DAILY_LIMIT': {
+        'type': 'int',
+        'default': DEFAULT_DAILY_LIMIT,
+        'label': '每日图片预算',
+        'description': '每个部署每天最多送入模型的图片张数；跨日重置。',
+        'min': 1,
+        'max': 1000,
+        'step': 10,
         'reload': 'restart',
     },
     'IMAGE_MAX_COUNT': {
