@@ -1,0 +1,349 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "workspace",
+      "label": "工作台",
+      "items": [
+        {
+          "id": "overview",
+          "label": "概览",
+          "icon": "▦",
+          "route": "overview",
+          "status": "v2",
+          "keywords": [
+            "首页",
+            "概览",
+            "状态"
+          ]
+        },
+        {
+          "id": "assistant",
+          "label": "助手",
+          "icon": "✳",
+          "route": "assistant",
+          "status": "v2",
+          "keywords": [
+            "任务",
+            "队列",
+            "暖场"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dialog",
+      "label": "对话",
+      "items": [
+        {
+          "id": "dialog-memory",
+          "label": "对话与记忆",
+          "icon": "◈",
+          "route": "dialog",
+          "status": "legacy",
+          "legacyHash": "#memory",
+          "keywords": [
+            "记忆",
+            "群话题"
+          ]
+        },
+        {
+          "id": "bot",
+          "label": "Bot 设置",
+          "icon": "⚙",
+          "route": "bot.info",
+          "status": "v2",
+          "keywords": [
+            "人格",
+            "模型",
+            "主人",
+            "超级管理员",
+            "Token"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "content",
+      "label": "内容",
+      "items": [
+        {
+          "id": "subscriptions",
+          "label": "订阅",
+          "icon": "☼",
+          "route": "subscriptions",
+          "status": "legacy",
+          "legacyHash": "#weather",
+          "keywords": [
+            "天气",
+            "B站",
+            "游戏",
+            "Epic",
+            "灾害"
+          ]
+        },
+        {
+          "id": "timeline",
+          "label": "时间线",
+          "icon": "≡",
+          "route": "timeline",
+          "status": "v2",
+          "keywords": [
+            "内容",
+            "时间线"
+          ]
+        },
+        {
+          "id": "memes",
+          "label": "表情包",
+          "icon": "☺",
+          "route": "memes",
+          "status": "legacy",
+          "legacyHash": "#memes",
+          "keywords": [
+            "贴纸",
+            "表情"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "label": "工具",
+      "items": [
+        {
+          "id": "tools",
+          "label": "工具与插件",
+          "icon": "✧",
+          "route": "tools.generate",
+          "status": "v2",
+          "keywords": [
+            "生成",
+            "文件",
+            "插件",
+            "提醒",
+            "搜索"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "services",
+      "label": "服务",
+      "items": [
+        {
+          "id": "parsers",
+          "label": "解析与登录",
+          "icon": "↗",
+          "route": "parsers",
+          "status": "legacy",
+          "legacyHash": "#parser",
+          "keywords": [
+            "链接",
+            "Cookie",
+            "扫码",
+            "代理"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ops",
+      "label": "运维",
+      "items": [
+        {
+          "id": "status",
+          "label": "运行状态",
+          "icon": "◧",
+          "route": "status",
+          "status": "legacy",
+          "legacyHash": "#status",
+          "keywords": [
+            "服务器",
+            "监控",
+            "进程"
+          ]
+        },
+        {
+          "id": "logs",
+          "label": "日志与更新",
+          "icon": "≡",
+          "route": "logs",
+          "status": "legacy",
+          "legacyHash": "#events",
+          "keywords": [
+            "日志",
+            "更新",
+            "重启"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "system",
+      "label": "系统",
+      "items": [
+        {
+          "id": "settings",
+          "label": "安全与外观",
+          "icon": "⚿",
+          "route": "settings",
+          "status": "legacy",
+          "legacyHash": "#account",
+          "keywords": [
+            "密码",
+            "主题",
+            "外观",
+            "背景"
+          ]
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "assistant",
+      "path": "/assistant",
+      "title": "助手",
+      "page": "pages/AssistantPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "bot.info",
+      "path": "/bot/info",
+      "title": "Bot 基本信息",
+      "page": "pages/bot/BotInfoPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "bot.master",
+      "path": "/bot/master",
+      "title": "主人识别",
+      "page": "pages/bot/MasterPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.model",
+      "path": "/bot/model",
+      "title": "模型设置",
+      "page": "pages/bot/ModelPrefPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.persona",
+      "path": "/bot/persona",
+      "title": "人格模板",
+      "page": "pages/bot/PersonaPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.superusers",
+      "path": "/bot/superusers",
+      "title": "超级管理员",
+      "page": "pages/bot/SuperusersPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.tokens",
+      "path": "/bot/tokens",
+      "title": "Token 消耗",
+      "page": "pages/bot/TokensPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "dev.gallery",
+      "path": "/dev/components",
+      "title": "组件 gallery",
+      "page": "pages/dev/ComponentGallery.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "dialog",
+      "path": "/legacy#memory",
+      "title": "对话与记忆",
+      "status": "legacy",
+      "legacyHash": "#memory",
+      "nav": "primary"
+    },
+    {
+      "id": "logs",
+      "path": "/legacy#events",
+      "title": "日志与更新",
+      "status": "legacy",
+      "legacyHash": "#events",
+      "nav": "primary"
+    },
+    {
+      "id": "memes",
+      "path": "/legacy#memes",
+      "title": "表情包",
+      "status": "legacy",
+      "legacyHash": "#memes",
+      "nav": "primary"
+    },
+    {
+      "id": "overview",
+      "path": "/overview",
+      "title": "概览",
+      "page": "pages/overview/OverviewPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "parsers",
+      "path": "/legacy#parser",
+      "title": "解析与登录",
+      "status": "legacy",
+      "legacyHash": "#parser",
+      "nav": "primary"
+    },
+    {
+      "id": "settings",
+      "path": "/legacy#account",
+      "title": "安全与外观",
+      "status": "legacy",
+      "legacyHash": "#account",
+      "nav": "primary"
+    },
+    {
+      "id": "status",
+      "path": "/legacy#status",
+      "title": "运行状态",
+      "status": "legacy",
+      "legacyHash": "#status",
+      "nav": "primary"
+    },
+    {
+      "id": "subscriptions",
+      "path": "/legacy#weather",
+      "title": "订阅",
+      "status": "legacy",
+      "legacyHash": "#weather",
+      "nav": "primary"
+    },
+    {
+      "id": "timeline",
+      "path": "/timeline",
+      "title": "时间线",
+      "page": "pages/TimelinePage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "tools.generate",
+      "path": "/tools/generate",
+      "title": "生成",
+      "page": "pages/tools/GeneratePage.vue",
+      "status": "v2",
+      "nav": "primary"
+    }
+  ]
+}

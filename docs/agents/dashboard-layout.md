@@ -1,10 +1,58 @@
 # 管理面板布局契约
 
-状态：自 2026-11-21 / PR #50 起生效。
+状态：自 2026-11-21 / PR #50 起生效；2026-12-10 增加面板 v2（Vue SPA）契约。旧单文件 `dashboard.html` 在迁移期继续由 `/legacy` 提供，下面「一句话模型」到「已知取舍」的旧规则只适用于 `/legacy`，直到 T4 删除旧入口。
 
-适用范围：`nonebot/dashboard.html` 的结构、内联 CSS，以及 `appScript` 中与页面显示相关的部分。任何会改变管理面板页面、侧栏、卡片或移动端布局的改动都必须遵守本文件。
+## v2 一句话模型
 
-## 一句话模型
+- 认证后使用 `AppShell`：左侧可折叠侧栏 + 主工作区；主工作区固定为 `PageHeader` → `router-view`。
+- 7 组、12 个一级入口：工作台（概览、助手）、对话（对话与记忆、Bot 设置）、内容（订阅、时间线、表情包）、工具（工具与插件）、服务（解析与登录）、运维（运行状态、日志与更新）、系统（安全与外观）。
+- 每个页面只有一个可见 `h1`（`PageHeader` 渲染）；卡片标题统一用 `h2`，不重复页面主标题。
+- 未迁移页面走 `/legacy#<hash>`，侧栏标“旧版”；全部迁移完成后删除 legacy。
+- 现有 12 套 skin 全部保留；亮/暗独立；布局型 skin 的规则必须限定在 `[data-skin="..."]`。
+
+## v2 页面骨架
+
+```text
+App
+└─ AppShell
+   ├─ Sidebar（brand / bot-card / 7 组导航 / footer）
+   └─ main.workspace
+      ├─ PageHeader（唯一 h1 / eyebrow / 描述 / 右侧 actions）
+      └─ router-view（页面内容）
+```
+
+硬约束：
+
+- `PageHeader` 在所有认证页面可见，不得移进页面内容。
+- 页面组件不得再渲染第二个 `<h1>`；主标题由 `PageHeader` 的 `title` 提供。
+- 概览页只包含 hero、KPI、Bot 今日、服务器监控与最近动作；不把其他栏目堆进概览。
+- 侧栏入口必须对应 `contract.json` 中的路由：`v2` 入口有页面，`legacy` 入口有 `legacyHash`。
+- 旧 hash 在启动时归一化：`#persona` → `#/bot/persona`；未知 hash 回退 `#/overview`。
+- 移动端 800px 断点：侧栏变抽屉，`#nav-toggle` 打开，遮罩/Esc/导航点击关闭；390px 不得横向溢出。
+
+## v2 主题契约
+
+- 12 套：`default/macos/neumorphism/ghibli/watercolor/photo/korean/shader/holy/scandi/liquid/academia`。
+- 每套一个 `nonebot/web/src/design/skins/<id>.css`；必须包含 `[data-skin="<id>"]` 与 `[data-skin="<id>"][data-theme="dark"]`，并定义 `theme-contract.json` 的全部 token。
+- 主题切换只改 `data-skin` / `data-theme`；布局型 skin 可以保留作用域规则，但不得修改全局 shell 骨架。
+- 旧 localStorage `qqbot.dashboard.appearance.v1` 的 `skin`/`mode` 继续有效；未知 skin 回退 `default`。
+
+## v2 契约测试
+
+- `nonebot/tests/test_dashboard_layout.py`：契约双射、页面文件存在、无原生 `confirm/prompt/alert`、无原生 `<select>`、12 套 skin token 完整、`PageHeader` 唯一 `h1`、移动端 hook。
+- `npm run contract`：`navigation.json` + `pages.json` → `contract.json`；CI 校验提交产物与源码一致。
+- Playwright：1440/1024/390 逐页唯一 `h1`、无横向溢出、命令面板、主题切换。
+
+## v2 提交前验证
+
+1. `cd nonebot/web && npm ci && npm run typecheck && npm run test:unit && npm run build && npm run contract`
+2. `cd nonebot && python -m pytest tests/test_dashboard_layout.py tests/test_dashboard_web.py tests/test_overview_service.py -q`
+3. `cd nonebot/web && npm run test:e2e`
+4. `git diff --exit-code -- nonebot/web/dist nonebot/web/contract.json`
+5. PR 写明：布局影响、实际运行的命令与结果、未验证项、legacy 清单。
+
+## 旧单文件契约（仅 `/legacy`）
+
 
 管理面板固定为：**概览 + 每个侧栏一级栏目一页 + Bot 基本设置二级页**。
 

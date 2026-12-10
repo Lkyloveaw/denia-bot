@@ -1,0 +1,79 @@
+name: Panel v2 checks
+
+on:
+  push:
+    paths:
+      - 'nonebot/web/**'
+      - 'nonebot/dashboard.py'
+      - 'nonebot/overview_service.py'
+      - 'nonebot/tests/test_dashboard_layout.py'
+      - 'nonebot/tests/test_dashboard_web.py'
+      - 'nonebot/tests/test_overview_service.py'
+      - '.github/workflows/web.yml'
+  pull_request:
+    paths:
+      - 'nonebot/web/**'
+      - 'nonebot/dashboard.py'
+      - 'nonebot/overview_service.py'
+      - 'nonebot/tests/test_dashboard_layout.py'
+      - 'nonebot/tests/test_dashboard_web.py'
+      - 'nonebot/tests/test_overview_service.py'
+      - '.github/workflows/web.yml'
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: nonebot/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: nonebot/web/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:unit
+      - run: npm run build
+      - run: npm run contract
+      - name: Verify committed build output is current
+        working-directory: .
+        run: git diff --exit-code -- nonebot/web/dist nonebot/web/contract.json
+
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest
+      - name: Structural contract tests
+        working-directory: nonebot
+        run: python -m pytest tests/test_dashboard_layout.py -q
+
+  e2e:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: nonebot/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: nonebot/web/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build
+      - run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: panel-v2-e2e
+          path: nonebot/web/test-results
+          if-no-files-found: ignore
+          retention-days: 7

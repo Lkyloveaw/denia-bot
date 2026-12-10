@@ -1,0 +1,108 @@
+/* academia: legacy dashboard skin, ported from dashboard.html. */
+[data-skin="academia"]{
+color-scheme:light;--bg:#faf9f5;--paper:#fffefa;--sidebar:#f0eee7;--ink:#292721;--muted:#817e73;--line:#e8e5dc;--accent:#c66e4e;--accent-dark:#a9563c;--accent-soft:#f7eae2;--radius:16px;
+--surface-2:#f8f5ef;--surface-3:#fbf9f4;--surface-hover:#f3f0e9;--surface-active:#e8e4db;--nav-active-bg:#e5e1d7;
+  --line-strong:#ddd9cf;--line-soft:#f0ece4;--line-faint:#efede7;--line-mid:#dfdbd0;--line-hover:#cfc8ba;--focus:#db9c83;
+  --sidebar-border:#e5e1d7;--ink-soft:#332e27;--text-2:#4a443a;--text-3:#554f44;--text-4:#575248;--text-5:#625e53;--text-6:#716a5f;--text-7:#7c756a;--text-8:#8a8375;--text-9:#938d81;--text-10:#a19b8f;--text-11:#a5a095;--text-12:#aaa398;
+  --text-topic:#a65c44;--text-topic-2:#bc856e;--nav-icon:#9a705d;--dot:#b3a998;
+  --danger:#a2513e;--danger-bg:#faede7;--danger-border:#efd7ca;
+  --success:#6d9d78;--warn:#d9a33f;--warn-text:#8a6a1e;--warn-bg:#fbf2dc;--warn-border:#efdfb8;
+  --neutral-bg:#f2efe8;--neutral-border:#e4e0d5;
+  --chart-fill:#dcb8a6;--chart-cpu:#c66e4e;--chart-mem:#6d9d78;--topic-fill:#c97d60;--track:#eee9df;
+  --on-accent:#fff;--shadow-card:#4b3b2510;--shadow-dialog:#29272133;--backdrop:#29272180;
+  --paper-translucent:rgba(255,254,250,.86);--sidebar-translucent:rgba(240,238,231,.86);
+  --fs-10:10px;--fs-11:11px;--fs-12:12px;--fs-13:13px;--fs-14:14px;--fs-15:15px;--fs-16:16px;--fs-17:17px;--fs-18:18px;--fs-19:19px;--fs-20:20px;--fs-29:29px;--fs-31:31px;--fs-37:37px;
+  --r-8:8px;--r-9:9px;--r-10:10px;--r-11:11px;--r-12:12px;--r-20:20px;--r-999:999px;
+  --pad-card:26px 28px;--pad-workspace:42px 64px 80px;--control-h:40px;--nav-pad:11px 12px;--gap-card:20px;--gap-grid:16px 22px;
+--tray: var(--surface-2);
+  --paper-2: var(--surface-3);
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  --r-core: max(0px, calc(var(--r-20) - 4px));
+  --r-hero: calc(var(--r-20) + 6px);
+  --sb-w: 264px;
+}
+[data-skin="academia"][data-theme="dark"]{
+color-scheme:dark;
+  --bg:#171612;--paper:#201e1a;--sidebar:#1b1a16;--ink:#f0ece2;--muted:#a8a092;--line:#3a3630;
+  --surface-2:#26231e;--surface-3:#1d1b17;--surface-hover:#2b2822;--surface-active:#332f28;--nav-active-bg:#3a352d;
+  --line-strong:#4a453b;--line-soft:#332f2a;--line-faint:#2b2823;--line-mid:#4a453b;--line-hover:#5a5448;--focus:#f0a184;
+  --sidebar-border:#3a3630;--ink-soft:#faf6ec;--text-2:#d6cfc0;--text-3:#c7c0b1;--text-4:#bdb6a7;--text-5:#b3ab9c;--text-6:#a9a192;--text-7:#9f9788;--text-8:#958d7e;--text-9:#9a9284;--text-10:#8f8778;--text-11:#8a8274;--text-12:#847c6e;
+  --text-topic:#e0a48c;--text-topic-2:#c98a72;--nav-icon:#c98a72;--dot:#5a5347;
+  --accent:#e08a68;--accent-dark:#f0a184;--accent-soft:#3a2620;--on-accent:#1b1310;
+  --danger:#e0775f;--danger-bg:#3a221c;--danger-border:#5a342a;
+  --success:#8fbf9a;--warn:#e0b45f;--warn-text:#e6c47a;--warn-bg:#3a3018;--warn-border:#5a4a24;
+  --neutral-bg:#2a2722;--neutral-border:#433e35;
+  --chart-fill:#8a5a45;--chart-cpu:#e08a68;--chart-mem:#8fbf9a;--topic-fill:#b06a4e;--track:#332f29;
+  --shadow-card:#00000066;--shadow-dialog:#000000a6;--backdrop:#000000b3;
+  --paper-translucent:rgba(32,30,26,.86);--sidebar-translucent:rgba(27,26,22,.86);
+}
+[data-skin="academia"]{
+  color-scheme:dark;--bg:#3d2b1f;--paper:#f5f0e1;--sidebar:#2a1d15;--ink:#f5f0e1;--muted:#c9b99a;
+  --line:rgba(139,115,85,.30);--line-strong:rgba(139,115,85,.45);--line-soft:rgba(139,115,85,.20);--line-faint:rgba(139,115,85,.12);--line-mid:rgba(139,115,85,.40);--line-hover:rgba(139,115,85,.80);--sidebar-border:rgba(139,115,85,.30);
+  --surface-2:#2d4a3e;--surface-3:#3d2b1f;--surface-hover:rgba(139,115,85,.16);--surface-active:rgba(139,115,85,.24);--nav-active-bg:rgba(139,115,85,.22);
+  --ink-soft:#f5f0e1;--text-2:#f5f0e1;--text-3:#eee7d5;--text-4:#e7deca;--text-5:#dfd5bf;--text-6:#d7ccb4;--text-7:#cfc3a9;--text-8:#c9b99a;--text-9:#bfae8e;--text-10:#b5a383;--text-11:#ab9878;--text-12:#a18d6d;
+  --text-topic:#c9a97a;--text-topic-2:#8b7355;--nav-icon:#8b7355;--dot:#8b7355;
+  --accent:#8b7355;--accent-dark:#a68d6b;--accent-soft:rgba(139,115,85,.18);--on-accent:#3d2b1f;--focus:#8b7355;
+  --danger:#a45a4a;--danger-bg:rgba(164,90,74,.16);--danger-border:rgba(164,90,74,.35);--success:#647f53;--warn:#8b7355;--warn-text:#d6b98a;--warn-bg:rgba(139,115,85,.18);--warn-border:rgba(139,115,85,.35);
+  --neutral-bg:rgba(245,240,225,.06);--neutral-border:rgba(139,115,85,.30);
+  --chart-fill:rgba(139,115,85,.35);--chart-cpu:#8b7355;--chart-mem:#647f53;--topic-fill:#8b7355;--track:rgba(245,240,225,.10);
+  --shadow-card:rgba(0,0,0,.25);--shadow-dialog:rgba(0,0,0,.45);--backdrop:rgba(20,12,8,.65);
+  --paper-translucent:rgba(245,240,225,.92);--sidebar-translucent:rgba(42,29,21,.90);
+  --radius:2px;--r-8:2px;--r-9:2px;--r-10:2px;--r-11:2px;--r-12:2px;--r-20:2px;--r-999:2px;
+  --pad-card:40px;--pad-workspace:48px 56px 80px;--control-h:44px;--nav-pad:10px 12px;--gap-card:32px;--gap-grid:24px 32px;
+  --fs-15:16px;--fs-16:17px;--fs-17:18px;--fs-18:19px;--fs-19:20px;--fs-20:21px;--fs-29:30px;--fs-31:32px;--fs-37:44px;
+}
+[data-skin="academia"] body{font-family:'EB Garamond',Garamond,Georgia,'Songti SC',serif;font-size:16px;line-height:1.8;letter-spacing:.02em}
+[data-skin="academia"] .workspace{max-width:1120px}
+[data-skin="academia"] .card,[data-skin="academia"] .auth-card,[data-skin="academia"] .confirm-dialog,[data-skin="academia"] .appearance-popover,[data-skin="academia"] .token-card{
+  --ink:#3d2b1f;--ink-soft:#2a1d15;--muted:#8b7355;--line:rgba(139,115,85,.25);--line-strong:rgba(139,115,85,.45);--line-soft:rgba(139,115,85,.15);--line-faint:rgba(139,115,85,.10);--line-mid:rgba(139,115,85,.30);--line-hover:rgba(139,115,85,.55);--sidebar-border:rgba(139,115,85,.25);
+  --surface-2:rgba(245,240,225,.90);--surface-3:rgba(139,115,85,.08);--surface-hover:rgba(139,115,85,.10);--surface-active:rgba(139,115,85,.16);--nav-active-bg:rgba(139,115,85,.20);
+  --text-2:#3d2b1f;--text-3:#4a3627;--text-4:#574130;--text-5:#644c3a;--text-6:#715745;--text-7:#7e6350;--text-8:#8b7355;--text-9:#94805f;--text-10:#9d8b6a;--text-11:#a69676;--text-12:#b0a184;
+  --text-topic:#5c4033;--text-topic-2:#8b7355;--nav-icon:#8b7355;--dot:#8b7355;
+  --accent:#8b7355;--accent-dark:#5c4033;--accent-soft:rgba(139,115,85,.15);--on-accent:#f5f0e1;--focus:#8b7355;
+  --danger:#a45a4a;--danger-bg:rgba(164,90,74,.10);--danger-border:rgba(164,90,74,.28);--success:#647f53;--warn:#8b7355;--warn-text:#8a6a2e;--warn-bg:rgba(139,115,85,.12);--warn-border:rgba(139,115,85,.28);
+  --neutral-bg:rgba(139,115,85,.08);--neutral-border:rgba(139,115,85,.20);
+  --chart-fill:rgba(139,115,85,.35);--chart-cpu:#8b7355;--chart-mem:#647f53;--topic-fill:#8b7355;--track:rgba(139,115,85,.15);
+  --paper:#f5f0e1;--bg:#f5f0e1;--sidebar:#f5f0e1;
+  background:#f5f0e1;border:1px solid rgba(139,115,85,.25);border-radius:2px;padding:var(--pad-card);color:#3d2b1f;box-shadow:inset 0 0 35px rgba(139,115,85,.05),0 4px 14px rgba(61,43,31,.05);transition:border-color 1s ease-in-out,box-shadow 1s ease-in-out
+}
+[data-skin="academia"] .card:hover,[data-skin="academia"] .auth-card:hover,[data-skin="academia"] .confirm-dialog:hover,[data-skin="academia"] .appearance-popover:hover,[data-skin="academia"] .token-card:hover{border-color:rgba(139,115,85,.55);box-shadow:inset 0 0 60px rgba(139,115,85,.14),0 8px 24px rgba(61,43,31,.10)}
+[data-skin="academia"] .sidebar{background:#2a1d15;border-right:1px solid rgba(139,115,85,.30);-webkit-backdrop-filter:none;backdrop-filter:none}
+[data-skin="academia"] .brand{color:#f5f0e1;font-family:'EB Garamond',Garamond,Georgia,'Songti SC',serif;font-weight:600}
+[data-skin="academia"] .nav-link{border-radius:2px;color:#c9b99a;transition:background .7s ease-in-out,color .7s ease-in-out}
+[data-skin="academia"] .nav-link:hover{background-color:rgba(139,115,85,.16);color:#f5f0e1}
+[data-skin="academia"] .nav-link.active{background-color:rgba(139,115,85,.22);color:#f5f0e1;font-weight:500}
+[data-skin="academia"] .side-bottom{border-top:1px solid rgba(139,115,85,.30);color:#b5a383}
+[data-skin="academia"] button{background:#3d2b1f;border:1px solid rgba(139,115,85,.45);border-radius:2px;color:rgba(245,240,225,.85);font-family:'EB Garamond',Garamond,Georgia,'Songti SC',serif;font-size:14px;letter-spacing:.15em;padding:10px 24px;box-shadow:0 4px 10px rgba(61,43,31,.20);transition:background .7s ease-in-out,color .7s ease-in-out,border-color .7s ease-in-out}
+[data-skin="academia"] button:hover{background:#5c4033;border-color:rgba(139,115,85,.80);color:#f5f0e1;box-shadow:0 4px 18px rgba(61,43,31,.30)}
+[data-skin="academia"] button:active{background:#2a1d15;transform:none}
+[data-skin="academia"] .primary{background:#3d2b1f;color:#f5f0e1;border-color:rgba(139,115,85,.45)}
+[data-skin="academia"] .primary:hover{background:#5c4033;color:#f5f0e1}
+[data-skin="academia"] input:not([type=checkbox]):not([type=radio]):not([type=file]),[data-skin="academia"] select,[data-skin="academia"] textarea{background-color:rgba(245,240,225,.90);border:1px solid rgba(139,115,85,.30);border-radius:2px;color:#3d2b1f;font-family:'EB Garamond',Garamond,Georgia,'Songti SC',serif;padding:10px 14px;box-shadow:none}
+[data-skin="academia"] input:focus,[data-skin="academia"] select:focus,[data-skin="academia"] textarea:focus{outline:none;border-color:rgba(139,115,85,.80);box-shadow:0 0 0 2px rgba(139,115,85,.15)}
+[data-skin="academia"] .intro h1,[data-skin="academia"] .auth-card h1,[data-skin="academia"] .card h2,[data-skin="academia"] .card h3{font-family:'EB Garamond',Garamond,Georgia,'Songti SC',serif}
+[data-skin="academia"] .intro h1{font-size:44px;font-weight:600;line-height:1.15;letter-spacing:.02em}
+[data-skin="academia"] .auth-card h1{font-size:32px;font-weight:600;line-height:1.25;letter-spacing:.02em}
+[data-skin="academia"] .card h2{font-size:32px;font-weight:600;line-height:1.25;letter-spacing:.02em}
+[data-skin="academia"] .card h3{font-size:24px;font-weight:400;line-height:1.35;letter-spacing:.02em}
+[data-skin="academia"] .eyebrow,[data-skin="academia"] .nav-caption,[data-skin="academia"] .auth-label,[data-skin="academia"] .appearance-label,[data-skin="academia"] .appearance-group legend{font-size:14px;font-weight:500;letter-spacing:.15em;text-transform:uppercase}
+[data-skin="academia"] .meme-item img{border-radius:2px}
+[data-skin="academia"] #appMessage:not(:empty){color:#e3b3a3;background-color:rgba(164,90,74,.20);border-color:rgba(164,90,74,.40)}
+[data-skin="academia"][data-bg="none"] #bgLayer{display:block;background-image:radial-gradient(circle at 18% 8%,rgba(92,64,51,.90),transparent 42%),radial-gradient(circle at 82% 18%,rgba(45,74,62,.55),transparent 42%),linear-gradient(180deg,#3d2b1f,#2a1d15)}
+[data-skin="academia"][data-bg="none"] #bgLayer::after{content:none}
+[data-skin="academia"][data-bg="none"]{background:var(--bg)}
+[data-skin="academia"][data-bg="none"] body{background-color:transparent}
+/* Academia scopes its paper palette on .card; mirror that local palette on the new paper surfaces. */
+[data-skin="academia"] #app .hero-main,[data-skin="academia"] #app .kpi,[data-skin="academia"] #app #botBasicsNav .nav-link.active,[data-skin="academia"] #app .page-head{
+  --ink:#3d2b1f;--ink-soft:#2a1d15;--muted:#8b7355;
+  --line:rgba(139,115,85,.25);--line-strong:rgba(139,115,85,.45);--line-soft:rgba(139,115,85,.15);--line-faint:rgba(139,115,85,.10);--line-mid:rgba(139,115,85,.30);--line-hover:rgba(139,115,85,.55);
+  --surface-2:rgba(245,240,225,.90);--surface-3:rgba(139,115,85,.08);--surface-hover:rgba(139,115,85,.10);--surface-active:rgba(139,115,85,.16);--nav-active-bg:rgba(139,115,85,.20);
+  --text-2:#3d2b1f;--text-3:#4a3627;--text-4:#574130;--text-5:#644c3a;--text-6:#715745;--text-7:#7e6350;--text-8:#8b7355;--text-9:#94805f;--text-10:#9d8b6a;--text-11:#a69676;--text-12:#b0a184;
+  --accent:#8b7355;--accent-dark:#5c4033;--accent-soft:rgba(139,115,85,.15);--on-accent:#f5f0e1;--focus:#8b7355;
+  --danger:#a45a4a;--danger-bg:rgba(164,90,74,.10);--danger-border:rgba(164,90,74,.28);--success:#647f53;--warn:#8b7355;--warn-text:#8a6a2e;
+  --paper:#f5f0e1;color:var(--ink);
+}
+[data-skin="academia"] #app .head-right .btn{background:#3d2b1f;border-color:rgba(139,115,85,.45);color:#f5f0e1}
+[data-skin="academia"] #app .head-right .btn:hover{background:#5c4033;border-color:rgba(139,115,85,.80);color:#f5f0e1}

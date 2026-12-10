@@ -6,7 +6,10 @@
 
 ### 新增
 
-- 管理面板「服务器状态」：刷新按钮旁新增 Grafana 式自动刷新间隔（关闭 / 5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟，默认 5 秒）；只在状态页可见且标签页前台时轮询，失败保留上次数据，选择记在 `localStorage`。
+- 管理面板 v2 基础（T1）：新增 Vue 3 + Vite + TypeScript SPA（`nonebot/web/`），FastAPI 直接托管构建产物；保留现有 12 套主题、背景上传与圆角，新增 7 组 12 入口、命令面板（⌘K/Ctrl+K）、自绘 Listbox/Combobox/Dialog/Drawer/Toast/Dropzone/ContextMenu、双区概览与 Bot 基本设置 6 页。未迁移页面暂时通过 `/legacy#<hash>` 访问，侧栏标“旧版”。
+- 管理面板新增只读概览接口 `GET /api/overview`：聚合 Bot 今日（连接、消息、回复、Token、告警）与服务器监控；分区独立降级，数据缺失显示 `—` 而不是伪造 0。
+- 管理面板新增公开元数据接口 `GET /api/meta`：版本、构建 commit/时间与功能开关；不包含密钥。
+- 面板 v2 构建产物 `nonebot/web/dist` 与 `contract.json` 提交入库；CI 校验构建后无 diff，生产环境不依赖 Node。
 - 链接解析：管理面板支持导入浏览器扩展导出的 Netscape `cookies.txt`。B 站沿用现有导入接口，其他含 `cookies` 字段的平台使用通用 `POST /api/parser/cookies`；按目标平台域名过滤、保留 `#HttpOnly_`、丢弃过期项、拒绝超过 32 KiB 的文件，并原子写入 `data/media_parser/cookies/<platform>_cookies.txt`（POSIX 0600）以便运行中的解析器按 mtime 重载，无需重启机器人。B 站凭据模板与小红书等动态凭据区都增加了文件选择入口。
 
 ### 修复与加固

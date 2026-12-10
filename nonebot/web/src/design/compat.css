@@ -1,0 +1,11 @@
+/* Layout compatibility for legacy skins under the v2 grid shell.
+   The old single-file dashboard positioned .workspace with a left margin;
+   the v2 shell already gives the sidebar its own grid column. */
+[data-skin='holy'] .workspace {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+[data-skin='holy'] .sidebar {
+  width: auto;
+}

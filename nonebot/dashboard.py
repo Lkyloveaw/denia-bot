@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
 import appearance_panel
 import app_version
 import bilibili_panel
@@ -26,6 +27,7 @@ import memory_logic as memory
 import model_chat
 import model_pref_panel
 import group_topics_logic as topics
+import overview_service
 import weather_service as weather
 import epic_free_config as epic_config
 import external_services
@@ -55,6 +57,8 @@ import xhs_login
 from bot_monitor import Monitor, Restart, RestartController, WindowsRestart  # noqa: F401 - 测试仍按旧名引用
 
 ROOT = Path(__file__).resolve().parent
+WEB_DIR = ROOT / 'web' / 'dist'
+LEGACY_HTML = ROOT / 'dashboard.html'
 AUTH_FILE = ROOT / 'data' / 'dashboard-auth.json'
 _GROUP_ID = re.compile(r'^[0-9]{1,20}$')
 attempts = {}
@@ -84,6 +88,16 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.mount('/assets', StaticFiles(directory=WEB_DIR / 'assets', check_dir=False), name='assets')
+
+
+@app.middleware('http')
+async def web_asset_cache(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith('/assets/') and response.status_code == 200:
+        response.headers['cache-control'] = 'public, max-age=31536000, immutable'
+    return response
+
 meme_library = meme_logic.Library()
 monitor = Monitor()
 restart_worker = Restart(monitor)
@@ -352,10 +366,47 @@ async def save_meme_rules(req: Request):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
+LEGACY_BANNER = (
+    '<div style="position:fixed;top:0;left:0;right:0;z-index:9999;padding:8px 14px;'
+    'background:#c66e4e;color:#fff;font:13px/1.5 -apple-system,BlinkMacSystemFont,'
+    '\'Segoe UI\',\'Microsoft YaHei\',sans-serif;text-align:center" role="status">'
+    '旧版页面，功能迁移中。 <a href="/" style="color:#fff;text-decoration:underline">返回新版</a></div>'
+    '<style>body{padding-top:36px!important}</style>'
+)
+
 @app.get('/', response_class=HTMLResponse)
 def index():
-    html = (ROOT / 'dashboard.html').read_text(encoding='utf-8')
-    return html.replace('{{APP_VERSION}}', app_version.VERSION)
+    try:
+        html = (WEB_DIR / 'index.html').read_text(encoding='utf-8')
+    except OSError:
+        raise HTTPException(503, '前端尚未构建，请先运行 npm run build')
+    return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
+
+@app.get('/legacy', response_class=HTMLResponse)
+def legacy_index():
+    try:
+        html = LEGACY_HTML.read_text(encoding='utf-8').replace('{{APP_VERSION}}', app_version.VERSION)
+    except OSError:
+        raise HTTPException(503, '旧版页面文件不存在')
+    if '</body>' in html:
+        html = html.replace('</body>', LEGACY_BANNER + '</body>', 1)
+    else:
+        html += LEGACY_BANNER
+    return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
+
+@app.get('/api/meta')
+def meta():
+    build = {}
+    try:
+        build = json.loads((WEB_DIR / 'build.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        pass
+    return {
+        'version': app_version.VERSION,
+        'package_version': app_version.PACKAGE_VERSION,
+        'build': build if isinstance(build, dict) else {},
+        'features': {'assistant': False, 'files': False, 'image_gen': False, 'tts': False},
+    }
 
 @app.post('/api/login')
 async def login(req: Request):
@@ -483,6 +534,20 @@ def state(req: Request):
         groups = [dict(r) for r in c.execute('SELECT group_id,enabled FROM topic_groups ORDER BY group_id')]
     cfg = weather.config()
     return {'users':users,'groups':groups,'weather':{'host':cfg.get('host',''),'configured':bool(cfg.get('key'))},'pushes':weather.list_pushes(),'epic':epic_config.read()}
+
+@app.get('/api/overview')
+async def overview(req: Request):
+    authorized(req)
+    try:
+        status = await monitor.status()
+    except Exception:
+        status = {}
+    bot = status.get('bot') if isinstance(status, dict) else None
+    try:
+        live = await asyncio.to_thread(status_live.panel_snapshot)
+    except Exception:
+        live = None
+    return overview_service.snapshot(root=ROOT, bot=bot, server=live)
 
 @app.get('/api/bot-status')
 async def bot_status(req: Request):
