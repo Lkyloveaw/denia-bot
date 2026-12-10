@@ -127,6 +127,11 @@ test('plugin page edits schema fields and saves a batch', async ({ page }) => {
   const weather = page.locator('[data-test="plugin-readonly-weather"]')
   await expect(weather).toContainText('天气助手')
   await expect(weather).toContainText('由「天气助手」面板管理')
+  await expect(page.locator('[data-test="plugins-switch-link"]')).toContainText('旧版管理')
+  await expect(page.locator('[data-test="plugins-switch-link"] a')).toHaveAttribute(
+    'href',
+    '/legacy#plugins',
+  )
 
   const sideInput = page.locator('[data-test="plugin-input-image_guard-IMAGE_MAX_SIDE"]')
   await expect(sideInput).toHaveAttribute('type', 'number')

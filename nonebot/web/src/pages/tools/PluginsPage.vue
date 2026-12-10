@@ -311,6 +311,11 @@ onMounted(load)
         {{ catalog?.reason || '.env 不存在，无法保存参数' }}
       </div>
 
+      <div class="notice" data-test="plugins-switch-link">
+        启用/停用插件与首次引导仍由旧版管理。
+        <a href="/legacy#plugins">打开插件开关</a>
+      </div>
+
       <SectionCard
         v-for="plugin in editablePlugins"
         :key="plugin.id"

@@ -11,10 +11,10 @@
 | 订阅 | `#weather`、`#game-events`、`#epic`、`#bilibili`、`#disaster` | `/legacy#weather` | legacy | T4 | 1440/1024/390（旧页） |
 | 时间线 | 新 | `/#/timeline` | 占位（T4） | T4 | 1440/1024/390 |
 | 表情包 | `#memes` | `/legacy#memes` | legacy | T3 | 1440/1024/390（旧页） |
-| 工具与插件 | `#plugins` | `/#/tools/generate` + `/legacy#plugins` | 生成占位（T1）；插件 legacy | T2/T4 | 1440/1024/390 |
+| 工具与插件 | `#plugins` | `/#/tools/generate` + `/#/tools/plugins` + `/legacy#plugins` | 生成占位（T1）；插件参数 v2（T2）；启用/停用 switches legacy | T2/T4 | 1440/1024/390 |
 | 解析与登录 | `#parser` | `/legacy#parser` | legacy | T4 | 1440/1024/390（旧页） |
-| 运行状态 | `#status`、`#monitor` | `/legacy#status` | legacy | T1/T2 | 1440/1024/390（旧页） |
-| 日志与更新 | `#events` | `/legacy#events` | legacy | T2 | 1440/1024/390（旧页） |
+| 运行状态 | `#status`、`#monitor` | `/#/status` | v2（T2）；`#monitor` 更新 UI 仍 legacy | T2 | 1440/1024/390 |
+| 日志与更新 | `#events` | `/#/logs` | v2（T2） | T2 | 1440/1024/390 |
 | 安全与外观 | `#account` | `/legacy#account` | legacy | T1/T2 | 1440/1024/390（旧页） |
 
 ## 迁移完成标准
