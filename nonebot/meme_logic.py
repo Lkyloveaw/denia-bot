@@ -14,7 +14,7 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 DEFAULT_ROOT = Path(__file__).resolve().parent / 'data' / 'memes'
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _ID = re.compile(r'^[a-f0-9]{12}$')
 _SCOPE = re.compile(r'^(?:group|private):[0-9]{1,20}$')
 _TAG_SPLIT = re.compile(r'[,，、\n]+')
@@ -62,7 +62,7 @@ def _clean_weight(value):
 
 def image_mime(content):
     if not isinstance(content, bytes) or not 0 < len(content) <= MAX_IMAGE_BYTES:
-        raise ValueError('图片大小须在 5 MB 以内')
+        raise ValueError('图片大小须在 20 MB 以内')
     try:
         with Image.open(io.BytesIO(content)) as image:
             formats = {'PNG': 'image/png', 'JPEG': 'image/jpeg', 'GIF': 'image/gif', 'WEBP': 'image/webp'}
@@ -258,6 +258,41 @@ class Library:
                 'SELECT image_id,tags,weight,source FROM image_meta WHERE image_id=?', (image_id,)
             ).fetchone()
         return dict(id=row[0], tags=row[1], weight=row[2], source=row[3])
+
+    def set_metadata_many(self, items):
+        """Batch-edit tags/weight for up to 200 images in one transaction."""
+        if not isinstance(items, list) or not 1 <= len(items) <= 200:
+            raise ValueError('一次可编辑 1 到 200 张图片')
+        cleaned = []
+        for item in items:
+            if not isinstance(item, dict) or not _ID.fullmatch(str(item.get('id', ''))):
+                raise ValueError('图片不存在')
+            if item.get('tags') is None and item.get('weight') is None:
+                raise ValueError('没有需要保存的标签或权重')
+            cleaned.append((
+                str(item['id']),
+                None if item.get('tags') is None else _clean_tags(item['tags']),
+                None if item.get('weight') is None else _clean_weight(item['weight']),
+            ))
+        updated = []
+        with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for image_id, tags, weight in cleaned:
+                if not db.execute('SELECT 1 FROM images WHERE id=?', (image_id,)).fetchone():
+                    raise ValueError('图片不存在')
+                db.execute('INSERT INTO image_meta(image_id) VALUES (?) ON CONFLICT(image_id) DO NOTHING', (image_id,))
+                assignments, values = [], []
+                if tags is not None:
+                    assignments.append('tags=?')
+                    values.append(tags)
+                if weight is not None:
+                    assignments.append('weight=?')
+                    values.append(weight)
+                values.append(image_id)
+                db.execute(f"UPDATE image_meta SET {','.join(assignments)} WHERE image_id=?", values)
+                row = db.execute('SELECT image_id,tags,weight,source FROM image_meta WHERE image_id=?', (image_id,)).fetchone()
+                updated.append(dict(id=row[0], tags=row[1], weight=row[2], source=row[3]))
+        return updated
 
     def image_info(self, image_id):
         if not _ID.fullmatch(str(image_id)):

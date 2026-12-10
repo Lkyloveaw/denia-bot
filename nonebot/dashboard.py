@@ -534,6 +534,21 @@ async def update_meme_metadata(req: Request):
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.post('/api/memes/metadata/batch')
+async def update_meme_metadata_batch(req: Request):
+    mutate(req)
+    try:
+        body = await req.json()
+    except Exception as exc:
+        raise HTTPException(400, '请求体不是合法 JSON') from exc
+    if not isinstance(body, dict):
+        raise HTTPException(400, '请求体必须是对象')
+    try:
+        return {'images': meme_library.set_metadata_many(body.get('items'))}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.post('/api/memes/image')
 async def upload_meme_image(req: Request, category: str, tags: str | None = None, weight: float | None = None):
     mutate(req)
@@ -541,7 +556,7 @@ async def upload_meme_image(req: Request, category: str, tags: str | None = None
     async for chunk in req.stream():
         content.extend(chunk)
         if len(content) > meme_logic.MAX_IMAGE_BYTES:
-            raise HTTPException(413, '图片大小须在 5 MB 以内')
+            raise HTTPException(413, '图片大小须在 20 MB 以内')
     payload = bytes(content)
     try:
         def save_upload():

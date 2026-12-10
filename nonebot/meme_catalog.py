@@ -139,7 +139,7 @@ def _read_limited(path: Path, limit: int) -> bytes:
     with path.open('rb') as handle:
         content = handle.read(limit + 1)
     if len(content) > limit:
-        raise ValueError('超过 5 MB')
+        raise ValueError(f'超过 {meme_logic.MAX_IMAGE_BYTES // (1024 * 1024)} MB')
     return content
 
 

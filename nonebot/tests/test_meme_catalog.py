@@ -110,7 +110,7 @@ def test_import_reads_bounded_and_accepts_exact_limit(tmp_path, monkeypatch):
     second = meme_catalog.import_tree(library)
     assert second['imported'] == 0
     assert second['failed'] == 1
-    assert '超过 5 MB' in second['errors'][0]
+    assert '超过' in second['errors'][0]
 
 
 def test_import_continues_after_pillow_validation_failure(tmp_path, monkeypatch):
@@ -250,6 +250,12 @@ def test_dashboard_bulk_import_and_metadata_api(tmp_path, monkeypatch):
             assert saved.status_code == 200
             assert saved.json()['weight'] == 1.4
             assert client.post('/api/memes/metadata', json={'id': image['id']}, headers=headers).status_code == 400
+            batch = client.post('/api/memes/metadata/batch', json={
+                'items': [{'id': image['id'], 'tags': '角色:守岸人, 情绪:平静', 'weight': 2.2}],
+            }, headers=headers)
+            assert batch.status_code == 200, batch.text
+            assert batch.json()['images'][0]['weight'] == 2.2
+            assert client.post('/api/memes/metadata/batch', json={'items': []}, headers=headers).status_code == 400
 
 
 def test_upload_preserves_explicit_empty_tags_and_weight(tmp_path):
