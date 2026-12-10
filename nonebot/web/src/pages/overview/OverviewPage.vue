@@ -47,9 +47,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="overview-page">
-    <div v-if="error && !data" class="notice error" role="alert">
       {{ error }}
-      <button type="button" class="btn sm" @click="load">重试</button>
     </div>
 
     <section class="hero" aria-labelledby="hero-title">
@@ -59,8 +57,6 @@ onBeforeUnmount(() => {
             <span class="avatar" aria-hidden="true">达</span>
             <strong>达妮娅 · OneBot</strong>
             <span class="pill">
-              <StatusDot :tone="data?.bot.connected ? 'good' : 'bad'" />
-              {{ data?.bot.connected ? '已连接' : '未连接' }}
             </span>
           </div>
           <h2 id="hero-title" class="hero-sub">
@@ -88,7 +84,6 @@ onBeforeUnmount(() => {
       <div class="zone-head"><h2>Bot 今日</h2><span class="text-hint">每 10 秒刷新</span></div>
       <div v-if="!data?.today.ok" class="notice">Bot 今日暂不可用：{{ data?.today.error || '数据源未就绪' }}</div>
       <div v-else class="zone-grid">
-        <div class="metric"><span>连接</span><strong>{{ data.bot.connected ? '正常' : '断开' }}</strong></div>
         <div class="metric"><span>运行时长</span><strong>{{ uptime(data.bot.uptime) }}</strong></div>
         <div class="metric"><span>今日消息</span><strong>{{ number(data.today.messages) }}</strong></div>
         <div class="metric"><span>今日回复</span><strong>{{ number(data.today.replies) }}</strong></div>

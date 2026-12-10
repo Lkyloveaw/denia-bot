@@ -12,13 +12,20 @@ const { ask } = useConfirm()
 const days = ref(7)
 const data = ref<TokenSummary | null>(null)
 const busy = ref(false)
+const loadError = ref('')
+
+function number(value: number | null | undefined): string {
+  return value === null || value === undefined ? '—' : value.toLocaleString('zh-CN')
+}
 
 async function load() {
   busy.value = true
   try {
     data.value = await api.get<TokenSummary>(`/api/token?days=${days.value}`)
+    loadError.value = ''
   } catch (exc) {
-    toast.push(exc instanceof Error ? exc.message : '无法读取 Token 统计', 'error')
+    loadError.value = exc instanceof Error ? exc.message : '无法读取 Token 统计'
+    toast.push(loadError.value, 'error')
   } finally {
     busy.value = false
   }
@@ -51,6 +58,7 @@ onMounted(load)
 
 <template>
   <SectionCard title="Token 消耗" description="按天累计的模型用量与模型排名。" icon="◫">
+    <div v-if="loadError" class="notice error" role="alert">{{ loadError }}</div>
     <div class="tabs" role="tablist" aria-label="统计区间">
       <button
         v-for="value in [1, 7, 30, 90]"
@@ -65,10 +73,10 @@ onMounted(load)
       </button>
     </div>
     <div class="kpis">
-      <div class="kpi"><span>今日</span><b>{{ (data?.totals.today ?? 0).toLocaleString() }}</b><small>tokens</small></div>
-      <div class="kpi"><span>本周</span><b>{{ (data?.totals.week ?? 0).toLocaleString() }}</b><small>tokens</small></div>
-      <div class="kpi"><span>本月</span><b>{{ (data?.totals.month ?? 0).toLocaleString() }}</b><small>tokens</small></div>
-      <div class="kpi"><span>累计</span><b>{{ (data?.totals.all ?? 0).toLocaleString() }}</b><small>tokens</small></div>
+      <div class="kpi"><span>今日</span><b>{{ number(data?.totals.today) }}</b><small>tokens</small></div>
+      <div class="kpi"><span>本周</span><b>{{ number(data?.totals.week) }}</b><small>tokens</small></div>
+      <div class="kpi"><span>本月</span><b>{{ number(data?.totals.month) }}</b><small>tokens</small></div>
+      <div class="kpi"><span>累计</span><b>{{ number(data?.totals.all) }}</b><small>tokens</small></div>
     </div>
     <div class="card-head" style="margin-top: 20px"><h2>模型排名</h2></div>
     <div class="table-wrap">

@@ -21,11 +21,60 @@ function resolveMode(mode: Mode): 'light' | 'dark' {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
-export function applyTheme(state: { theme: ThemeId; mode: Mode }): void {
+type Background = {
+  kind: 'none' | 'preset' | 'url' | 'upload'
+  preset?: string
+  value?: string
+  scope?: 'hero' | 'full'
+}
+
+const RADIUS_TOKENS = ['--r-8', '--r-9', '--r-10', '--r-11', '--r-12', '--r-20'] as const
+
+function safeBackgroundValue(value: unknown): string {
+  const text = String(value ?? '').replace(/[\r\n"\\]/g, '').trim()
+  return text ? `url("${text}")` : ''
+}
+
+export function applyTheme(state: {
+  theme: ThemeId
+  mode: Mode
+  background?: Background
+  radius?: number | null
+}): void {
   const resolved = resolveMode(state.mode)
-  document.documentElement.dataset.theme = resolved
-  document.documentElement.dataset.skin = state.theme
-  document.documentElement.style.colorScheme = resolved
+  const root = document.documentElement
+  root.dataset.theme = resolved
+  root.dataset.skin = state.theme
+  root.style.colorScheme = resolved
+
+  const background = state.background
+  const kind = background && ['none', 'preset', 'url', 'upload'].includes(background.kind)
+    ? background.kind
+    : 'none'
+  root.dataset.bg = kind
+  if (kind === 'preset') {
+    root.dataset.bgPreset = background?.preset || 'paper'
+  } else {
+    delete root.dataset.bgPreset
+  }
+  root.dataset.bgScope = background?.scope === 'full' ? 'full' : 'hero'
+  if (kind === 'url' || kind === 'upload') {
+    const image = safeBackgroundValue(background?.value)
+    if (image) root.style.setProperty('--app-bg', image)
+    else root.style.removeProperty('--app-bg')
+  } else {
+    root.style.removeProperty('--app-bg')
+  }
+
+  const radius = state.radius
+  if (typeof radius === 'number' && Number.isFinite(radius)) {
+    const value = `${Math.max(0, radius)}px`
+    root.style.setProperty('--radius', value)
+    for (const token of RADIUS_TOKENS) root.style.setProperty(token, value)
+  } else {
+    root.style.removeProperty('--radius')
+    for (const token of RADIUS_TOKENS) root.style.removeProperty(token)
+  }
 }
 
 function readJSON(key: string): unknown {
@@ -46,7 +95,7 @@ export const useThemeStore = defineStore('theme', {
   state: () => ({
     theme: 'default' as ThemeId,
     mode: 'system' as Mode,
-    background: { kind: 'none', preset: 'paper', value: '', scope: 'hero' },
+    background: { kind: 'none', preset: 'paper', value: '', scope: 'hero' } as Background,
     radius: null as number | null,
     sidebarLayout: 'docked',
     loaded: false,
@@ -84,10 +133,12 @@ export const useThemeStore = defineStore('theme', {
       })
     },
     apply() {
-      applyTheme({ theme: this.theme, mode: this.mode })
-      if (this.radius !== null) {
-        document.documentElement.style.setProperty('--radius', `${this.radius}px`)
-      }
+      applyTheme({
+        theme: this.theme,
+        mode: this.mode,
+        background: this.background,
+        radius: this.radius,
+      })
       this.persist()
     },
     persist() {

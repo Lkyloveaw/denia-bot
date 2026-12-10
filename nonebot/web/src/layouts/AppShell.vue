@@ -15,9 +15,6 @@ const paletteOpen = ref(false)
 
 const title = computed(() => String(route.meta.title ?? '概览'))
 const routeName = computed(() => String(route.name ?? 'overview'))
-const groupLabel = computed(
-  () => groups.find((group) => group.items.some((item) => item.route === routeName.value))?.label ?? '',
-)
 const descriptions: Record<string, string> = {
   'bot.info': '名称、版本与基础显示；保存后立即生效。',
   'bot.persona': '从预设模板加载人格，或直接编辑 current.jinja2。',
