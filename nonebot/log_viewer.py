@@ -147,3 +147,109 @@ def read_log(name: str, tail: int = 200, *, project_root=None, nonebot_root=None
         'truncated': truncated,
     })
     return result
+
+
+class LogCursor:
+    """Incremental reader for the SSE log stream.
+
+    The cursor starts at the current end of the file (the UI loads history via
+    ``/api/logs`` first), then returns only appended complete lines.  A
+    truncated or rotated file resets to the beginning.
+    """
+
+    def __init__(self, name: str, *, project_root=None, nonebot_root=None):
+        self.project_root = Path(project_root) if project_root is not None else PROJECT_ROOT
+        self.nonebot_root = Path(nonebot_root) if nonebot_root is not None else NONEBBOT_ROOT
+        labels = dict(SOURCES)
+        if name not in labels:
+            raise ValueError('日志名称无效')
+        self.name = name
+        self.label = labels[name]
+        self.path = None
+        self.offset = 0
+        self.partial = b''
+        self._identity = None
+        self._mtime_ns = None
+        self._closed = False
+
+    def _current(self) -> Path | None:
+        _, path = _resolve(self.name, self.project_root, self.nonebot_root)
+        if path is None:
+            return None
+        try:
+            resolved = path.resolve()
+            allowed = (
+                (self.nonebot_root / 'logs').resolve()
+                if self.name == 'nonebot.log'
+                else (self.project_root / 'logs').resolve()
+            )
+            if resolved.parent != allowed or not resolved.is_file():
+                return None
+            return resolved
+        except (OSError, ValueError, RuntimeError):
+            return None
+
+    def prime(self) -> dict:
+        """Start at EOF; missing files will be picked up when created."""
+        self.path = self._current()
+        self.partial = b''
+        if self.path is None:
+            self.offset = 0
+            return {'available': False, 'name': self.name, 'label': self.label}
+        try:
+            stat = self.path.stat()
+            self.offset = stat.st_size
+            self._identity = (stat.st_dev, stat.st_ino)
+            self._mtime_ns = stat.st_mtime_ns
+        except OSError:
+            self.path = None
+            self.offset = 0
+            self._mtime_ns = None
+        return {'available': self.path is not None, 'name': self.name, 'label': self.label}
+
+    def read(self) -> list[str]:
+        if self._closed:
+            return []
+        path = self._current()
+        if path is None:
+            self.path = None
+            self.partial = b''
+            self.offset = 0
+            self._identity = None
+            return []
+        try:
+            stat = path.stat()
+            identity = (stat.st_dev, stat.st_ino)
+            rewritten = (
+                stat.st_mtime_ns != self._mtime_ns
+                and stat.st_size <= self.offset
+            )
+            if (
+                path != self.path
+                or identity != self._identity
+                or stat.st_size < self.offset
+                or rewritten
+            ):
+                self.path = path
+                self._identity = identity
+                self.offset = 0
+                self.partial = b''
+            self._mtime_ns = stat.st_mtime_ns
+            with path.open('rb') as handle:
+                handle.seek(self.offset)
+                raw = handle.read()
+            self.offset += len(raw)
+        except OSError:
+            return []
+        if not raw:
+            return []
+        data = self.partial + raw
+        parts = data.split(b'\n')
+        self.partial = parts.pop() if not data.endswith(b'\n') else b''
+        lines = [part.decode('utf-8', errors='replace').rstrip('\r') for part in parts]
+        return [mask_secrets(line) for line in lines if line]
+
+    def close(self) -> None:
+        self._closed = True
+        self.partial = b''
+

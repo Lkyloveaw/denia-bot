@@ -1,5 +1,6 @@
 const V2_ALIASES: Record<string, string> = {
   '#overview': '#/overview',
+  '#status': '#/status',
   '#bot-info': '#/bot/info',
   '#persona': '#/bot/persona',
   '#model-pref': '#/bot/model',
@@ -8,6 +9,7 @@ const V2_ALIASES: Record<string, string> = {
   '#tokens': '#/bot/tokens',
   '#assistant': '#/assistant',
   '#timeline': '#/timeline',
+  '#events': '#/logs',
 }
 
 const LEGACY_HASHES: Record<string, true> = {
@@ -16,7 +18,6 @@ const LEGACY_HASHES: Record<string, true> = {
   '#disaster': true,
   '#embedding': true,
   '#epic': true,
-  '#events': true,
   '#game-events': true,
   '#group': true,
   '#memes': true,
@@ -25,7 +26,6 @@ const LEGACY_HASHES: Record<string, true> = {
   '#parser': true,
   '#plugins': true,
   '#renderer': true,
-  '#status': true,
   '#weather': true,
 }
 

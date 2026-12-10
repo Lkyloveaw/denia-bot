@@ -32,6 +32,8 @@ const descriptions: Record<string, string> = {
   'bot.superusers': '维护能使用管理指令的 QQ 名单。',
   'bot.tokens': '按天查看模型 token 消耗与排名。',
   'tools.generate': '生图与语音入口；未装配 provider 时明确禁用。',
+  status: 'Bot 与 QQ 连接、主机资源和重启控制。',
+  logs: '运行日志、沟通日志与更新状态。',
   assistant: '任务输入、队列、执行轨迹与结果将在助手 v3 交付。',
   timeline: '统一内容时间线将在内容与服务阶段交付。',
   'dev.gallery': '自绘控件与状态总览，仅开发环境使用。',

@@ -86,3 +86,36 @@ def test_mask_secrets_covers_common_shapes():
     assert 'session=abc' not in masked
     assert 'tokenvalue' not in masked
     assert 'sk-abcdefgh1234' not in masked
+
+
+def test_cursor_streams_only_new_complete_lines(tmp_path):
+    project, nonebot = _roots(tmp_path)
+    path = project / 'logs' / 'nonebot.out.log'
+    path.write_text('old\n', encoding='utf-8')
+    cursor = log_viewer.LogCursor('nonebot.out.log', project_root=project, nonebot_root=nonebot)
+    assert cursor.prime()['available'] is True
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write('new line\npartial')
+    assert cursor.read() == ['new line']
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write(' line\ntoken=supersecret\n')
+    assert cursor.read() == ['partial line', 'token=***']
+    cursor.close()
+
+
+def test_cursor_resets_after_truncation_and_picks_up_new_file(tmp_path):
+    project, nonebot = _roots(tmp_path)
+    path = project / 'logs' / 'nonebot.err.log'
+    cursor = log_viewer.LogCursor('nonebot.err.log', project_root=project, nonebot_root=nonebot)
+    assert cursor.prime()['available'] is False
+    path.write_text('created\n', encoding='utf-8')
+    assert cursor.read() == ['created']
+    path.write_text('rotated\n', encoding='utf-8')
+    assert cursor.read() == ['rotated']
+    cursor.close()
+
+
+def test_cursor_rejects_unknown_name(tmp_path):
+    project, nonebot = _roots(tmp_path)
+    with pytest.raises(ValueError):
+        log_viewer.LogCursor('../../etc/passwd', project_root=project, nonebot_root=nonebot)

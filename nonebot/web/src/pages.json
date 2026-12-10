@@ -1,5 +1,7 @@
 {
   "overview": { "page": "pages/overview/OverviewPage.vue", "path": "/overview", "title": "概览", "nav": "primary" },
+  "status": {"page":"pages/ops/StatusPage.vue","path":"/status","title":"运行状态","nav":"primary"},
+  "logs": {"page":"pages/ops/LogsPage.vue","path":"/logs","title":"日志与更新","nav":"primary"},
   "assistant": { "page": "pages/AssistantPage.vue", "path": "/assistant", "title": "助手", "nav": "primary" },
   "timeline": { "page": "pages/TimelinePage.vue", "path": "/timeline", "title": "时间线", "nav": "primary" },
   "bot.info": { "page": "pages/bot/BotInfoPage.vue", "path": "/bot/info", "title": "Bot 基本信息", "nav": "primary" },
@@ -9,5 +11,6 @@
   "bot.superusers": { "page": "pages/bot/SuperusersPage.vue", "path": "/bot/superusers", "title": "超级管理员", "nav": "secondary" },
   "bot.tokens": { "page": "pages/bot/TokensPage.vue", "path": "/bot/tokens", "title": "Token 消耗", "nav": "secondary" },
   "tools.generate": { "page": "pages/tools/GeneratePage.vue", "path": "/tools/generate", "title": "生成", "nav": "primary" },
+  "tools.plugins": {"page":"pages/tools/PluginsPage.vue","path":"/tools/plugins","title":"插件管理","nav":"secondary"},
   "dev.gallery": { "page": "pages/dev/ComponentGallery.vue", "path": "/dev/components", "title": "组件 gallery", "nav": "secondary" }
 }

@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import time
+import app_version
 from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
 from conversation_header import configure
 from private_env import get_private
@@ -112,6 +113,7 @@ async def dashboard_health():
         'ready': True,
         'connected': target_id in bots if target_id else bool(bots),
         'pid': os.getpid(),
+        'version': app_version.VERSION,
         'start_token': START_TOKEN,
         'started_at': STARTED_AT,
     }
