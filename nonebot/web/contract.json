@@ -37,13 +37,12 @@
       "items": [
         {
           "id": "dialog-memory",
-          "label": "对话与记忆",
+          "label": "记忆",
           "icon": "◈",
           "route": "memory",
           "status": "v2",
           "keywords": [
-            "记忆",
-            "群话题"
+            "记忆"
           ]
         },
         {
