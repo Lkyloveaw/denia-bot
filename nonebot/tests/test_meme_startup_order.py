@@ -1,6 +1,7 @@
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -43,9 +44,9 @@ def test_startup_wrappers_do_not_recurse_or_filter_twice(order):
                     meme.install_stream_filter()
                     model_pref.install()
                     meme.install_stream_filter()
-                chunks = [item.chunk async for item in Muice.ask_stream(object(), None, None)]
+                chunks = [item.chunk async for item in Muice.ask_stream(SimpleNamespace(model=None), None, None)]
                 assert ''.join(chunks) == '正常回复'
-                result = await Muice.ask(object(), None, None)
+                result = await Muice.ask(SimpleNamespace(model=None), None, None)
                 assert result.text == '正常回复'
                 assert calls == ['stream', 'ask']
                 for method in (Muice.ask_stream, Muice.ask):

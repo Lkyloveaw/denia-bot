@@ -74,6 +74,7 @@ def is_superuser(event: MessageEvent) -> bool:
 @control.handle()
 async def control_parser(bot: Bot, event: MessageEvent):
     if not is_superuser(event):
+        await control.finish('解析器管理指令仅超级管理员可用。')
         return
     if not runtime:
         await control.finish('解析器未就绪，请查看机器人日志。')

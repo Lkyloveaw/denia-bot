@@ -1,16 +1,31 @@
 """Translate upstream sender components to OneBot v11 actions."""
 
+import asyncio
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlparse
 from urllib.request import url2pathname
 
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
+from nonebot.adapters.onebot.v11.exception import ActionFailed
 
 
 # 大图上传常超过默认 30 秒；仅延长解析器的发送回执等待时间。
 SEND_TIMEOUT = 180
+
+# NapCat 合并转发走 highway 上传，分片被拒时会明确回 cmdId=1003/1004；
+# 这是传输层可重试的临时失败，整条转发原样重发（不拆图、不降级成普通消息）。
+FORWARD_ATTEMPTS = 3
+RETRY_DELAY = 1.0
+_HIGHWAY_UPLOAD_REJECTION = re.compile(r'highway upload\b.*\bcmdId=(?:1003|1004)\b', re.IGNORECASE)
+
+
+def _is_highway_upload_rejection(error: ActionFailed) -> bool:
+    info = getattr(error, 'info', None) or {}
+    wording = str(info.get('wording') or info.get('message') or '')
+    return bool(_HIGHWAY_UPLOAD_REJECTION.search(wording))
 
 
 class BaseMessageComponent:
@@ -110,6 +125,21 @@ class Transport:
         filename = str(self.mapped_path(filename) or filename)
         await self.bot.call_api('upload_group_file' if group is not None else 'upload_private_file', file=filename, name=item.name, _timeout=SEND_TIMEOUT, **target)
 
+    async def forward(self, action, messages, target):
+        """发送合并转发；只对 highway 分片拒绝原样重试，最多 3 次。
+
+        超时/断线时协议端可能已经发出去了，重放会重复刷屏；普通 ActionFailed
+        和未知 cmdId 也不该重试。只有 NapCat 明确回报的 1003/1004 是「这一片没
+        收下」，整条转发（图片节点保持原样）再试才有意义。
+        """
+        for attempt in range(FORWARD_ATTEMPTS):
+            try:
+                return await self.bot.call_api(action, messages=messages, _timeout=SEND_TIMEOUT, **target)
+            except ActionFailed as error:
+                if attempt + 1 >= FORWARD_ATTEMPTS or not _is_highway_upload_rejection(error):
+                    raise
+                await asyncio.sleep(RETRY_DELAY * (attempt + 1))
+
     async def send(self, segments):
         ordinary = Message()
         async def flush():
@@ -132,7 +162,7 @@ class Transport:
                 if messages:
                     group = getattr(self.event, 'group_id', None)
                     target = {'group_id': group} if group is not None else {'user_id': self.event.user_id}
-                    await self.bot.call_api('send_group_forward_msg' if group is not None else 'send_private_forward_msg', messages=messages, _timeout=SEND_TIMEOUT, **target)
+                    await self.forward('send_group_forward_msg' if group is not None else 'send_private_forward_msg', messages, target)
                 for file in files:
                     await self.upload(file)
             else:

@@ -685,6 +685,22 @@ async def wrapped_ask(self, session, message, enable_history=True, enable_plugin
     return rescued
 
 
+def _already_installed(method) -> bool:  # noqa: ANN001, ANN202 - 见 install
+    """沿 `__wrapped__` 链找套壳标记。
+
+    只检查方法本身不够：别的插件（meme）可能在我们之后套了一层，标记就被压到
+    链中间；再 `install()` 会把整个壳重新接到链头上，同一层壳出现两次，救场和
+    过滤都会跑两遍。启动顺序任意时都得认得出自己。
+    """
+    current, seen = method, set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "_model_pref", False) is True:
+            return True
+        current = getattr(current, "__wrapped__", None)
+    return False
+
+
 def install() -> int:
     """套壳。返回实际套了几处；已经套过的跳过（重启失败/重复加载都不能套两层）。"""
     n = 0
@@ -694,7 +710,7 @@ def install() -> int:
         if current is None:
             logger.error(f"[model] Muice 上没有 {attr}，MuiceBot 换名字了？降级未生效")
             continue
-        if getattr(current, "_model_pref", False):
+        if _already_installed(current):
             continue
         shell.__wrapped__ = current
         shell._model_pref = True
