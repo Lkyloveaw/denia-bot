@@ -3,8 +3,11 @@
 All state lives in ``nonebot/data/schedule.sqlite3`` and every public value is
 returned as a plain dictionary with local-time ISO labels; no filesystem path
 is ever exposed.  Imports are strict and bounded, run fully in memory and never
-touch the network.  Reminder claims are transactional so two workers can never
-send the same reminder twice.
+touch the network.  Recurring ICS events are expanded deterministically and
+bounded per series (at most 500 instances and 366 days after DTSTART);
+unsupported recurrence shapes are skipped with explicit warnings instead of
+being mis-imported as a single event.  Reminder claims are transactional so two
+workers can never send the same reminder twice.
 """
 from __future__ import annotations
 
@@ -36,6 +39,8 @@ except Exception:  # Windows 缺少 tzdata 时仍可按固定偏移工作
 SCHEMA_VERSION = 1
 MAX_EVENTS = 2000
 MAX_IMPORT_EVENTS = 500
+MAX_RECURRENCE_OCCURRENCES = 500
+MAX_RECURRENCE_HORIZON_DAYS = 366
 MAX_ICS_BYTES = 1_000_000
 MAX_XLSX_BYTES = 5 * 1024 * 1024
 MAX_UPLOAD_BYTES = MAX_XLSX_BYTES
@@ -122,7 +127,12 @@ def format_availability():
     xlsx_available = _openpyxl is not None
     return [
         {'format': 'manual', 'label': '手动录入', 'available': True, 'reason': None},
-        {'format': 'ics', 'label': 'iCalendar（.ics）', 'available': True, 'reason': None},
+        {
+            'format': 'ics',
+            'label': 'iCalendar（.ics，支持重复日程）',
+            'available': True,
+            'reason': None,
+        },
         {
             'format': 'xlsx',
             'label': 'Excel（.xlsx）',
@@ -351,9 +361,289 @@ def _parse_ical_time(value: str, params: dict, fallback_tz):
     return 'time', parsed, zone
 
 
-def _finish_ics_event(raw: dict, tz) -> dict | None:
-    if raw.get('_rrule'):
-        return None
+class _UnsupportedRecurrence(ValueError):
+    """Valid iCalendar recurrence that this bounded expander cannot represent."""
+
+
+_WEEKDAY_INDEX = {'MO': 0, 'TU': 1, 'WE': 2, 'TH': 3, 'FR': 4, 'SA': 5, 'SU': 6}
+_RRULE_KEYS = frozenset({'FREQ', 'INTERVAL', 'COUNT', 'UNTIL', 'BYDAY', 'WKST'})
+_SERIES_SUFFIX_RESERVE = 12  # '#' plus a 10-digit epoch, with headroom
+
+
+def _parse_byday(value: str) -> list[int]:
+    days: list[int] = []
+    for token in str(value).upper().split(','):
+        token = token.strip()
+        match = re.fullmatch(r'([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)', token)
+        if not match:
+            raise ScheduleImportError(f'RRULE BYDAY 格式无效：{token[:20]}')
+        if match.group(1):
+            raise _UnsupportedRecurrence('RRULE 的序号 BYDAY 暂不支持')
+        index = _WEEKDAY_INDEX[match.group(2)]
+        if index not in days:
+            days.append(index)
+    if not days:
+        raise ScheduleImportError('RRULE BYDAY 格式无效')
+    return sorted(days)
+
+
+def _parse_rrule(value: str, start_zone) -> dict:
+    parts: dict[str, str] = {}
+    for token in str(value).split(';'):
+        token = token.strip()
+        if not token:
+            continue
+        if '=' not in token:
+            raise ScheduleImportError('RRULE 格式无效：属性缺少等号')
+        key, raw = token.split('=', 1)
+        key, raw = key.strip().upper(), raw.strip()
+        if not key or not raw:
+            raise ScheduleImportError('RRULE 格式无效：属性为空')
+        if key in parts:
+            raise ScheduleImportError(f'RRULE 格式无效：重复的 {key}')
+        parts[key] = raw
+    unsupported = sorted(key for key in parts if key not in _RRULE_KEYS)
+    if unsupported:
+        raise _UnsupportedRecurrence(f'RRULE 的 {"、".join(unsupported)} 暂不支持')
+    if 'FREQ' not in parts:
+        raise ScheduleImportError('RRULE 缺少 FREQ')
+    freq = parts['FREQ'].upper()
+    if freq not in ('DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'):
+        raise ScheduleImportError(f'不支持的 RRULE 频率：{parts["FREQ"][:20]}')
+    interval = 1
+    if 'INTERVAL' in parts:
+        text = parts['INTERVAL']
+        if not text.isdigit() or len(text) > 10:
+            raise ScheduleImportError('RRULE INTERVAL 必须为不小于 1 的整数')
+        interval = int(text)
+        if interval < 1:
+            raise ScheduleImportError('RRULE INTERVAL 必须为不小于 1 的整数')
+    count = None
+    if 'COUNT' in parts:
+        if 'UNTIL' in parts:
+            raise ScheduleImportError('RRULE 不能同时指定 COUNT 和 UNTIL')
+        text = parts['COUNT']
+        if not text.isdigit() or len(text) > 10:
+            raise ScheduleImportError('RRULE COUNT 必须为不小于 1 的整数')
+        count = int(text)
+        if count < 1:
+            raise ScheduleImportError('RRULE COUNT 必须为不小于 1 的整数')
+        if count > MAX_RECURRENCE_OCCURRENCES:
+            raise ScheduleImportError(
+                f'RRULE COUNT 不能超过 {MAX_RECURRENCE_OCCURRENCES}')
+    until = None
+    if 'UNTIL' in parts:
+        try:
+            until = _parse_ical_time(parts['UNTIL'], {}, start_zone)
+        except ScheduleImportError as exc:
+            raise ScheduleImportError('RRULE UNTIL 格式无效') from exc
+    byday = None
+    if 'BYDAY' in parts:
+        if freq != 'WEEKLY':
+            raise _UnsupportedRecurrence(f'RRULE FREQ={freq} 暂不支持 BYDAY')
+        byday = _parse_byday(parts['BYDAY'])
+    wkst = 0
+    if 'WKST' in parts:
+        text = parts['WKST'].upper()
+        if text not in _WEEKDAY_INDEX:
+            raise ScheduleImportError(f'RRULE WKST 格式无效：{parts["WKST"][:20]}')
+        wkst = _WEEKDAY_INDEX[text]
+    return {
+        'freq': freq,
+        'interval': interval,
+        'count': count,
+        'until': until,
+        'byday': byday,
+        'wkst': wkst,
+    }
+
+
+def _parse_recurrence_dates(properties, name: str, start_zone) -> list[datetime]:
+    moments: list[datetime] = []
+    for value, params in properties:
+        if params.get('VALUE', '').upper() == 'PERIOD':
+            raise _UnsupportedRecurrence(f'{name} 的 PERIOD 值暂不支持')
+        for token in _split_outside_quotes(value, ','):
+            token = token.strip()
+            if not token:
+                raise ScheduleImportError(f'ICS 格式无效：{name} 日期为空')
+            kind, parsed, zone = _parse_ical_time(token, params, start_zone)
+            if kind == 'date':
+                moments.append(datetime.combine(parsed, dtime.min, tzinfo=zone))
+            else:
+                moments.append(parsed)
+    return moments
+
+
+def _recurrence_starts(start_dt: datetime, rule: dict | None,
+                       rdates: list[datetime], exdates: list[datetime],
+                       start_zone) -> tuple[list[datetime], bool]:
+    """Expand a rule into start instants, bounded by count, horizon and cap.
+
+    DTSTART is always the first instance (iCalendar defines it as the first
+    member of the recurrence set); the rule supplies later instances.  Rule
+    instances are generated within the horizon, sorted, and only then limited
+    by COUNT, so BYDAY iteration order cannot change which instances survive.
+    Returns ``(starts, truncated)`` where ``truncated`` means the horizon or
+    the per-series cap stopped a rule that would otherwise continue.
+    """
+    horizon = start_dt + timedelta(days=MAX_RECURRENCE_HORIZON_DAYS)
+    starts = [start_dt]
+    bounded_out = False
+
+    if rule is not None:
+        count = rule['count']
+        until = rule['until']
+        interval = rule['interval']
+
+        def closed(candidate: datetime) -> bool:
+            if until is None:
+                return False
+            if until[0] == 'date':
+                return candidate.astimezone(start_zone).date() > until[1]
+            return candidate > until[1]
+
+        # Generate first, then sort and apply COUNT: BYDAY iteration order (for
+        # example with WKST=SU) must not decide which instances survive COUNT.
+        if count != 1:
+            freq = rule['freq']
+            current_time = start_dt.timetz()
+            if freq == 'DAILY':
+                index = 1
+                while True:
+                    step = index * interval
+                    if step > MAX_RECURRENCE_HORIZON_DAYS:
+                        bounded_out = True
+                        break
+                    candidate = start_dt + timedelta(days=step)
+                    if closed(candidate):
+                        break
+                    if candidate > horizon:
+                        bounded_out = True
+                        break
+                    starts.append(candidate)
+                    index += 1
+                    if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
+                        bounded_out = True
+                        break
+            elif freq == 'WEEKLY':
+                wkst = rule['wkst']
+                byday = rule['byday'] or [start_dt.weekday()]
+                week_start = start_dt.date() - timedelta(
+                    days=(start_dt.weekday() - wkst) % 7)
+                week_index = 0
+                stop = False
+                max_weeks = MAX_RECURRENCE_HORIZON_DAYS // 7 + 1
+                while not stop:
+                    offset_weeks = week_index * interval
+                    if offset_weeks > max_weeks:
+                        bounded_out = True
+                        break
+                    base = week_start + timedelta(weeks=offset_weeks)
+                    if base > horizon.date():
+                        bounded_out = True
+                        break
+                    for weekday in byday:
+                        occurrence_date = base + timedelta(days=(weekday - wkst) % 7)
+                        candidate = datetime.combine(occurrence_date, current_time)
+                        if candidate <= start_dt:
+                            continue
+                        if closed(candidate):
+                            stop = True
+                            break
+                        if candidate > horizon:
+                            bounded_out = True
+                            stop = True
+                            break
+                        starts.append(candidate)
+                        if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
+                            bounded_out = True
+                            stop = True
+                            break
+                    week_index += 1
+            elif freq == 'MONTHLY':
+                month_index = 1
+                while True:
+                    months = start_dt.month - 1 + month_index * interval
+                    year = start_dt.year + months // 12
+                    month = months % 12 + 1
+                    if year > horizon.year:
+                        bounded_out = True
+                        break
+                    first = datetime(year, month, 1, tzinfo=start_dt.tzinfo)
+                    if first > horizon:
+                        bounded_out = True
+                        break
+                    try:
+                        occurrence_date = date(year, month, start_dt.day)
+                    except ValueError:
+                        month_index += 1
+                        continue
+                    candidate = datetime.combine(occurrence_date, current_time)
+                    if closed(candidate):
+                        break
+                    if candidate > horizon:
+                        bounded_out = True
+                        break
+                    starts.append(candidate)
+                    month_index += 1
+                    if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
+                        bounded_out = True
+                        break
+            else:  # YEARLY
+                year_index = 1
+                while True:
+                    year = start_dt.year + year_index * interval
+                    if year > horizon.year:
+                        bounded_out = True
+                        break
+                    first = datetime(year, 1, 1, tzinfo=start_dt.tzinfo)
+                    if first > horizon:
+                        bounded_out = True
+                        break
+                    try:
+                        occurrence_date = date(year, start_dt.month, start_dt.day)
+                    except ValueError:
+                        year_index += 1
+                        continue
+                    candidate = datetime.combine(occurrence_date, current_time)
+                    if closed(candidate):
+                        break
+                    if candidate > horizon:
+                        bounded_out = True
+                        break
+                    starts.append(candidate)
+                    year_index += 1
+                    if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
+                        bounded_out = True
+                        break
+
+        starts.sort(key=lambda moment: moment.timestamp())
+        if count is not None and len(starts) >= count:
+            starts = starts[:count]
+            bounded_out = False
+
+    truncated = bounded_out
+    seen = {int(moment.timestamp()): moment for moment in starts}
+    for moment in rdates:
+        if moment > horizon:
+            truncated = True
+            continue
+        seen[int(moment.timestamp())] = moment
+        if len(seen) >= MAX_RECURRENCE_OCCURRENCES:
+            truncated = True
+            break
+    excluded = {int(moment.timestamp()) for moment in exdates}
+    occurrences = [moment for key, moment in seen.items() if key not in excluded]
+    occurrences.sort(key=lambda moment: moment.timestamp())
+    return occurrences, truncated
+
+
+def _occurrence_source_id(uid: str, start_ts: float) -> str:
+    return f'{uid[:MAX_SOURCE_ID - _SERIES_SUFFIX_RESERVE]}#{int(start_ts)}'
+
+
+def _finish_ics_event(raw: dict, tz, warnings: list[str]) -> list[dict] | None:
     summary = raw.get('SUMMARY')
     title = _ics_text(summary[0]) if summary else ''
     if not title:
@@ -380,6 +670,10 @@ def _finish_ics_event(raw: dict, tz) -> dict | None:
     else:
         end_dt = default_end
     start_ts, end_ts = start_dt.timestamp(), end_dt.timestamp()
+    if not MIN_TIMESTAMP <= start_ts <= MAX_TIMESTAMP:
+        raise ScheduleImportError('日程开始时间超出支持范围')
+    if not MIN_TIMESTAMP <= end_ts <= MAX_TIMESTAMP:
+        raise ScheduleImportError('日程结束时间超出支持范围')
     if end_ts <= start_ts:
         raise ScheduleImportError('日程结束时间必须晚于开始时间')
     if end_ts - start_ts > MAX_EVENT_SPAN_DAYS * 86400:
@@ -394,23 +688,64 @@ def _finish_ics_event(raw: dict, tz) -> dict | None:
         uid = hashlib.sha1(
             f'{start_ts}|{end_ts}|{title}|{location}'.encode('utf-8')
         ).hexdigest()[:20]
-    return {
-        'title': title,
-        'start_ts': start_ts,
-        'end_ts': end_ts,
-        'location': location,
-        'source_id': uid[:MAX_SOURCE_ID],
-        'remind_minutes': 0,
-    }
+    recurring = any(key in raw for key in ('_rrule', '_rdate', '_exdate'))
+    if not recurring:
+        return [{
+            'title': title,
+            'start_ts': start_ts,
+            'end_ts': end_ts,
+            'location': location,
+            'source_id': uid[:MAX_SOURCE_ID],
+            'remind_minutes': 0,
+        }]
+
+    rule = _parse_rrule(raw['_rrule'][0], start_zone) if '_rrule' in raw else None
+    rdates = _parse_recurrence_dates(raw.get('_rdate', []), 'RDATE', start_zone)
+    exdates = _parse_recurrence_dates(raw.get('_exdate', []), 'EXDATE', start_zone)
+    occurrences, truncated = _recurrence_starts(
+        start_dt, rule, rdates, exdates, start_zone,
+    )
+    if truncated:
+        warnings.append(
+            f'重复日程已截断：每个系列最多展开 {MAX_RECURRENCE_OCCURRENCES} 次且不超过'
+            f'开始后 {MAX_RECURRENCE_HORIZON_DAYS} 天（UID: {uid[:60]}）'
+        )
+    duration = end_dt - start_dt
+    prefix = uid[:MAX_SOURCE_ID - _SERIES_SUFFIX_RESERVE]
+    expanded: list[dict] = []
+    for occurrence_start in occurrences:
+        occurrence_end = occurrence_start + duration
+        occurrence_start_ts = occurrence_start.timestamp()
+        occurrence_end_ts = occurrence_end.timestamp()
+        if occurrence_end_ts <= occurrence_start_ts:
+            raise ScheduleImportError('日程结束时间必须晚于开始时间')
+        expanded.append({
+            'title': title,
+            'start_ts': occurrence_start_ts,
+            'end_ts': occurrence_end_ts,
+            'location': location,
+            'source_id': _occurrence_source_id(uid, occurrence_start_ts),
+            'remind_minutes': 0,
+            '_series_uid': prefix,
+        })
+    return expanded
 
 
 def parse_ics(content, *, tz=DEFAULT_TZ) -> tuple[list[dict], list[str]]:
     """Parse ICS text into event dictionaries.
 
     Line folding is unfolded, only VEVENT fields required by this feature are
-    read, and any malformed event rejects the whole file.  Recurring events
-    (RRULE/RDATE/EXDATE) are explicitly skipped with a warning because this
-    store does not expand recurrences.
+    read, and any malformed event rejects the whole file.  Recurrence is
+    expanded deterministically for ``FREQ=DAILY|WEEKLY|MONTHLY|YEARLY`` with
+    ``INTERVAL``/``COUNT``/``UNTIL`` and ``BYDAY`` on weekly rules; ``RDATE``
+    adds explicit starts and ``EXDATE`` removes matching start instants (UTC
+    epoch equality; the EXDATE value type should match DTSTART).  Each
+    series is bounded to ``MAX_RECURRENCE_OCCURRENCES`` instances and
+    ``MAX_RECURRENCE_HORIZON_DAYS`` days after DTSTART (unless COUNT/UNTIL end
+    sooner); a visible truncation warning is returned when either bound bites.
+    Unsupported shapes (for example BYSETPOS, BYMONTHDAY, or BYDAY on a
+    non-weekly rule) skip the whole series with a precise warning and are never
+    imported as one wrong single event.
     """
     if isinstance(content, (bytes, bytearray)):
         raw_bytes = bytes(content)
@@ -460,14 +795,15 @@ def parse_ics(content, *, tz=DEFAULT_TZ) -> tuple[list[dict], list[str]]:
             if token == 'VEVENT':
                 if current is None:
                     raise ScheduleImportError('ICS 格式无效：多余的 END:VEVENT')
-                finished = _finish_ics_event(current, tz)
-                if finished is None:
-                    if current.get('_rrule'):
-                        warnings.append('已跳过重复日程：暂不支持 RRULE/RDATE/EXDATE')
-                    else:
-                        warnings.append('已跳过缺少标题的日程')
+                try:
+                    finished = _finish_ics_event(current, tz, warnings)
+                except _UnsupportedRecurrence as exc:
+                    warnings.append(f'已跳过重复日程：{exc}')
                 else:
-                    events.append(finished)
+                    if finished is None:
+                        warnings.append('已跳过缺少标题的日程')
+                    else:
+                        events.extend(finished)
                 current = None
             continue
         if current is None or not stack or stack[-1] != 'VEVENT':
@@ -476,8 +812,12 @@ def parse_ics(content, *, tz=DEFAULT_TZ) -> tuple[list[dict], list[str]]:
             if name in current:
                 raise ScheduleImportError(f'ICS 格式无效：重复的 {name}')
             current[name] = (value, params)
-        elif name in ('RRULE', 'RDATE', 'EXDATE'):
-            current['_rrule'] = True
+        elif name == 'RRULE':
+            if '_rrule' in current:
+                raise ScheduleImportError('ICS 格式无效：重复的 RRULE')
+            current['_rrule'] = (value, params)
+        elif name in ('RDATE', 'EXDATE'):
+            current.setdefault(f'_{name.lower()}', []).append((value, params))
 
     if stack:
         raise ScheduleImportError('ICS 格式无效：文件不完整')
@@ -863,10 +1203,12 @@ class ScheduleService:
         if len(events) > MAX_IMPORT_EVENTS:
             raise ScheduleTooLarge(f'单次最多导入 {MAX_IMPORT_EVENTS} 条日程')
         prepared = []
+        series_occurrences: dict[str, list[str]] = {}
         for item in events:
             if not isinstance(item, dict):
                 raise ScheduleImportError('导入数据格式无效')
             item = dict(item)
+            series_uid = item.pop('_series_uid', None)
             if 'start' not in item and 'start_ts' in item:
                 item['start'] = item.pop('start_ts')
             if 'end' not in item and 'end_ts' in item:
@@ -874,10 +1216,13 @@ class ScheduleService:
             item.setdefault('scope', scope)
             item.setdefault('owner', owner)
             item['scope'], item['owner'] = scope, owner
-            prepared.append(_validate_payload(
+            values = _validate_payload(
                 item, tz=self.tz, source=source,
                 source_id=str(item.get('source_id', ''))[:MAX_SOURCE_ID],
-            ))
+            )
+            prepared.append(values)
+            if source == 'ics' and isinstance(series_uid, str) and series_uid:
+                series_occurrences.setdefault(series_uid, []).append(values['source_id'])
         now = self.clock()
         imported = updated = 0
         with self._db() as db:
@@ -929,6 +1274,18 @@ class ScheduleService:
                     db, event_id, values['start_ts'], values['remind_minutes'],
                 )
                 imported += 1
+            # Remove occurrence rows from earlier imports of the same ICS UID
+            # that are no longer generated.  Matching is by the deterministic
+            # ``uid#epoch`` prefix only, so series absent from this file (and
+            # ordinary single-event rows keyed by UID) are left untouched.
+            for series_uid, current_ids in series_occurrences.items():
+                marker = f'{series_uid}#'
+                placeholders = ','.join('?' for _ in current_ids)
+                db.execute(
+                    "DELETE FROM events WHERE source = 'ics' AND substr(source_id, 1, ?) = ? "
+                    f'AND source_id NOT IN ({placeholders})',
+                    (len(marker), marker, *current_ids),
+                )
         return {
             'imported': imported,
             'updated': updated,
