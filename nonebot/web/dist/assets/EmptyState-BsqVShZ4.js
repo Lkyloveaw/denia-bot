@@ -1,1 +1,0 @@
-import{A as e,C as t,E as n,M as r,S as i,W as a}from"./index-4nDvooIR.js";var o={class:`empty`},s={key:0},c={key:1,class:`text-hint`},l=n({__name:`EmptyState`,props:{title:{},description:{}},setup(n){return(l,u)=>(e(),t(`div`,o,[n.title?(e(),t(`strong`,s,a(n.title),1)):i(``,!0),n.description?(e(),t(`p`,c,a(n.description),1)):i(``,!0),r(l.$slots,`default`)]))}});export{l as t};

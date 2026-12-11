@@ -37,6 +37,34 @@ export async function mockApi(page: Page): Promise<void> {
     if (path === '/api/bot-name') {
       return route.fulfill({ json: { name: '达妮娅', source: 'default' } })
     }
+    if (path === '/api/persona/current') {
+      return route.fulfill({
+        json: {
+          templates: [{ name: '默认' }],
+          content: '你是达妮娅。',
+          active_model: 'test-model',
+          resolved: { template: '默认', exists: true },
+          current: { exists: true },
+          publication: { published: true },
+        },
+      })
+    }
+    if (path === '/api/model-pref') {
+      return route.fulfill({
+        json: {
+          provider: { base_url: 'http://127.0.0.1:8000/v1', key_configured: false },
+          state: { primary_model: 'test-model', secondary_model: null },
+          active_model: 'test-model',
+          publication: { published: true },
+        },
+      })
+    }
+    if (path === '/api/master-aware') {
+      return route.fulfill({ json: { owner_ids: [], title: null } })
+    }
+    if (path === '/api/superusers') {
+      return route.fulfill({ json: { users: [], source: 'env', max: 50 } })
+    }
     if (path === '/api/token') {
       return route.fulfill({
         json: {

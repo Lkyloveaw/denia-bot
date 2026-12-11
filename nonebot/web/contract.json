@@ -51,7 +51,7 @@
           "icon": "◈",
           "route": "topics",
           "status": "legacy",
-          "legacyHash": "#memory",
+          "legacyHash": "#group",
           "keywords": [
             "群话题"
           ]
@@ -399,10 +399,10 @@
     },
     {
       "id": "topics",
-      "path": "/legacy#memory",
+      "path": "/legacy#group",
       "title": "群话题",
       "status": "legacy",
-      "legacyHash": "#memory",
+      "legacyHash": "#group",
       "nav": "primary"
     }
   ]

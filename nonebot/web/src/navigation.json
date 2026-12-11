@@ -14,7 +14,7 @@
       "label": "对话",
       "items": [
         { "id": "dialog-memory", "label": "记忆", "icon": "◈", "route": "memory", "status": "v2", "keywords": ["记忆"] },
-        { "id": "dialog-topics", "label": "群话题", "icon": "◈", "route": "topics", "status": "legacy", "legacyHash": "#memory", "keywords": ["群话题"] },
+        { "id": "dialog-topics", "label": "群话题", "icon": "◈", "route": "topics", "status": "legacy", "legacyHash": "#group", "keywords": ["群话题"] },
         { "id": "bot", "label": "Bot 设置", "icon": "⚙", "route": "bot.info", "status": "v2", "keywords": ["人格", "模型", "主人", "超级管理员", "Token"] }
       ]
     },
