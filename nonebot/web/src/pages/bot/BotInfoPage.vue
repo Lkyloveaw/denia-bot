@@ -82,4 +82,58 @@ onMounted(load)
       <span class="hint">{{ saved ? `已保存：${saved}` : '' }}</span>
     </div>
   </SectionCard>
+  <SectionCard
+    title="设置入口"
+    description="Bot 设置的其他页面；名称以外的配置从这里进入，随时可以返回。"
+    icon="⚙"
+  >
+    <nav class="bot-links" aria-label="Bot 设置入口">
+      <router-link class="bot-link" to="/bot/persona" data-test="bot-link-persona">
+        <strong>人格模板</strong>
+        <small>从预设加载人格，或直接编辑 current.jinja2。</small>
+      </router-link>
+      <router-link class="bot-link" to="/bot/model" data-test="bot-link-model">
+        <strong>模型设置</strong>
+        <small>维护默认提供商、首选/次选模型与故障切换。</small>
+      </router-link>
+      <router-link class="bot-link" to="/bot/master" data-test="bot-link-master">
+        <strong>主人识别</strong>
+        <small>设置主人 QQ 号与称呼；身份识别始终生效。</small>
+      </router-link>
+      <router-link class="bot-link" to="/bot/superusers" data-test="bot-link-superusers">
+        <strong>超级管理员</strong>
+        <small>维护能使用管理指令的 QQ 名单。</small>
+      </router-link>
+      <router-link class="bot-link" to="/bot/tokens" data-test="bot-link-tokens">
+        <strong>Token 消耗</strong>
+        <small>按天查看模型 token 用量与排名。</small>
+      </router-link>
+    </nav>
+  </SectionCard>
 </template>
+
+<style scoped>
+.bot-links {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.bot-link {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-faint);
+  border-radius: var(--r-9);
+  color: var(--text-2);
+  text-decoration: none;
+}
+
+.bot-link:hover {
+  background: var(--surface-hover);
+}
+
+.bot-link small {
+  color: var(--text-7);
+}
+</style>
