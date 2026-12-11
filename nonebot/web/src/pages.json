@@ -3,6 +3,8 @@
   "status": {"page":"pages/ops/StatusPage.vue","path":"/status","title":"运行状态","nav":"primary"},
   "logs": {"page":"pages/ops/LogsPage.vue","path":"/logs","title":"日志与更新","nav":"primary"},
   "assistant": { "page": "pages/AssistantPage.vue", "path": "/assistant", "title": "助手", "nav": "primary" },
+  "subscriptions": { "page": "pages/SubscriptionsPage.vue", "path": "/subscriptions", "title": "订阅", "nav": "primary" },
+  "parsers": { "page": "pages/ParsersPage.vue", "path": "/parsers", "title": "解析与登录", "nav": "primary" },
   "timeline": { "page": "pages/TimelinePage.vue", "path": "/timeline", "title": "时间线", "nav": "primary" },
   "memory": { "page": "pages/dialog/MemoryPage.vue", "path": "/memory", "title": "记忆", "nav": "primary" },
   "memes": { "page": "pages/content/MemesPage.vue", "path": "/memes", "title": "表情包", "nav": "primary" },
@@ -13,6 +15,8 @@
   "bot.superusers": { "page": "pages/bot/SuperusersPage.vue", "path": "/bot/superusers", "title": "超级管理员", "nav": "secondary" },
   "bot.tokens": { "page": "pages/bot/TokensPage.vue", "path": "/bot/tokens", "title": "Token 消耗", "nav": "secondary" },
   "tools.generate": { "page": "pages/tools/GeneratePage.vue", "path": "/tools/generate", "title": "生成", "nav": "primary" },
+  "tools.files": { "page": "pages/tools/FilesPage.vue", "path": "/tools/files", "title": "文件与文档", "nav": "secondary" },
+  "tools.search": { "page": "pages/tools/SearchPage.vue", "path": "/tools/search", "title": "搜索", "nav": "secondary" },
   "tools.plugins": {"page":"pages/tools/PluginsPage.vue","path":"/tools/plugins","title":"插件管理","nav":"secondary"},
   "dev.gallery": { "page": "pages/dev/ComponentGallery.vue", "path": "/dev/components", "title": "组件 gallery", "nav": "secondary" }
 }

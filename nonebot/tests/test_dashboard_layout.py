@@ -50,7 +50,7 @@ IA_PRIMARY_ROUTES = {
     'settings',
 }
 LEGACY_NAV_EXCEPTION = 'topics'
-T4_LEGACY_PRIMARY = {'subscriptions', 'parsers', 'settings'}
+T4_LEGACY_PRIMARY = {'settings'}
 # The component gallery is intentionally not part of the main navigation
 # (design §4.3); it is the only secondary route without a primary parent.
 NON_NAV_ROUTES = {'dev.gallery'}

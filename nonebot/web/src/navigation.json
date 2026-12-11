@@ -22,7 +22,7 @@
       "id": "content",
       "label": "内容",
       "items": [
-        { "id": "subscriptions", "label": "订阅", "icon": "☼", "route": "subscriptions", "status": "legacy", "legacyHash": "#weather", "keywords": ["天气", "B站", "游戏", "Epic", "灾害"] },
+        { "id": "subscriptions", "label": "订阅", "icon": "☼", "route": "subscriptions", "status": "v2", "keywords": ["天气", "B站", "游戏", "Epic", "灾害"] },
         { "id": "timeline", "label": "时间线", "icon": "≡", "route": "timeline", "status": "v2", "keywords": ["内容", "时间线"] },
         { "id": "memes", "label": "表情包", "icon": "☺", "route": "memes", "status": "v2", "keywords": ["贴纸", "表情"] }
       ]
@@ -38,7 +38,7 @@
       "id": "services",
       "label": "服务",
       "items": [
-        { "id": "parsers", "label": "解析与登录", "icon": "↗", "route": "parsers", "status": "legacy", "legacyHash": "#parser", "keywords": ["链接", "Cookie", "扫码", "代理"] }
+        { "id": "parsers", "label": "解析与登录", "icon": "↗", "route": "parsers", "status": "v2", "keywords": ["链接", "Cookie", "扫码", "代理"] }
       ]
     },
     {

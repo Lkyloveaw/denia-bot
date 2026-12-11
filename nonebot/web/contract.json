@@ -81,8 +81,7 @@
           "label": "订阅",
           "icon": "☼",
           "route": "subscriptions",
-          "status": "legacy",
-          "legacyHash": "#weather",
+          "status": "v2",
           "keywords": [
             "天气",
             "B站",
@@ -144,8 +143,7 @@
           "label": "解析与登录",
           "icon": "↗",
           "route": "parsers",
-          "status": "legacy",
-          "legacyHash": "#parser",
+          "status": "v2",
           "keywords": [
             "链接",
             "Cookie",
@@ -305,10 +303,10 @@
     },
     {
       "id": "parsers",
-      "path": "/legacy#parser",
+      "path": "/parsers",
       "title": "解析与登录",
-      "status": "legacy",
-      "legacyHash": "#parser",
+      "page": "pages/ParsersPage.vue",
+      "status": "v2",
       "nav": "primary"
     },
     {
@@ -329,10 +327,10 @@
     },
     {
       "id": "subscriptions",
-      "path": "/legacy#weather",
+      "path": "/subscriptions",
       "title": "订阅",
-      "status": "legacy",
-      "legacyHash": "#weather",
+      "page": "pages/SubscriptionsPage.vue",
+      "status": "v2",
       "nav": "primary"
     },
     {
@@ -342,6 +340,14 @@
       "page": "pages/TimelinePage.vue",
       "status": "v2",
       "nav": "primary"
+    },
+    {
+      "id": "tools.files",
+      "path": "/tools/files",
+      "title": "文件与文档",
+      "page": "pages/tools/FilesPage.vue",
+      "status": "v2",
+      "nav": "secondary"
     },
     {
       "id": "tools.generate",
@@ -356,6 +362,14 @@
       "path": "/tools/plugins",
       "title": "插件管理",
       "page": "pages/tools/PluginsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.search",
+      "path": "/tools/search",
+      "title": "搜索",
+      "page": "pages/tools/SearchPage.vue",
       "status": "v2",
       "nav": "secondary"
     },

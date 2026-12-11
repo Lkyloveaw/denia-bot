@@ -21,6 +21,12 @@
 - 助手队列与聊天入口：新增排队数、并发执行和每日任务上限（`ASSISTANT_MAX_QUEUED` / `ASSISTANT_MAX_RUNNING` / `ASSISTANT_DAILY_CAP`），超限返回 429；任务附件只展示 http(s) 或 `/api/` 安全链接；新增 `.助手 状态/公共状态/运行状态/帮助` 指令，并按群主、管理员、主人、超级管理员统一角色权限。
 - 图片预算：新增每会话每日上限（默认 20 张）、图片缓存盘最低剩余空间（默认 200 MiB）与单次请求图片体积上限（默认 6 MiB）；任一限制触发时按顺序省略图片并给出可见说明，不绕过额度。
 - 更新与日志：更新接口返回持久化阶段事件、更新包 manifest、受控文件哈希和版本一致性核对，manifest 缺失或版本不一致时阻止更新；沟通日志支持 `since`/`until` 时间筛选和 `account` 参数（表无账号列时明确返回不可用）；插件参数新增 `required`/`sensitive`，敏感值保存后不再回显。
+- 管理面板 v2 订阅（T4-10）：新增 `/subscriptions` 页，统一展示天气推送、B 站动态、游戏活动、Epic 免费游戏与灾害配置的只读状态、作用域、下次投递和失败原因；新增 `GET /api/subscriptions` 与按需 AI 摘要 `GET/POST /api/subscriptions/summary`（摘要失败降级为原始条目，刷新受限流约束）。
+- 管理面板 v2 文件与文档（T4-11）：新增 `/tools/files` 页与 `GET/POST /api/files`、`/api/documents` 接口，支持上传、预览、下载、删除、保留期清理，以及按 txt/md/html/csv/docx/pptx/xlsx 生成并下载文档；响应不包含文件系统路径，Office 生成能力按依赖安装情况显式降级。
+- 管理面板 v2 解析与登录（T4-12）：新增 `/parsers` 页，支持平台 Cookie/扫码登录、`cookies.txt` 平台识别、通用代理与平台代理开关，并说明 OAuth 未配置；新增 `POST /api/parser/detect`、`GET/POST /api/parser/proxy`、`GET /api/parser/oauth`，未知字段、版本冲突和不可用配置显式报错。
+- 管理面板 v2 搜索（T4-13）：新增 `/tools/search` 页与 `GET/POST /api/search`、来源详情接口，检索本地知识库并展示来源、抓取/更新时间、片段及图片或视频溯源可用性；索引不可用时明确降级，不伪造结果。
+- 管理面板导航：订阅与解析入口从旧版切到 v2，新增「文件与文档」「搜索」二级页，并从「生成」页提供入口。
+- 依赖：`requirements.lock` 新增 `python-docx`、`python-pptx`、`openpyxl`、`XlsxWriter`、`lxml`、`et-xmlfile`，用于文档生成。
 
 ### 修复与加固
 
