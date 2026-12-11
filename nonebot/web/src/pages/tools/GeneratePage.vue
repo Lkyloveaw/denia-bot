@@ -65,5 +65,10 @@ function enabled(kind: 'image' | 'tts'): boolean {
       管理上传文件与导出文档？<router-link :to="{ name: 'tools.files' }">打开文件与文档</router-link>
       · 检索已抓取内容？<router-link :to="{ name: 'tools.search' }">打开搜索</router-link>
     </p>
+    <p class="text-hint" style="margin-top: 8px">
+      管理定时提醒？<router-link :to="{ name: 'tools.reminders' }">打开提醒</router-link>
+      · 维护课表与日程？<router-link :to="{ name: 'tools.schedule' }">打开课表</router-link>
+      · 配置每日简报？<router-link :to="{ name: 'tools.briefings' }">打开简报</router-link>
+    </p>
   </SectionCard>
 </template>

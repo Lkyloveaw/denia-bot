@@ -17,6 +17,9 @@
   "tools.generate": { "page": "pages/tools/GeneratePage.vue", "path": "/tools/generate", "title": "生成", "nav": "primary" },
   "tools.files": { "page": "pages/tools/FilesPage.vue", "path": "/tools/files", "title": "文件与文档", "nav": "secondary" },
   "tools.search": { "page": "pages/tools/SearchPage.vue", "path": "/tools/search", "title": "搜索", "nav": "secondary" },
+  "tools.reminders": { "page": "pages/tools/RemindersPage.vue", "path": "/tools/reminders", "title": "提醒", "nav": "secondary" },
+  "tools.schedule": { "page": "pages/tools/SchedulePage.vue", "path": "/tools/schedule", "title": "课表", "nav": "secondary" },
+  "tools.briefings": { "page": "pages/tools/BriefingsPage.vue", "path": "/tools/briefings", "title": "简报", "nav": "secondary" },
   "tools.plugins": {"page":"pages/tools/PluginsPage.vue","path":"/tools/plugins","title":"插件管理","nav":"secondary"},
   "dev.gallery": { "page": "pages/dev/ComponentGallery.vue", "path": "/dev/components", "title": "组件 gallery", "nav": "secondary" }
 }

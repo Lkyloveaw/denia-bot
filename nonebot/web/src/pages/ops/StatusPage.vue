@@ -101,6 +101,42 @@ type StatusOverviewResponse = {
   counts?: Record<string, unknown> | null
 }
 
+type AlertExplainLog = {
+  name?: string | null
+  label?: string | null
+  href?: string | null
+}
+
+type AlertExplainEvent = {
+  id?: number | null
+  ts?: number | null
+  kind?: string | null
+  title?: string | null
+  detail?: string | null
+  resolved?: boolean | null
+  resolved_ts?: number | null
+}
+
+type AlertExplainResponse = {
+  generated_at?: string | null
+  model?: string | null
+  window_hours?: number | null
+  bullets?: string[] | null
+  suggestions?: string[] | null
+  log?: AlertExplainLog | null
+  events?: AlertExplainEvent[] | null
+  total_events?: number | null
+  truncated?: boolean | null
+  fallback?: boolean | null
+  error?: string | null
+  note?: string | null
+  cached?: boolean | null
+  stale?: boolean | null
+  generated?: boolean | null
+  empty?: boolean | null
+  store_available?: boolean | null
+}
+
 type ServiceView = {
   key: string
   label: string
@@ -119,6 +155,9 @@ const botLoading = ref(false)
 const overview = ref<StatusOverviewResponse | null>(null)
 const overviewError = ref('')
 const overviewLoading = ref(false)
+const alertExplain = ref<AlertExplainResponse | null>(null)
+const alertExplainError = ref('')
+const alertExplainLoading = ref(false)
 const restartBusy = ref(false)
 
 let timer: number | undefined
@@ -164,6 +203,11 @@ const EVENT_KINDS: Record<string, string> = {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
 }
 
 function numeric(value: unknown): number | null {
@@ -361,6 +405,39 @@ const events = computed<StatusEvent[]>(() => {
     ? value.filter((event): event is StatusEvent => typeof event === 'object' && event !== null)
     : []
 })
+const alertExplainGenerated = computed(() => alertExplain.value?.generated === true)
+const alertExplainFallback = computed(() => alertExplain.value?.fallback === true)
+const alertExplainBullets = computed<string[]>(() => stringList(alertExplain.value?.bullets))
+const alertExplainSuggestions = computed<string[]>(() => stringList(alertExplain.value?.suggestions))
+const alertExplainEvents = computed<AlertExplainEvent[]>(() => {
+  const value = alertExplain.value?.events
+  return Array.isArray(value)
+    ? value.filter((event): event is AlertExplainEvent => typeof event === 'object' && event !== null)
+    : []
+})
+const alertExplainLogHref = computed(() => {
+  const href = text(alertExplain.value?.log?.href)
+  return href.startsWith('#/logs') ? href : '#/logs'
+})
+const alertExplainLogLabel = computed(() => text(alertExplain.value?.log?.label) || '运行日志')
+const alertExplainLogName = computed(() => text(alertExplain.value?.log?.name))
+const alertExplainShowRaw = computed(
+  () => alertExplainBullets.value.length === 0 && alertExplainEvents.value.length > 0,
+)
+const alertExplainMeta = computed(() => {
+  const data = alertExplain.value
+  if (!data) return ''
+  const windowHours = numeric(data.window_hours)
+  const parts = [`最近 ${windowHours === null ? 24 : windowHours} 小时`]
+  if (alertExplainGenerated.value) {
+    const generatedAt = text(data.generated_at)
+    parts.push(generatedAt ? `生成于 ${formatTime(generatedAt)}` : '生成时间未知')
+    const model = text(data.model)
+    if (model) parts.push(`模型 ${model}`)
+  }
+  if (data.cached) parts.push(data.stale ? '缓存结果（已过期）' : '缓存结果')
+  return parts.join(' · ')
+})
 const systemHost = computed(() => text(system.value?.hostname) || text(overview.value?.host))
 const hasLive = computed(() => {
   const data = live.value
@@ -478,6 +555,38 @@ async function loadOverview() {
   }
 }
 
+async function loadAlertExplain() {
+  if (alertExplainLoading.value || disposed) return
+  alertExplainLoading.value = true
+  try {
+    const data = await api.get<AlertExplainResponse>('/api/status/explain')
+    if (disposed) return
+    alertExplain.value = data
+    alertExplainError.value = ''
+  } catch (exc) {
+    if (disposed) return
+    alertExplainError.value = exc instanceof Error ? exc.message : '告警解释暂不可用'
+  } finally {
+    alertExplainLoading.value = false
+  }
+}
+
+async function requestAlertExplain() {
+  if (alertExplainLoading.value || disposed) return
+  alertExplainLoading.value = true
+  alertExplainError.value = ''
+  try {
+    const data = await api.post<AlertExplainResponse>('/api/status/explain', {})
+    if (disposed) return
+    alertExplain.value = data
+  } catch (exc) {
+    if (disposed) return
+    alertExplainError.value = exc instanceof Error ? exc.message : '告警解释生成失败'
+  } finally {
+    alertExplainLoading.value = false
+  }
+}
+
 function tick() {
   if (document.hidden) return
   void loadBot()
@@ -512,6 +621,7 @@ async function requestRestart() {
 
 onMounted(() => {
   tick()
+  void loadAlertExplain()
   timer = window.setInterval(tick, 10000)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
@@ -739,6 +849,114 @@ onBeforeUnmount(() => {
           </div>
         </li>
       </ul>
+    </SectionCard>
+
+    <SectionCard
+      title="解释最近告警"
+      description="只读解释最近 24 小时的状态事件，附排查建议与日志入口；不会自动修复或执行命令。"
+      icon="✧"
+      data-test="status-alert-explain"
+    >
+      <template #actions>
+        <AppButton
+          size="sm"
+          :disabled="alertExplainLoading"
+          :aria-busy="alertExplainLoading"
+          aria-label="生成或刷新告警解释"
+          data-test="alert-explain-refresh"
+          @click="requestAlertExplain"
+        >
+          {{ alertExplainLoading ? '解释中…' : alertExplainGenerated ? '重新解释' : '解释最近告警' }}
+        </AppButton>
+      </template>
+      <div v-if="alertExplainError" class="notice error status-notice" role="alert">
+        <span>告警解释加载失败：{{ alertExplainError }}</span>
+        <AppButton size="sm" aria-label="重试告警解释" @click="loadAlertExplain">重试</AppButton>
+      </div>
+      <div v-if="alertExplainLoading && !alertExplain" class="notice" role="status">
+        正在生成告警解释…
+      </div>
+      <div v-else-if="!alertExplain && !alertExplainError" class="notice" role="status">
+        正在读取告警解释…
+      </div>
+      <template v-else-if="alertExplain">
+        <p v-if="alertExplainMeta" class="alert-explain-meta">{{ alertExplainMeta }}</p>
+        <div v-if="alertExplainFallback" class="notice error" role="status" data-test="alert-explain-fallback">
+          {{ text(alertExplain.note) || `AI 解释暂不可用（${text(alertExplain.error)}）。` }}
+        </div>
+        <div v-else-if="text(alertExplain.error)" class="notice error" role="alert">
+          {{ alertExplain.error }}
+        </div>
+        <div
+          v-if="!alertExplainGenerated && alertExplainEvents.length"
+          class="notice"
+          data-test="alert-explain-idle"
+        >
+          {{ text(alertExplain.note) || '尚未生成 AI 解释。' }}
+        </div>
+        <div v-if="alertExplain.empty" class="notice">
+          {{ text(alertExplain.note) || '最近没有记录到状态事件。' }}
+        </div>
+        <template v-else>
+          <div v-if="alertExplainBullets.length" class="alert-explain-block">
+            <h3 class="block-title">事件解释</h3>
+            <ul class="alert-explain-list" aria-label="告警事件解释">
+              <li
+                v-for="(bullet, index) in alertExplainBullets"
+                :key="index"
+                data-test="alert-explain-bullet"
+              >
+                {{ bullet }}
+              </li>
+            </ul>
+          </div>
+          <div v-if="alertExplainSuggestions.length" class="alert-explain-block">
+            <h3 class="block-title">排查建议</h3>
+            <ul class="alert-explain-list" aria-label="告警排查建议">
+              <li
+                v-for="(suggestion, index) in alertExplainSuggestions"
+                :key="index"
+                data-test="alert-explain-suggestion"
+              >
+                {{ suggestion }}
+              </li>
+            </ul>
+          </div>
+          <p class="alert-explain-log">
+            <a :href="alertExplainLogHref" data-test="alert-explain-log">
+              查看{{ alertExplainLogLabel }}<template v-if="alertExplainLogName">（{{ alertExplainLogName }}）</template>
+            </a>
+            <span v-if="numeric(alertExplain.total_events) !== null">
+              · 共 {{ alertExplain.total_events }} 条事件
+              <template v-if="alertExplain.truncated">（已截断）</template>
+            </span>
+          </p>
+          <div v-if="alertExplainShowRaw" class="alert-explain-block">
+            <h3 class="block-title">原始事件</h3>
+            <ul class="alert-explain-events list-reset" aria-label="原始告警事件">
+              <li
+                v-for="(event, index) in alertExplainEvents"
+                :key="`${event.ts ?? index}-${event.id ?? index}`"
+                class="event-row"
+                data-test="alert-explain-event"
+              >
+                <div class="event-top">
+                  <span class="event-title">
+                    <StatusDot :tone="eventTone(event)" />
+                    {{ eventTitle(event) }}
+                  </span>
+                  <time class="event-time">{{ eventTime(event) }}</time>
+                </div>
+                <p v-if="text(event.detail)" class="event-detail">{{ event.detail }}</p>
+                <div v-if="eventKind(event) || event.resolved" class="event-tags">
+                  <span v-if="eventKind(event)" class="pill">{{ eventKind(event) }}</span>
+                  <span v-if="event.resolved" class="pill">已恢复</span>
+                </div>
+              </li>
+            </ul>
+          </div>
+        </template>
+      </template>
     </SectionCard>
   </div>
 </template>
@@ -985,6 +1203,51 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   margin-top: 6px;
+}
+
+.alert-explain-meta {
+  margin: 0 0 10px;
+  color: var(--text-8);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+
+.alert-explain-block {
+  margin-top: 14px;
+}
+
+.alert-explain-block .block-title {
+  margin-top: 0;
+}
+
+.alert-explain-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--text-5);
+  font-size: var(--fs-13);
+  overflow-wrap: anywhere;
+}
+
+.alert-explain-list li::marker {
+  color: var(--text-9);
+}
+
+.alert-explain-log {
+  margin: 14px 0 0;
+  color: var(--text-8);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
+}
+
+.alert-explain-log a {
+  color: var(--accent);
+}
+
+.alert-explain-events {
+  display: grid;
+  gap: 2px;
 }
 
 @media (max-width: 1024px) {
