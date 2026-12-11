@@ -6,6 +6,7 @@ import { useToast } from '../../composables/useToast'
 import AppButton from '../../components/ui/AppButton.vue'
 import AppField from '../../components/ui/AppField.vue'
 import AppSwitch from '../../components/ui/AppSwitch.vue'
+import Combobox from '../../components/ui/Combobox.vue'
 import Drawer from '../../components/ui/Drawer.vue'
 import Listbox from '../../components/ui/Listbox.vue'
 import SectionCard from '../../components/ui/SectionCard.vue'
@@ -53,7 +54,8 @@ const settingsBusy = ref(false)
 const settingsError = ref('')
 
 const knownUsers = ref<string[]>([])
-const userId = ref('')
+const userChoice = ref('')
+const userQuery = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const loadedUser = ref('')
@@ -79,6 +81,9 @@ const filtered = computed(() =>
       (sourceFilter.value === 'all' || memory.source === sourceFilter.value) &&
       (kindFilter.value === 'all' || memory.kind === kindFilter.value),
   ),
+)
+const knownUserOptions = computed<ListboxOption[]>(() =>
+  knownUsers.value.map((user) => ({ value: user, label: user })),
 )
 const loaded = computed(() => loadedUser.value !== '')
 const limitsValid = computed(
@@ -178,7 +183,21 @@ async function loadUsers(): Promise<void> {
   }
 }
 
-async function loadUser(id = userId.value.trim()): Promise<void> {
+function onUserChoice(value: string): void {
+  if (knownUsers.value.includes(value)) {
+    userChoice.value = value
+    userQuery.value = ''
+  } else {
+    userQuery.value = value
+  }
+}
+
+function onUserSearch(value: string): void {
+  userQuery.value = value.trim()
+  if (!userQuery.value) userChoice.value = ''
+}
+
+async function loadUser(id = (userQuery.value || userChoice.value).trim()): Promise<void> {
   if (!/^\d+$/.test(id)) {
     loadError.value = '请输入纯数字 QQ 号'
     return
@@ -200,7 +219,10 @@ async function loadUser(id = userId.value.trim()): Promise<void> {
         )
       : {}
     loadedUser.value = id
-    userId.value = id
+    if (knownUsers.value.includes(id)) {
+      userChoice.value = id
+      userQuery.value = ''
+    }
   } catch (exc) {
     loadError.value = errorText(exc, '用户记忆加载失败')
     loadedUser.value = ''
@@ -365,17 +387,16 @@ onMounted(async () => {
     <SectionCard title="用户记忆" description="查看、纠正文本并调整类型、范围与置信度。" icon="◇">
       <form class="lookup" @submit.prevent="loadUser()">
         <AppField id="memory-user" label="QQ 号" hint="可从已知用户中选一个，或直接输入。">
-          <input
-            id="memory-user"
-            v-model="userId"
-            inputmode="numeric"
+          <Combobox
+            :model-value="userChoice"
+            :options="knownUserOptions"
+            label="QQ 号"
             placeholder="例如 10001"
-            list="memory-users"
+            allow-custom
+            @update:model-value="onUserChoice"
+            @search="onUserSearch"
           />
         </AppField>
-        <datalist id="memory-users">
-          <option v-for="user in knownUsers" :key="user" :value="user" />
-        </datalist>
         <AppButton type="submit" variant="primary" :disabled="loading">
           {{ loading ? '加载中…' : '加载记忆' }}
         </AppButton>

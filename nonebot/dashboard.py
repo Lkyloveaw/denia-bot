@@ -314,6 +314,66 @@ def _bot_health():
     return {key: value for key, value in result.items() if key != 'start_token'}
 
 
+def _normalized_version(value) -> str:
+    text = str(value or '').strip().lower()
+    if text.startswith('v'):
+        text = text[1:]
+    return re.sub(r'[-_\s]', '', text)
+
+
+def _version_agreement(manifest, *, panel, package, bot, deployed, head=None):
+    """三方/manifest 版本核对；manifest 缺失时绝不返回通过。"""
+    if not isinstance(manifest, dict):
+        manifest = {'available': False, 'reason': 'MANIFEST_MISSING'}
+    available = bool(manifest.get('available')) and bool(manifest.get('version'))
+    target = _normalized_version(manifest.get('version')) if available else ''
+
+    def compare(value):
+        if not available or not target:
+            return None
+        key = _normalized_version(value)
+        return None if not key else key == target
+
+    checks = {
+        'panel': compare(panel),
+        'package': compare(package),
+        'bot': compare(bot),
+        'deployed': compare(deployed),
+    }
+    commit = str(manifest.get('commit') or '').strip()
+    head_text = str(head or '').strip()
+    if not available or not commit or not head_text:
+        commit_matches = None
+    else:
+        commit_matches = (
+            head_text.startswith(commit) or commit.startswith(head_text)
+        )
+    mismatched = [name for name, value in checks.items() if value is False]
+    missing = [name for name, value in checks.items() if value is None]
+    return {
+        'available': available,
+        'reason': None if available else (manifest.get('reason') or 'MANIFEST_MISSING'),
+        'version': manifest.get('version') if available else None,
+        'commit': manifest.get('commit') if available else None,
+        'built_at': manifest.get('built_at') if available else None,
+        'checks': checks,
+        'commit_matches': commit_matches,
+        'mismatched': mismatched,
+        'missing': missing,
+        'ok': available and not mismatched and not missing,
+    }
+
+
+def _supervisor_manifest():
+    getter = getattr(supervisor, 'manifest', None)
+    if not callable(getter):
+        return {'available': False, 'reason': 'MANIFEST_MISSING'}
+    try:
+        return getter()
+    except Exception:
+        return {'available': False, 'reason': 'MANIFEST_UNREADABLE'}
+
+
 supervisor = update_supervisor.UpdateSupervisor(
     ROOT.parent,
     data_dir=ROOT / 'data',
@@ -661,6 +721,17 @@ async def version(req: Request):
         build = json.loads((WEB_DIR / 'build.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
         pass
+    deployed_version = _deployed_version()
+    manifest = _supervisor_manifest()
+    agreement = _version_agreement(
+        manifest,
+        panel=app_version.VERSION,
+        package=app_version.PACKAGE_VERSION,
+        bot=health.get('version'),
+        deployed=deployed_version,
+        head=git.get('head'),
+    )
+    supervisor_status = supervisor.status()
     return {
         'panel': {
             'version': app_version.VERSION,
@@ -674,9 +745,11 @@ async def version(req: Request):
             'started_at': health.get('started_at'),
             'version': health.get('version'),
         },
-        'deployed': {'version': _deployed_version()},
+        'deployed': {'version': deployed_version},
+        'manifest': manifest,
+        'agreement': agreement,
         'update': {
-            key: supervisor.status().get(key)
+            key: supervisor_status.get(key)
             for key in ('status', 'phase', 'failed_phase', 'rolled_back', 'updated')
         },
         'git': {
@@ -914,7 +987,15 @@ def _update_failure_response(result):
 def update_status(req: Request):
     authorized(req)
     view = update_view(updater.status())
-    view['supervisor'] = supervisor.status()
+    supervisor_state = supervisor.status()
+    view['supervisor'] = supervisor_state
+    events = (
+        supervisor_state.get('events')
+        if isinstance(supervisor_state, dict)
+        else None
+    )
+    view['events'] = events if isinstance(events, list) else []
+    view['manifest'] = _supervisor_manifest()
     return view
 
 @app.post('/api/update')
@@ -1473,6 +1554,9 @@ def conversations(
     profile: str = '',
     scope: str = '',
     keyword: str = '',
+    since: str | None = None,
+    until: str | None = None,
+    account: str = '',
 ):
     authorized(req)
     try:
@@ -1482,6 +1566,9 @@ def conversations(
             profile=profile or None,
             scope=scope or None,
             keyword=keyword or None,
+            since=since or None,
+            until=until or None,
+            account=account or None,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc))

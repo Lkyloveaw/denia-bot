@@ -68,6 +68,15 @@ test('memory page saves settings and edits metadata', async ({ page }) => {
         },
       })
     }
+    if (path === '/api/user/10002') {
+      return route.fulfill({
+        json: {
+          memories,
+          enabled: true,
+          stats: { memories: 2, relations: 1, conflicts: 0, observations: 3 },
+        },
+      })
+    }
     if (path === '/api/memory/update' && request.method() === 'POST') {
       updateBody = request.postDataJSON()
       return route.fulfill({ json: { ok: true, memory: {} } })
@@ -77,6 +86,9 @@ test('memory page saves settings and edits metadata', async ({ page }) => {
     }
     return route.fulfill({ json: {} })
   })
+  // Vite dev serves modules under /src/...; keep the mock globs from
+  // swallowing them (including /src/router/legacy-hash.ts) without a build.
+  await page.route('**/src/**', (route) => route.continue())
 
   await page.goto('/#/memory')
   await expect(page.locator('h1')).toHaveText('记忆')
@@ -92,6 +104,13 @@ test('memory page saves settings and edits metadata', async ({ page }) => {
   await page.getByRole('button', { name: '10001' }).click()
   await expect(page.locator('[data-test=memory-list]')).toBeVisible()
   await expect(page.getByText('用户喜欢喝咖啡')).toBeVisible()
+
+  const lookup = page.getByRole('combobox', { name: 'QQ 号' })
+  await lookup.fill('10001')
+  await expect(page.getByRole('option', { name: '10001' })).toBeVisible()
+  await lookup.press('Enter')
+  await page.getByRole('button', { name: '加载记忆' }).click()
+  await expect(page.locator('[data-test=memory-list]')).toBeVisible()
 
   await page.getByRole('button', { name: '群聊', exact: true }).click()
   await expect(page.getByText('用户喜欢喝咖啡')).toHaveCount(0)
@@ -115,5 +134,10 @@ test('memory page saves settings and edits metadata', async ({ page }) => {
     scope_id: 'private',
     confidence: 0.65,
   })
+
+  await lookup.fill('10002')
+  await page.getByRole('button', { name: '加载记忆' }).click()
+  await expect(page.locator('[data-test=memory-list]')).toBeVisible()
+  await expect(page.getByText('用户在群里很少发言')).toBeVisible()
   expect(pageErrors).toEqual([])
 })

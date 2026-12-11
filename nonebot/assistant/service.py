@@ -10,9 +10,11 @@ import json
 import logging
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from . import tools
+from .config import AssistantConfig
 from .store import (
     DEFAULT_PATH,
     DEFAULT_WARMUP,
@@ -25,14 +27,42 @@ from .store import (
 log = logging.getLogger(__name__)
 
 
+class TaskLimit(ValueError):
+    """The queue, concurrency or daily budget refused a new task."""
+
+
+def _day_start(now=None) -> float:
+    stamp = time.time() if now is None else now
+    return datetime.fromtimestamp(stamp).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).timestamp()
+
+
 class AssistantService:
     """Public service façade used by the panel and by the worker."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, config=None):
         self.path = Path(path) if path is not None else DEFAULT_PATH
+        self.config = config if config is not None else AssistantConfig.from_env()
 
     def _store(self) -> Store:
         return Store(self.path)
+
+    def _check_limits(self) -> None:
+        store = self._store()
+        config = self.config
+        if store.count_status('queued') >= config.max_queued:
+            raise TaskLimit(
+                f'任务队列已满（最多 {config.max_queued} 个排队任务），请稍后再试'
+            )
+        if store.count_status('running') >= config.max_running:
+            raise TaskLimit(
+                f'同时执行的任务已达上限（{config.max_running} 个），请稍后再试'
+            )
+        if store.count_created_since(_day_start()) >= config.daily_cap:
+            raise TaskLimit(
+                f'今日任务数量已达上限（{config.daily_cap} 个），请明天再试'
+            )
 
     def submit(self, tool, args=None, prompt='', actor='admin') -> dict:
         spec = tools.get_tool(tool)
@@ -54,6 +84,7 @@ class AssistantService:
             json.dumps(args, ensure_ascii=False, allow_nan=False)
         except (TypeError, ValueError):
             raise ValueError('args 须为可序列化的 JSON 对象') from None
+        self._check_limits()
         return self._store().create_task(
             task_id=uuid.uuid4().hex,
             tool=tool,
@@ -93,9 +124,22 @@ class AssistantService:
             return self._store().finish_task(
                 task['id'], 'failed', error=error[:500], duration=duration
             )
-        return self._store().finish_task(
-            task['id'], 'done', result=result, duration=time.monotonic() - started
-        )
+        attachments = None
+        if isinstance(result, dict) and isinstance(result.get('attachments'), list):
+            # Copy the reference list; tool results are stored unchanged.
+            attachments = list(result['attachments'])
+        duration = time.monotonic() - started
+        try:
+            return self._store().finish_task(
+                task['id'], 'done', result=result, attachments=attachments,
+                duration=duration,
+            )
+        except ValueError as exc:
+            log.warning('assistant tool %s returned invalid attachments: %s', task['tool'], exc)
+            return self._store().finish_task(
+                task['id'], 'failed', error=f'附件格式无效：{exc}'[:500],
+                duration=duration,
+            )
 
     def recover_running(self) -> int:
         return self._store().recover_running()
@@ -118,5 +162,6 @@ __all__ = [
     'AssistantService',
     'DEFAULT_WARMUP',
     'TaskConflict',
+    'TaskLimit',
     'TaskNotFound',
 ]

@@ -84,7 +84,6 @@ __pycache__/
 node_modules/
 nonebot/web/test-results/
 nonebot/web/playwright-report/
-nonebot/web/dist/build.json
 docker/playwright-renderer/vendor/
 parser_deps/
 

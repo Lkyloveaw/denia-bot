@@ -122,6 +122,23 @@ describe('Drawer', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
+  it('locks body scroll while open and restores it on close', async () => {
+    const view = mount(Drawer, {
+      attachTo: document.body,
+      props: { open: false, title: '详情' },
+      slots: { default: '<button>操作</button>' },
+    })
+    wrapper = view
+
+    await view.setProps({ open: true })
+    await nextTick()
+    expect(document.body.style.overflow).toBe('hidden')
+
+    await view.setProps({ open: false })
+    await nextTick()
+    expect(document.body.style.overflow).toBe('')
+  })
+
   it('removes its document keydown listener on unmount', async () => {
     const addEventListener = vi.spyOn(document, 'addEventListener')
     const removeEventListener = vi.spyOn(document, 'removeEventListener')

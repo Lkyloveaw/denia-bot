@@ -60,7 +60,7 @@ def test_first_consume_creates_state_with_default_limit(tmp_path):
     assert result['status']['limit'] == media_budget.DEFAULT_LIMIT
     assert result['status']['remaining'] == media_budget.DEFAULT_LIMIT - 1
     assert result['status']['full'] is False
-    assert read_state(path) == {'day': day_of(DAY1), 'used': 1}
+    assert read_state(path) == {'day': day_of(DAY1), 'used': 1, 'scopes': {}}
     assert [item.name for item in folder.iterdir()] == ['media_budget.json']
 
 
@@ -129,7 +129,7 @@ def test_day_rollover_resets_used_without_status_writing(tmp_path):
     assert result['denied'] == 0
     assert result['status']['used'] == 2
     assert result['status']['remaining'] == 1
-    assert read_state(path) == {'day': day_of(DAY2), 'used': 2}
+    assert read_state(path) == {'day': day_of(DAY2), 'used': 2, 'scopes': {}}
 
 
 @pytest.mark.parametrize('body', [
@@ -156,7 +156,7 @@ def test_corrupt_or_stale_state_resets_safely(tmp_path, body):
     assert result['granted'] == 2
     assert result['denied'] == 0
     assert result['status']['used'] == 2
-    assert read_state(path) == {'day': day_of(DAY1), 'used': 2}
+    assert read_state(path) == {'day': day_of(DAY1), 'used': 2, 'scopes': {}}
 
 
 def test_corrupt_state_logs_warning_but_returns_zero_snapshot(tmp_path, caplog):
@@ -204,7 +204,7 @@ def test_concurrent_consumes_never_exceed_limit(tmp_path):
     assert sum(item['denied'] for item in results) == workers - limit
     assert all(item['granted'] + item['denied'] == 1 for item in results)
     assert all(item['allowed'] == (item['granted'] == 1) for item in results)
-    assert read_state(path) == {'day': day_of(DAY1), 'used': limit}
+    assert read_state(path) == {'day': day_of(DAY1), 'used': limit, 'scopes': {}}
     assert media_budget.status(path, limit=limit, now=DAY1)['used'] == limit
 
 
@@ -215,3 +215,176 @@ def test_state_file_mode_is_0600(tmp_path):
     media_budget.consume(1, path=path, now=DAY1)
 
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_scope_denies_after_session_limit_without_touching_global_quota(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    first = media_budget.consume(
+        3, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert first['granted'] == 2
+    assert first['denied'] == 0  # 与全局上限一致：请求量先夹到会话上限，再算拒绝
+    assert first['status']['used'] == 2
+    assert first['status']['scope_used'] == 2
+    assert first['status']['scope_full'] is True
+
+    second = media_budget.consume(
+        1, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert second['allowed'] is False
+    assert second['granted'] == 0
+    assert second['status']['used'] == 2
+    assert second['status']['scope_remaining'] == 0
+    assert second['status']['scope_full'] is True
+    assert second['status']['full'] is False  # 只是这个会话满了，部署总量还有
+    assert read_state(path) == {
+        'day': day_of(DAY1), 'used': 2, 'scopes': {'group:1': 2},
+    }
+
+
+def test_scopes_are_independent(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    assert media_budget.consume(
+        2, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )['granted'] == 2
+
+    result = media_budget.consume(
+        1, path=path, limit=10, scope='group:2', session_limit=2, now=DAY1,
+    )
+
+    assert result['granted'] == 1
+    assert result['status']['used'] == 3
+    assert result['status']['scope_used'] == 1
+    assert result['status']['scope_remaining'] == 1
+    assert read_state(path)['scopes'] == {'group:1': 2, 'group:2': 1}
+    group_one = media_budget.status(
+        path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert group_one['scope_full'] is True
+    assert group_one['used'] == 3
+
+
+def test_global_and_session_caps_share_the_grant(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    assert media_budget.consume(
+        2, path=path, limit=3, scope='group:1', session_limit=5, now=DAY1,
+    )['granted'] == 2
+
+    result = media_budget.consume(
+        2, path=path, limit=3, scope='group:2', session_limit=5, now=DAY1,
+    )
+
+    assert result['granted'] == 1
+    assert result['denied'] == 1
+    assert result['status']['full'] is True
+    assert result['status']['scope_full'] is False
+    assert read_state(path)['scopes'] == {'group:1': 2, 'group:2': 1}
+
+
+def test_day_rollover_resets_session_counts(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    media_budget.consume(
+        2, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+
+    preview = media_budget.status(
+        path, limit=10, scope='group:1', session_limit=2, now=DAY2,
+    )
+    assert preview['day'] == day_of(DAY2)
+    assert preview['used'] == 0
+    assert preview['scope_used'] == 0
+    assert preview['scope_remaining'] == 2
+
+    result = media_budget.consume(
+        2, path=path, limit=10, scope='group:1', session_limit=2, now=DAY2,
+    )
+    assert result['granted'] == 2
+    assert read_state(path) == {
+        'day': day_of(DAY2), 'used': 2, 'scopes': {'group:1': 2},
+    }
+
+
+def test_legacy_day_used_file_reads_as_empty_scopes(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    path.write_text(json.dumps({'day': day_of(DAY1), 'used': 4}), encoding='utf-8')
+
+    preview = media_budget.status(
+        path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert preview['used'] == 4
+    assert preview['scope_used'] == 0
+    assert preview['scope_remaining'] == 2
+    assert preview['scope_unavailable'] is False
+
+    result = media_budget.consume(
+        1, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert result['granted'] == 1
+    assert read_state(path) == {
+        'day': day_of(DAY1), 'used': 5, 'scopes': {'group:1': 1},
+    }
+
+
+def test_corrupt_scopes_fail_closed_and_stay_untouched(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    path.write_text(
+        json.dumps({'day': day_of(DAY1), 'used': 1, 'scopes': ['broken']}),
+        encoding='utf-8',
+    )
+    before = path.read_bytes()
+
+    preview = media_budget.status(
+        path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert preview['used'] == 1
+    assert preview['scope_unavailable'] is True
+    assert preview['scope_full'] is True
+
+    result = media_budget.consume(
+        1, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert result['allowed'] is False
+    assert result['granted'] == 0
+    assert result['denied'] == 1
+    assert result['status']['scope_unavailable'] is True
+    assert path.read_bytes() == before
+
+
+def test_corrupt_scope_count_is_treated_as_exhausted(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    path.write_text(json.dumps({
+        'day': day_of(DAY1),
+        'used': 1,
+        'scopes': {'group:1': 'many', 'group:2': -4, 'group:3': 99},
+    }), encoding='utf-8')
+
+    for scope in ('group:1', 'group:2', 'group:3'):
+        preview = media_budget.status(
+            path, limit=10, scope=scope, session_limit=2, now=DAY1,
+        )
+        assert preview['scope_used'] == 2, scope
+        assert preview['scope_full'] is True, scope
+
+    result = media_budget.consume(
+        1, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert result['granted'] == 0
+
+
+def test_unscoped_consume_does_not_reset_corrupt_scopes(tmp_path):
+    path = tmp_path / 'media_budget.json'
+    path.write_text(
+        json.dumps({'day': day_of(DAY1), 'used': 1, 'scopes': 'broken'}),
+        encoding='utf-8',
+    )
+
+    result = media_budget.consume(1, path=path, limit=10, now=DAY1)
+
+    assert result['granted'] == 1
+    assert read_state(path)['used'] == 2
+    assert read_state(path)['scopes'] is None
+    denied = media_budget.consume(
+        1, path=path, limit=10, scope='group:1', session_limit=2, now=DAY1,
+    )
+    assert denied['granted'] == 0
+    assert denied['status']['scope_unavailable'] is True

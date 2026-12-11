@@ -272,3 +272,99 @@ def test_schema_mismatch_degrades(tmp_path):
     assert data['reason'] == 'schema_mismatch'
     assert data['items'] == []
     assert data['next_before'] is None
+
+
+# ------------------------------------------------------------ time filters
+
+
+def _local_epoch(text):
+    from datetime import datetime
+    return datetime.strptime(text, '%Y.%m.%d %H:%M:%S').timestamp()
+
+
+def test_since_until_accept_epoch_and_iso(tmp_path):
+    path = _database(
+        tmp_path,
+        [
+            {'id': 1, 'time': '2026.12.10 09:00:00'},
+            {'id': 2, 'time': '2026.12.10 10:00:00'},
+            {'id': 3, 'time': '2026.12.10 11:00:00'},
+        ],
+    )
+
+    since_epoch = conversation_log.query(path=path, since=_local_epoch('2026.12.10 10:00:00'))
+    assert [item['id'] for item in since_epoch['items']] == [3, 2]
+
+    until_epoch = conversation_log.query(path=path, until=_local_epoch('2026.12.10 10:00:00'))
+    assert [item['id'] for item in until_epoch['items']] == [2, 1]
+
+    window = conversation_log.query(
+        path=path,
+        since='2026-12-10T10:00:00',
+        until='2026-12-10 11:00:00',
+    )
+    assert [item['id'] for item in window['items']] == [3, 2]
+    assert window['next_before'] is None
+
+    db_format = conversation_log.query(path=path, since='2026.12.10 10:00:00')
+    assert [item['id'] for item in db_format['items']] == [3, 2]
+
+    paged = conversation_log.query(path=path, since='2026-12-10T10:00:00', limit=1)
+    assert [item['id'] for item in paged['items']] == [3]
+    assert paged['next_before'].endswith('|3')
+    older = conversation_log.query(
+        path=path, since='2026-12-10T10:00:00', limit=1, before=paged['next_before']
+    )
+    assert [item['id'] for item in older['items']] == [2]
+
+
+def test_invalid_time_input_raises_value_error(tmp_path):
+    path = _database(tmp_path, [{'id': 1}])
+    with pytest.raises(ValueError):
+        conversation_log.query(path=path, since='昨天')
+    with pytest.raises(ValueError):
+        conversation_log.query(path=path, until='2026-13-40T99:99:99')
+    with pytest.raises(ValueError):
+        conversation_log.query(
+            path=path,
+            since='2026-12-11T00:00:00',
+            until='2026-12-10T00:00:00',
+        )
+
+
+def test_sqlite_url_resolves_database_without_leaking_url(tmp_path, monkeypatch):
+    path = _database(tmp_path, [{'id': 1}])
+    url = f'sqlite:///{path.as_posix()}'
+    monkeypatch.setenv('SQLALCHEMY_DATABASE_URL', url)
+
+    assert conversation_log.resolve_database_path() == path
+    data = conversation_log.query()
+    assert data['available'] is True
+    assert [item['id'] for item in data['items']] == [1]
+    assert url not in __import__('json').dumps(data)
+
+    monkeypatch.setenv('SQLALCHEMY_DATABASE_URL', 'sqlite:///data/db.sqlite3')
+    assert conversation_log.resolve_database_path() == conversation_log.DEFAULT_PATH
+
+    monkeypatch.setenv('SQLALCHEMY_DATABASE_URL', 'sqlite://')
+    assert conversation_log.resolve_database_path() == conversation_log.DEFAULT_PATH
+
+    monkeypatch.setenv('SQLALCHEMY_DATABASE_URL', 'mysql://user:secret@host/db')
+    assert conversation_log.resolve_database_path() == conversation_log.DEFAULT_PATH
+
+
+def test_account_filter_is_documented_when_column_missing(tmp_path):
+    path = _database(tmp_path, [{'id': 1}, {'id': 2}])
+    data = conversation_log.query(path=path, account='10001')
+    assert [item['id'] for item in data['items']] == [2, 1]
+    assert data['account_filter']['available'] is False
+    assert data['account_filter']['reason'] == conversation_log.ACCOUNT_UNAVAILABLE_REASON
+    assert '未做归属推断' in data['account_filter']['message']
+
+
+def test_missing_db_still_degrades_with_time_filters(tmp_path):
+    path = tmp_path / 'missing' / 'db.sqlite3'
+    data = conversation_log.query(path=path, since='2026-12-10T00:00:00')
+    assert data['available'] is False
+    assert data['reason'] == 'db_unavailable'
+    assert data['items'] == []

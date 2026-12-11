@@ -2,6 +2,7 @@
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
@@ -98,3 +99,134 @@ def test_all_normalizations_fail_skips_consume_and_explains(tmp_path):
     assert message.resources == []
     assert '有 2 张图片无法处理' in message.message
     assert '看看' in message.message
+
+
+def test_consume_receives_conversation_scope_and_session_limit(tmp_path):
+    message = make_message(tmp_path, 1)
+    with patch.object(
+        guard.mb, 'consume',
+        return_value={'allowed': True, 'granted': 1, 'denied': 0,
+                      'status': {'used': 1, 'limit': 100, 'full': False}},
+    ) as consume:
+        asyncio.run(guard.prepare(message))
+
+    assert consume.call_args.kwargs['scope'] == 'group:2'
+    assert consume.call_args.kwargs['session_limit'] == guard.session_limit_value()
+
+
+def test_private_scope_uses_userid_not_groupid(tmp_path):
+    message = make_message(tmp_path, 1)
+    message.groupid = '-1'
+    message.userid = '42'
+    with patch.object(
+        guard.mb, 'consume',
+        return_value={'allowed': True, 'granted': 1, 'denied': 0,
+                      'status': {'used': 1, 'limit': 100, 'full': False}},
+    ) as consume:
+        asyncio.run(guard.prepare(message))
+
+    assert consume.call_args.kwargs['scope'] == 'private:42'
+
+
+def test_scope_falls_back_to_unknown():
+    assert guard.conversation_scope(Message()) == 'unknown'
+
+
+def test_session_budget_denial_explains_conversation_cap(tmp_path):
+    message = make_message(tmp_path, 2)
+    with patch.object(
+        guard.mb, 'consume',
+        return_value={
+            'allowed': False, 'granted': 0, 'denied': 2,
+            'status': {'used': 5, 'limit': 100, 'full': False,
+                       'scope': 'group:2', 'scope_used': 20, 'scope_limit': 20,
+                       'scope_remaining': 0, 'scope_full': True,
+                       'scope_unavailable': False},
+        },
+    ):
+        asyncio.run(guard.prepare(message))
+
+    assert message.resources == []
+    assert '本会话图片预算已用完' in message.message
+    assert '今日图片预算已用完' not in message.message
+
+
+def test_partial_session_grant_names_conversation_budget(tmp_path):
+    message = make_message(tmp_path, 2)
+    with patch.object(
+        guard.mb, 'consume',
+        return_value={
+            'allowed': True, 'granted': 1, 'denied': 1,
+            'status': {'used': 1, 'limit': 100, 'full': False,
+                       'scope': 'group:2', 'scope_used': 20, 'scope_limit': 20,
+                       'scope_remaining': 0, 'scope_full': True,
+                       'scope_unavailable': False},
+        },
+    ):
+        asyncio.run(guard.prepare(message))
+
+    assert len(message.resources) == 1
+    assert '本会话图片预算仅剩 1 张' in message.message
+
+
+def test_global_note_wins_when_both_caps_are_full(tmp_path):
+    message = make_message(tmp_path, 1)
+    with patch.object(
+        guard.mb, 'consume',
+        return_value={
+            'allowed': False, 'granted': 0, 'denied': 1,
+            'status': {'used': 100, 'limit': 100, 'full': True,
+                       'scope': 'group:2', 'scope_used': 20, 'scope_limit': 20,
+                       'scope_remaining': 0, 'scope_full': True,
+                       'scope_unavailable': False},
+        },
+    ):
+        asyncio.run(guard.prepare(message))
+
+    assert message.resources == []
+    assert '今日图片预算已用完' in message.message
+    assert '本会话' not in message.message
+
+
+def test_low_disk_space_drops_images_before_normalizing(tmp_path):
+    message = make_message(tmp_path, 2)
+    with patch.object(guard, '_free_space_root', return_value=tmp_path), patch.object(
+        guard.shutil, 'disk_usage', return_value=SimpleNamespace(free=0),
+    ), patch.object(guard.il, 'normalize_image') as normalize, patch.object(
+        guard.mb, 'consume',
+    ) as consume:
+        asyncio.run(guard.prepare(message))
+
+    normalize.assert_not_called()
+    consume.assert_not_called()
+    assert message.resources == []
+    assert '图片缓存空间不足' in message.message
+
+
+def test_payload_cap_keeps_order_and_drops_tail(tmp_path):
+    message = make_message(tmp_path, 3)
+    with patch.object(guard, 'max_payload_value', return_value=8), patch.object(
+        guard, '_encoded_size', side_effect=[4, 4, 4],
+    ), patch.object(
+        guard.mb, 'consume',
+        return_value={'allowed': True, 'granted': 2, 'denied': 0,
+                      'status': {'used': 2, 'limit': 100, 'full': False}},
+    ) as consume:
+        asyncio.run(guard.prepare(message))
+
+    kept = [Path(resource.path).name for resource in message.resources]
+    assert kept == ['0-vision.jpeg', '1-vision.jpeg']
+    assert '已省略末尾 1 张' in message.message
+    assert consume.call_args.args == (2,)
+
+
+def test_payload_cap_can_drop_everything_without_charging_budget(tmp_path):
+    message = make_message(tmp_path, 1)
+    with patch.object(guard, 'max_payload_value', return_value=3), patch.object(
+        guard, '_encoded_size', return_value=10,
+    ), patch.object(guard.mb, 'consume') as consume:
+        asyncio.run(guard.prepare(message))
+
+    assert message.resources == []
+    assert '已省略末尾 1 张' in message.message
+    consume.assert_not_called()

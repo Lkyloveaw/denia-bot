@@ -7,6 +7,7 @@ import SectionCard from '../../components/ui/SectionCard.vue'
 import StatusDot from '../../components/ui/StatusDot.vue'
 import type { ListboxOption } from '../../components/ui/types'
 import { useToast } from '../../composables/useToast'
+import { useConfirm } from '../../composables/useConfirm'
 
 type TabKey = 'runtime' | 'conversations' | 'update'
 
@@ -49,7 +50,40 @@ type ConversationsResponse = {
   limit: number
 }
 
+type UpdateEvent = {
+  stage: string
+  ok: boolean
+  at?: string | null
+  code?: string | null
+  message?: string | null
+  error?: { code?: string | null; message?: string | null } | null
+  rolled_back?: boolean | null
+}
+
+type ManifestInfo = {
+  available: boolean
+  reason?: string | null
+  message?: string | null
+  version?: string | null
+  commit?: string | null
+  built_at?: string | null
+}
+
+type VersionAgreement = {
+  available?: boolean
+  reason?: string | null
+  version?: string | null
+  commit?: string | null
+  built_at?: string | null
+  checks?: Record<string, boolean | null> | null
+  commit_matches?: boolean | null
+  mismatched?: string[]
+  missing?: string[]
+  ok?: boolean
+}
+
 type UpdateResponse = {
+  status?: string | null
   version?: string | null
   restart_available?: boolean | null
   available?: boolean | null
@@ -61,10 +95,16 @@ type UpdateResponse = {
   dirty?: boolean | null
   ahead?: number | null
   behind?: number | null
+  can_apply?: boolean | null
   changed?: string[] | null
   commits?: string[] | null
   requirements_changed?: boolean | null
   migration_changed?: boolean | null
+  requirements_sha256?: string | null
+  migration_sha256?: string | null
+  manifest?: ManifestInfo | null
+  agreement?: VersionAgreement | null
+  events?: UpdateEvent[] | null
   supervisor?: {
     status?: string | null
     phase?: string | null
@@ -72,7 +112,13 @@ type UpdateResponse = {
     rolled_back?: boolean | null
     updated?: boolean | null
     error?: { code?: string | null; message?: string | null } | null
+    events?: UpdateEvent[] | null
   } | null
+}
+
+type VersionResponse = {
+  manifest?: ManifestInfo | null
+  agreement?: VersionAgreement | null
 }
 
 type LiveState = 'connecting' | 'live' | 'polling' | 'closed'
@@ -116,6 +162,7 @@ const CONVERSATION_POLL_MS = 10000
 
 const api = useApi()
 const toast = useToast()
+const { ask } = useConfirm()
 
 const tab = ref<TabKey>('runtime')
 
@@ -146,6 +193,7 @@ const updateData = ref<UpdateResponse | null>(null)
 const updateError = ref('')
 const updateLoading = ref(false)
 const updateChecking = ref(false)
+const updateApplying = ref(false)
 
 let disposed = false
 let runtimeSeq = 0
@@ -239,6 +287,45 @@ const convSummary = computed(() => {
 
 const updateCommits = computed(() => stringList(updateData.value?.commits))
 const updateChanged = computed(() => stringList(updateData.value?.changed))
+const updateEvents = computed<UpdateEvent[]>(() => {
+  const top = updateData.value?.events
+  if (Array.isArray(top) && top.length) return top
+  const nested = updateData.value?.supervisor?.events
+  return Array.isArray(nested) ? nested : []
+})
+const updateManifest = computed<ManifestInfo | null>(() => updateData.value?.manifest ?? null)
+const updateAgreement = computed<VersionAgreement | null>(() => updateData.value?.agreement ?? null)
+const updateAgreementChecks = computed<Record<string, boolean | null>>(
+  () => updateAgreement.value?.checks ?? {},
+)
+const canApplyUpdate = computed(
+  () => updateData.value?.restart_available === true && updateData.value?.can_apply !== false,
+)
+
+function shortHash(value: unknown): string {
+  const hash = text(value)
+  return hash ? hash.slice(0, 12) : ''
+}
+
+function eventTone(event: UpdateEvent): Tone {
+  if (event.ok) return 'good'
+  return event.rolled_back ? 'warn' : 'bad'
+}
+
+function eventLabel(event: UpdateEvent): string {
+  const stage = text(event.stage) || '未知阶段'
+  if (!event.ok) {
+    const reason = text(event.error?.message) || text(event.message) || text(event.code)
+    return reason ? `${stage} · ${reason}` : stage
+  }
+  return stage
+}
+
+function agreementText(value: boolean | null | undefined): string {
+  if (value === true) return '一致'
+  if (value === false) return '不一致'
+  return '无法确认'
+}
 
 const updateDiffText = computed(() => {
   const data = updateData.value
@@ -711,6 +798,14 @@ async function loadUpdate() {
   try {
     const data = await api.get<UpdateResponse>('/api/update', controller.signal)
     if (disposed || controller.signal.aborted || seq !== updateSeq) return
+    try {
+      const versionData = await api.get<VersionResponse>('/api/version', controller.signal)
+      if (disposed || controller.signal.aborted || seq !== updateSeq) return
+      if (versionData.manifest) data.manifest = versionData.manifest
+      if (versionData.agreement) data.agreement = versionData.agreement
+    } catch {
+      // 版本握手失败不应遮蔽更新状态；manifest 仍可能由 /api/update 提供。
+    }
     updateData.value = data
     updateError.value = ''
   } catch (exc) {
@@ -743,6 +838,46 @@ async function checkUpdate() {
     toast.push(updateError.value, 'error')
   } finally {
     updateChecking.value = false
+  }
+}
+
+async function applyUpdate() {
+  if (updateApplying.value || disposed) return
+  if (updateData.value?.restart_available !== true) {
+    toast.push('当前环境不支持自动重启，无法在面板内应用更新', 'error')
+    return
+  }
+  const confirmed = await ask({
+    title: '应用更新',
+    message:
+      '将停止机器人、备份数据并快进到远端最新提交；依赖安装、迁移或启动失败会自动回滚。确定继续？',
+    confirmText: '应用更新',
+    cancelText: '取消',
+    danger: true,
+  })
+  if (!confirmed || disposed) return
+  updateApplying.value = true
+  updateError.value = ''
+  try {
+    const data = await api.post<UpdateResponse>('/api/update', { action: 'apply' })
+    updateData.value = data
+    const status = text(data.status)
+    if (status === 'succeeded') {
+      toast.push('更新完成，机器人已重启', 'success')
+    } else if (status === 'up_to_date') {
+      toast.push('已经是最新版本，无需更新', 'info')
+    } else {
+      toast.push(`更新流程已返回：${status || '未知状态'}`, 'info')
+    }
+    await loadUpdate()
+  } catch (exc) {
+    const message =
+      exc instanceof Error && exc.message ? exc.message : '应用更新失败'
+    updateError.value = message
+    toast.push(message, 'error')
+    await loadUpdate()
+  } finally {
+    updateApplying.value = false
   }
 }
 
@@ -1010,14 +1145,25 @@ onBeforeUnmount(() => {
     >
       <SectionCard
         title="更新状态"
-        description="当前部署版本与远端分支差异；本页只读，不会应用更新或重启。"
+        description="版本握手、远端差异与持久化阶段事件；应用更新会停服、备份并在失败时自动回滚。"
         icon="↥"
         data-test="logs-update"
       >
         <template #actions>
-          <AppButton size="sm" :disabled="updateChecking || updateLoading" @click="checkUpdate">
-            {{ updateChecking ? '检查中…' : '检查更新' }}
-          </AppButton>
+          <div class="runtime-head">
+            <AppButton
+              v-if="canApplyUpdate"
+              size="sm"
+              :disabled="updateApplying || updateChecking || updateLoading"
+              data-test="update-apply"
+              @click="applyUpdate"
+            >
+              {{ updateApplying ? '应用中…' : '应用更新' }}
+            </AppButton>
+            <AppButton size="sm" :disabled="updateChecking || updateLoading || updateApplying" @click="checkUpdate">
+              {{ updateChecking ? '检查中…' : '检查更新' }}
+            </AppButton>
+          </div>
         </template>
 
         <div v-if="updateError" class="notice error runtime-notice" role="alert">
@@ -1076,7 +1222,8 @@ onBeforeUnmount(() => {
               {{ text(updateData.supervisor.error.message) || text(updateData.supervisor.error.code) }}
             </div>
             <p class="text-hint">
-              应用更新与重启仍走 <a href="/legacy#monitor">旧版更新操作</a>；失败状态会持久化在此。
+              应用更新与重启已接入 v2 接口；缺少重启能力时按钮会隐藏，仍可前往
+              <a href="/legacy#monitor">旧版更新操作</a>。失败状态会持久化在此。
             </p>
           </div>
 
@@ -1096,6 +1243,75 @@ onBeforeUnmount(() => {
             <p v-else class="text-hint">{{ updateChangedHint }}</p>
           </div>
 
+          <div v-if="updateManifest" class="update-block" data-test="update-manifest">
+            <h3>更新包 manifest</h3>
+            <template v-if="updateManifest.available">
+              <div class="update-meta">
+                <span>目标版本：{{ text(updateManifest.version) || '未知' }}</span>
+                <span v-if="updateManifest.commit">提交：{{ shortHash(updateManifest.commit) }}</span>
+                <span v-if="updateManifest.built_at">构建：{{ updateManifest.built_at }}</span>
+              </div>
+            </template>
+            <p v-else class="text-hint">
+              manifest 不可用（{{ text(updateManifest.reason) || 'MANIFEST_MISSING' }}），
+              版本握手不会判定为通过。
+            </p>
+            <template v-if="updateAgreement">
+              <p class="text-hint" data-test="update-agreement">
+                版本核对：
+                <span v-for="(value, name) in updateAgreementChecks" :key="name">
+                  {{ name }}={{ agreementText(value) }} ·
+                </span>
+                结果：{{ updateAgreement.ok ? '一致' : '未通过' }}
+              </p>
+              <p
+                v-if="updateAgreement.mismatched?.length || updateAgreement.missing?.length"
+                class="text-hint"
+              >
+                <span v-if="updateAgreement.mismatched?.length">
+                  不一致：{{ updateAgreement.mismatched.join('、') }}
+                </span>
+                <span v-if="updateAgreement.missing?.length">
+                  无法确认：{{ updateAgreement.missing.join('、') }}
+                </span>
+              </p>
+            </template>
+          </div>
+
+          <div class="update-block" data-test="update-hashes">
+            <h3>受控文件哈希</h3>
+            <div class="update-meta">
+              <span>
+                requirements.lock：
+                <code>{{ shortHash(updateData.requirements_sha256) || '不可用' }}</code>
+              </span>
+              <span>
+                迁移脚本：
+                <code>{{ shortHash(updateData.migration_sha256) || '不可用' }}</code>
+              </span>
+            </div>
+          </div>
+
+          <div
+            v-if="updateEvents.length"
+            class="update-block"
+            data-test="update-events"
+          >
+            <h3>阶段事件</h3>
+            <ul class="update-list events list-reset">
+              <li
+                v-for="(event, index) in updateEvents"
+                :key="`${event.at}-${event.stage}-${index}`"
+                :data-ok="event.ok"
+              >
+                <StatusDot :tone="eventTone(event)" />
+                <span>{{ eventLabel(event) }}</span>
+                <span v-if="event.rolled_back" class="text-hint">· 已回滚</span>
+                <time v-if="event.at" class="text-hint">{{ event.at }}</time>
+              </li>
+            </ul>
+          </div>
+
           <div v-if="updateData.requirements_changed" class="notice">
             依赖锁文件有变化，应用更新前请确认依赖安装流程。
           </div>
@@ -1105,7 +1321,7 @@ onBeforeUnmount(() => {
         </template>
 
         <p class="text-hint update-note">
-          本页只读，仅检查远端更新；应用更新与重启请按部署流程执行。
+          更新状态与阶段事件会持久化；没有自动重启能力时只能在部署流程里应用更新。
         </p>
       </SectionCard>
     </div>
@@ -1333,6 +1549,19 @@ onBeforeUnmount(() => {
 .update-list.changed li {
   font-family: inherit;
   font-size: var(--fs-12);
+}
+
+.update-list.events li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: inherit;
+  font-size: var(--fs-12);
+}
+
+.update-list.events li[data-ok='false'] {
+  border-color: var(--danger, var(--line-mid));
 }
 
 .update-note {

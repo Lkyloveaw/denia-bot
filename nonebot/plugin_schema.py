@@ -102,6 +102,26 @@ def env_version(path: str | Path | None = None) -> str | None:
 
 
 
+def _spec_bool(spec: dict, key: str) -> bool:
+    return spec.get(key) is True
+
+
+def _public_field(spec: dict, *, current, present: bool) -> dict:
+    """catalog 里的字段视图；敏感值永远不出现。"""
+    sensitive = _spec_bool(spec, 'sensitive')
+    view = {
+        **spec,
+        'required': _spec_bool(spec, 'required'),
+        'sensitive': sensitive,
+    }
+    if sensitive:
+        view['current'] = None
+        view['configured'] = bool(present)
+    else:
+        view['current'] = current if present else spec.get('default')
+    return view
+
+
 def _env_values(target: Path) -> dict[str, str]:
     try:
         raw = target.read_bytes()
@@ -139,17 +159,18 @@ def catalog(path: str | Path | None = None) -> dict:
         if fields is not None:
             current = _env_values(_env_path(path))
             entry['editable'] = True
-            entry['fields'] = {
-                key: {
-                    **spec,
-                    'current': (
-                        _parse_value(spec, current[key])
-                        if key in current and _parse_value(spec, current[key]) is not _MISSING
-                        else spec.get('default')
-                    ),
-                }
-                for key, spec in fields.items()
-            }
+            entry['fields'] = {}
+            for key, spec in fields.items():
+                parsed = (
+                    _parse_value(spec, current[key])
+                    if key in current
+                    else _MISSING
+                )
+                entry['fields'][key] = _public_field(
+                    spec,
+                    current=parsed,
+                    present=parsed is not _MISSING,
+                )
         elif plugin_id in PANEL_OWNED:
             entry['editable'] = False
             entry['panel'] = PANEL_OWNED[plugin_id]
@@ -172,8 +193,11 @@ def validate(
     environ: Mapping[str, str] | None = None,
     path: str | Path | None = None,
 ) -> dict:
-    """校验一个插件的参数，返回规范化后的值；整体失败则不返回部分结果。"""
-    del path  # 兼容调用方签名：校验只依赖 schema 与环境变量
+    """校验一个插件的参数，返回规范化后的值；整体失败则不返回部分结果。
+
+    ``required`` 参数必须在本批值、进程环境或现有 ``.env`` 中至少出现一次；
+    未标记 ``required`` 的字段保持原有可选行为。
+    """
     fields = SCHEMAS.get(plugin_id)
     if fields is None:
         if plugin_id in PANEL_OWNED:
@@ -183,6 +207,20 @@ def validate(
         raise PluginSchemaError(f'未知插件：{plugin_id}')
     if not isinstance(values, Mapping) or not values:
         raise PluginSchemaError('没有要保存的参数')
+
+    stored = None
+    for key, spec in fields.items():
+        if not _spec_bool(spec, 'required') or key in values:
+            continue
+        if str(os.environ.get(key, '') or '').strip():
+            continue
+        if environ is not None and str(environ.get(key, '') or '').strip():
+            continue
+        if stored is None:
+            stored = _env_values(_env_path(path))
+        if str(stored.get(key, '') or '').strip():
+            continue
+        raise PluginSchemaError(f'参数 {key} 为必填')
 
     checked = {}
     for key, value in values.items():

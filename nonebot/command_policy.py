@@ -41,6 +41,44 @@ def has_command_prefix(event: MessageEvent) -> bool:
     return first.type == 'text' and str(first.data.get('text', '')).startswith('.')
 
 
+def event_role(event, *, superusers=None) -> str:
+    """Resolve an OneBot event to ``guest``, ``admin``, ``owner`` or ``superuser``.
+
+    Group owners map to ``owner`` and group admins to ``admin``; everyone else
+    is a guest.  A configured superuser always wins, including in private chat.
+    """
+    user_id = ''
+    try:
+        user_id = str(event.get_user_id()) if event is not None else ''
+    except Exception:
+        user_id = ''
+    if superusers is None:
+        try:
+            from nonebot import get_driver
+            superusers = get_driver().config.superusers or ()
+        except Exception:
+            superusers = ()
+    if isinstance(superusers, str):
+        superusers = (superusers,)
+    try:
+        supers = {str(user) for user in (superusers or ())}
+    except TypeError:
+        supers = set()
+    if user_id and user_id in supers:
+        return 'superuser'
+    sender = getattr(event, 'sender', None)
+    if isinstance(sender, dict):
+        raw = sender.get('role')
+    else:
+        raw = getattr(sender, 'role', '')
+    role = raw.strip().lower() if isinstance(raw, str) else ''
+    if role == 'owner':
+        return 'owner'
+    if role == 'admin':
+        return 'admin'
+    return 'guest'
+
+
 async def denied_command_fallback(event: MessageEvent) -> bool:
     """Consume restricted commands that fail permission checks before chat sees them."""
     from nonebot import get_driver

@@ -79,6 +79,36 @@ class ConversationApiTest(unittest.TestCase):
         self.assertEqual(response.json()['available'], False)
         self.assertEqual(response.json()['reason'], 'db_unavailable')
 
+    def test_time_range_filters_and_bad_input(self):
+        filtered = self.client.get(
+            '/api/conversations?since=2026-12-10T10:30:00',
+            headers=self.headers,
+        )
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual([item['id'] for item in filtered.json()['items']], [2])
+
+        bad = self.client.get('/api/conversations?since=not-a-time', headers=self.headers)
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn('时间格式无效', bad.json()['detail'])
+
+        reversed_range = self.client.get(
+            '/api/conversations?since=2026-12-10T11:00:00&until=2026-12-10T10:00:00',
+            headers=self.headers,
+        )
+        self.assertEqual(reversed_range.status_code, 400)
+        self.assertIn('起始时间不能晚于结束时间', reversed_range.json()['detail'])
+
+    def test_account_filter_reports_unavailable_without_guessing(self):
+        response = self.client.get('/api/conversations?account=123', headers=self.headers)
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertTrue(data['available'])
+        self.assertFalse(data['account_filter']['available'])
+        self.assertEqual(
+            data['account_filter']['reason'],
+            conversation_log.ACCOUNT_UNAVAILABLE_REASON,
+        )
+        self.assertEqual(len(data['items']), 2)
 
 if __name__ == '__main__':
     unittest.main()

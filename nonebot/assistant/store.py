@@ -18,7 +18,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / 'data' / 'assistant.sqlite3'
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 STATUSES = ('queued', 'running', 'done', 'failed', 'cancelled')
 TERMINAL = frozenset(('done', 'failed', 'cancelled'))
 DEFAULT_WARMUP = {
@@ -32,8 +32,18 @@ DEFAULT_WARMUP = {
 }
 _GROUP_ID = re.compile(r'^[0-9]{1,20}$')
 _CLOCK = re.compile(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')
-_TASK_COLUMNS = 'id,created_at,updated_at,status,tool,prompt,args,result,error,actor'
+_TASK_COLUMNS = (
+    'id,created_at,updated_at,status,tool,prompt,args,result,error,actor,attachments'
+)
 _EVENT_LIMIT = 1000
+_ATTACHMENT_FIELDS = (('name', 120), ('kind', 32), ('url', 2000))
+_ATTACHMENTS_DDL = (
+    "ALTER TABLE assistant_tasks ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'"
+)
+_CREATED_INDEX_DDL = (
+    'CREATE INDEX IF NOT EXISTS idx_assistant_tasks_created '
+    'ON assistant_tasks(created_at)'
+)
 
 _WARMUP_SEND_DDL = (
     """
@@ -65,12 +75,17 @@ _DDL = (
         args TEXT NOT NULL DEFAULT '{}',
         result TEXT,
         error TEXT NOT NULL DEFAULT '',
-        actor TEXT NOT NULL DEFAULT ''
+        actor TEXT NOT NULL DEFAULT '',
+        attachments TEXT NOT NULL DEFAULT '[]'
     )
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_assistant_tasks_status_created
         ON assistant_tasks(status, created_at, id)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_assistant_tasks_created
+        ON assistant_tasks(created_at)
     """,
     """
     CREATE TABLE IF NOT EXISTS assistant_events (
@@ -162,6 +177,60 @@ def _loads(raw, fallback, context=''):
         return fallback
 
 
+def _attachment_url(url: str) -> bool:
+    if not url or any(char <= ' ' or char == '\\' for char in url):
+        return False
+    if url.startswith('/api/'):
+        return True
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme in ('http', 'https') and bool(parts.netloc)
+
+
+def validate_attachments(value) -> list[dict]:
+    """Validate attachment references; raise ``ValueError`` with a usable reason."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError('附件须为数组')
+    cleaned = []
+    for index, item in enumerate(value, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f'附件 {index} 须为对象')
+        entry = {}
+        for key, limit in _ATTACHMENT_FIELDS:
+            raw = item.get(key)
+            if not isinstance(raw, str):
+                raise ValueError(f'附件 {index} 缺少有效的 {key}')
+            text = raw.strip()
+            if not text:
+                raise ValueError(f'附件 {index} 的 {key} 不能为空')
+            if len(text) > limit:
+                raise ValueError(f'附件 {index} 的 {key} 过长（最多 {limit} 字符）')
+            entry[key] = text
+        if not _attachment_url(entry['url']):
+            raise ValueError(f'附件 {index} 的链接须为 http(s) 或 /api/ 地址')
+        cleaned.append(entry)
+    return cleaned
+
+
+def _stored_attachments(raw, task_id='') -> list[dict]:
+    context = f'task {task_id} attachments' if task_id else 'task attachments'
+    value = _loads(raw, [], context)
+    if not isinstance(value, list):
+        logger.warning('assistant stored attachments are not a list (%s)', context)
+        return []
+    try:
+        return validate_attachments(value)
+    except ValueError as error:
+        logger.warning('assistant stored attachments are invalid (%s): %s', context, error)
+        return []
+
+
 def _task(row) -> dict:
     return {
         'id': row['id'],
@@ -174,6 +243,7 @@ def _task(row) -> dict:
         'result': _loads(row['result'], None, f"task {row['id']} result"),
         'error': row['error'],
         'actor': row['actor'],
+        'attachments': _stored_attachments(row['attachments'], row['id']),
     }
 
 
@@ -225,11 +295,19 @@ class Store:
         return db
 
     @staticmethod
-    def _ensure_schema(db: sqlite3.Connection) -> None:
+    def _add_attachments_column(db: sqlite3.Connection) -> None:
+        columns = {
+            row['name'] for row in db.execute('PRAGMA table_info(assistant_tasks)')
+        }
+        if 'attachments' not in columns:
+            db.execute(_ATTACHMENTS_DDL)
+
+    @classmethod
+    def _ensure_schema(cls, db: sqlite3.Connection) -> None:
         version = db.execute('PRAGMA user_version').fetchone()[0]
         if version == SCHEMA_VERSION:
             return
-        if version not in (0, 1, SCHEMA_VERSION):
+        if version not in (0, 1, 2):
             raise StoreUnavailable(f'不支持的schema_version: {version}')
         db.execute('BEGIN IMMEDIATE')
         try:
@@ -239,9 +317,12 @@ class Store:
                 for statement in _DDL:
                     db.execute(statement)
                 db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
-            elif version == 1:
-                for statement in _WARMUP_SEND_DDL:
-                    db.execute(statement)
+            elif version in (1, 2):
+                if version == 1:
+                    for statement in _WARMUP_SEND_DDL:
+                        db.execute(statement)
+                cls._add_attachments_column(db)
+                db.execute(_CREATED_INDEX_DDL)
                 db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
             elif version != SCHEMA_VERSION:
                 raise StoreUnavailable(f'不支持的schema_version: {version}')
@@ -285,8 +366,11 @@ class Store:
         with self._session(write=True) as db:
             db.execute(
                 'INSERT INTO assistant_tasks(' + _TASK_COLUMNS + ') '
-                'VALUES(?,?,?,?,?,?,?,?,?,?)',
-                (task_id, now, now, 'queued', tool, prompt, _json(args), None, '', actor),
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                (
+                    task_id, now, now, 'queued', tool, prompt, _json(args),
+                    None, '', actor, '[]',
+                ),
             )
             self._insert_event(db, task_id, now, 'queued', tool, True)
             row = db.execute(
@@ -347,9 +431,13 @@ class Store:
             ).fetchone()
         return _task(current)
 
-    def finish_task(self, task_id: str, status: str, *, result=None, error='', duration=0.0) -> dict:
+    def finish_task(
+        self, task_id: str, status: str, *, result=None, attachments=None,
+        error='', duration=0.0,
+    ) -> dict:
         if status not in ('done', 'failed'):
             raise ValueError('任务只能以 done 或 failed 结束')
+        attachments = validate_attachments(attachments)
         now = time.time()
         with self._session(write=True) as db:
             row = db.execute(
@@ -361,9 +449,12 @@ class Store:
                 # A concurrent cancel wins; keep the terminal/cancelled state.
                 return _task(row)
             changed = db.execute(
-                'UPDATE assistant_tasks SET status=?, updated_at=?, result=?, error=? '
-                "WHERE id=? AND status='running'",
-                (status, now, None if result is None else _json(result), error, task_id),
+                'UPDATE assistant_tasks SET status=?, updated_at=?, result=?, '
+                "attachments=?, error=? WHERE id=? AND status='running'",
+                (
+                    status, now, None if result is None else _json(result),
+                    _json(attachments), error, task_id,
+                ),
             ).rowcount
             if not changed:
                 current = db.execute(
@@ -438,6 +529,24 @@ class Store:
             if row['status'] in totals:
                 totals[row['status']] = row['total']
         return totals
+
+    def count_status(self, status: str) -> int:
+        if status not in STATUSES:
+            raise ValueError('未知任务状态')
+        with self._session() as db:
+            row = db.execute(
+                'SELECT COUNT(*) FROM assistant_tasks WHERE status=?', (status,)
+            ).fetchone()
+        return int(row[0])
+
+    def count_created_since(self, ts) -> int:
+        if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+            raise ValueError('时间起点须为数字')
+        with self._session() as db:
+            row = db.execute(
+                'SELECT COUNT(*) FROM assistant_tasks WHERE created_at>=?', (float(ts),)
+            ).fetchone()
+        return int(row[0])
 
     def events(self, task_id=None, since=0) -> list[dict]:
         if task_id is not None and not isinstance(task_id, str):

@@ -15,6 +15,12 @@ import { useToast } from '../composables/useToast'
 type Tone = 'good' | 'warn' | 'bad' | 'unknown'
 type TaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
 
+type AssistantAttachment = {
+  name: string
+  kind: string
+  url: string
+}
+
 type AssistantTask = {
   id: string | number
   status: string
@@ -24,6 +30,7 @@ type AssistantTask = {
   updated_at?: unknown
   result?: unknown
   error?: unknown
+  attachments: AssistantAttachment[]
 }
 
 type AssistantEvent = {
@@ -190,6 +197,7 @@ const drawerTitle = computed(() =>
 )
 const detailResult = computed(() => displayText(detailTask.value?.result))
 const detailTaskError = computed(() => displayText(detailTask.value?.error))
+const detailAttachments = computed(() => detailTask.value?.attachments ?? [])
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -297,6 +305,35 @@ function numericRecord(value: unknown): Record<string, number> {
   return record
 }
 
+function safeAttachmentUrl(value: unknown): string {
+  const url = text(value)
+  if (!url || url.length > 2000 || /[\u0000-\u0020\\]/.test(url)) return ''
+  if (url.startsWith('/api/')) return url
+  if (!/^https?:\/\//i.test(url)) return ''
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? url : ''
+  } catch {
+    return ''
+  }
+}
+
+function normalizeAttachments(value: unknown): AssistantAttachment[] {
+  if (!Array.isArray(value)) return []
+  const attachments: AssistantAttachment[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const name = text(item.name)
+    const kind = text(item.kind)
+    const url = safeAttachmentUrl(item.url)
+    if (!name || name.length > 120) continue
+    if (!kind || kind.length > 32) continue
+    if (!url) continue
+    attachments.push({ name, kind, url })
+  }
+  return attachments
+}
+
 function normalizeTask(value: unknown): AssistantTask | null {
   if (!isRecord(value)) return null
   const id = value.id
@@ -310,6 +347,7 @@ function normalizeTask(value: unknown): AssistantTask | null {
     updated_at: value.updated_at,
     result: value.result,
     error: value.error,
+    attachments: normalizeAttachments(value.attachments),
   }
 }
 
@@ -1010,6 +1048,32 @@ onBeforeUnmount(() => {
             <pre class="detail-result">{{ detailResult }}</pre>
           </div>
 
+          <div
+            v-if="detailAttachments.length"
+            class="detail-block"
+            data-test="assistant-attachments"
+          >
+            <h3>附件</h3>
+            <ul class="attachment-list list-reset">
+              <li
+                v-for="(item, index) in detailAttachments"
+                :key="`${item.url}-${index}`"
+                class="attachment-row"
+                data-test="assistant-attachment"
+              >
+                <a
+                  class="attachment-link"
+                  :href="item.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {{ item.name }}
+                </a>
+                <span class="pill attachment-kind">{{ item.kind }}</span>
+              </li>
+            </ul>
+          </div>
+
           <div class="detail-actions">
             <AppButton
               v-if="canCancel"
@@ -1318,6 +1382,35 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.attachment-list {
+  display: grid;
+  gap: 6px;
+}
+
+.attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-9);
+  background: var(--surface-2);
+}
+
+.attachment-link {
+  color: var(--accent);
+  font-size: var(--fs-13);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.attachment-kind {
+  padding: 2px 8px;
+  font-size: var(--fs-11);
 }
 
 .event-list {

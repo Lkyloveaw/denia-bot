@@ -1,5 +1,11 @@
 import { expect, test } from '@playwright/test'
 
+type Attachment = {
+  name: string
+  kind: string
+  url: string
+}
+
 type TaskRow = {
   id: string
   status: string
@@ -9,6 +15,7 @@ type TaskRow = {
   updated_at: number
   result: string | null
   error: string | null
+  attachments: Attachment[]
 }
 
 type WarmupConfig = {
@@ -43,6 +50,7 @@ function makeTask(overrides: Partial<TaskRow> = {}): TaskRow {
     updated_at: CREATED_AT,
     result: null,
     error: null,
+    attachments: [],
     ...overrides,
   }
 }
@@ -188,6 +196,7 @@ test('assistant submits a task and shows its event timeline without errors', asy
   await expect(drawer).toBeVisible()
   await expect(drawer.locator('[data-test="assistant-detail-status"]')).toContainText('执行中')
   await expect(drawer.locator('[data-test="assistant-event"]')).toHaveCount(3)
+  await expect(drawer.locator('[data-test="assistant-attachments"]')).toHaveCount(0)
 
   const drawerEvents = drawer.locator('[data-test="assistant-event"]')
   await expect(drawerEvents.nth(0)).toContainText('排队')
@@ -197,6 +206,74 @@ test('assistant submits a task and shows its event timeline without errors', asy
   await expect(drawerEvents.nth(2)).toContainText('失败')
   await expect(page.locator('[data-test="assistant-list-error"]')).toHaveCount(0)
   await expect(page.locator('[data-test="assistant-detail-error"]')).toHaveCount(0)
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+  expect(pageErrors).toEqual([])
+})
+
+test('assistant shows only safe attachment links and hides raw paths', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  const task = makeTask({
+    id: 'task-77',
+    status: 'done',
+    prompt: '导出报告',
+    updated_at: CREATED_AT - 30,
+    attachments: [
+      { name: '状态报告', kind: '链接', url: 'https://example.com/report' },
+      { name: '导出文件', kind: '文件', url: '/api/files/export' },
+      { name: '系统路径', kind: '文件', url: 'C:\\secret.txt' },
+      { name: '脚本', kind: '链接', url: 'javascript:alert(1)' },
+    ],
+  })
+
+  await page.route('**/api/**', async (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (path === '/api/session') {
+      return route.fulfill({ json: { csrf: 'csrf-token', must_change: false } })
+    }
+    if (path === '/api/meta') {
+      return route.fulfill({
+        json: {
+          version: 'test',
+          package_version: 'test',
+          build: { commit: 'test', built_at: BUILT_AT },
+          features: { assistant: true },
+        },
+      })
+    }
+    if (path === '/api/bot-name') {
+      return route.fulfill({ json: { name: '达妮娅', source: 'default' } })
+    }
+    if (path === '/api/assistant/tasks') {
+      return route.fulfill({ json: { tasks: [task], counts: countTasks([task]) } })
+    }
+    if (path === '/api/assistant/warmup') {
+      return route.fulfill({ json: WARMUP_DEFAULTS })
+    }
+    if (path === '/api/assistant/tasks/task-77') {
+      return route.fulfill({ json: { task, events: [] } })
+    }
+    return route.fulfill({ json: {} })
+  })
+
+  await page.goto('/#/assistant')
+  await page.locator('[data-test="assistant-task-row"]').click()
+
+  const drawer = page.locator('[role="dialog"]')
+  await expect(drawer.locator('[data-test="assistant-attachments"]')).toBeVisible()
+  const items = drawer.locator('[data-test="assistant-attachment"]')
+  await expect(items).toHaveCount(2)
+  const links = items.locator('a')
+  await expect(links.nth(0)).toHaveAttribute('href', 'https://example.com/report')
+  await expect(links.nth(1)).toHaveAttribute('href', '/api/files/export')
+  await expect(drawer).not.toContainText('secret.txt')
+  await expect(drawer).not.toContainText('javascript:')
 
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth - window.innerWidth,

@@ -38,6 +38,9 @@ jobs:
       - run: npm run test:unit
       - run: npm run build
       - run: npm run contract
+      - name: Restore committed build metadata
+        working-directory: .
+        run: git checkout -- nonebot/web/dist/build.json
       - name: Verify committed build output is current
         working-directory: .
         run: git diff --exit-code -- nonebot/web/dist nonebot/web/contract.json

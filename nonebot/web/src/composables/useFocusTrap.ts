@@ -3,12 +3,42 @@ import { nextTick, onBeforeUnmount, watch, type Ref } from 'vue'
 const FOCUSABLE =
   'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
 
+let lockCount = 0
+let previousOverflow = ''
+
+function lockBodyScroll(): void {
+  if (lockCount === 0) {
+    previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+  }
+  lockCount += 1
+}
+
+function unlockBodyScroll(): void {
+  if (lockCount === 0) return
+  lockCount -= 1
+  if (lockCount === 0) document.body.style.overflow = previousOverflow
+}
+
 export function useFocusTrap(
   container: Ref<HTMLElement | null>,
   active: Ref<boolean>,
   onEscape?: () => void,
 ) {
   let previous: HTMLElement | null = null
+  let locked = false
+
+  function lock() {
+    if (locked) return
+    locked = true
+    lockBodyScroll()
+  }
+
+  function unlock() {
+    if (!locked) return
+    locked = false
+    unlockBodyScroll()
+  }
 
   function focusable(): HTMLElement[] {
     const root = container.value
@@ -47,6 +77,7 @@ export function useFocusTrap(
     active,
     (open) => {
       if (open) {
+        lock()
         previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
         void nextTick(() => {
           const items = focusable()
@@ -55,6 +86,7 @@ export function useFocusTrap(
         })
       } else {
         document.removeEventListener('keydown', onKeydown)
+        unlock()
         previous?.focus()
         previous = null
       }
@@ -62,5 +94,8 @@ export function useFocusTrap(
     { immediate: true },
   )
 
-  onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
+  onBeforeUnmount(() => {
+    document.removeEventListener('keydown', onKeydown)
+    unlock()
+  })
 }

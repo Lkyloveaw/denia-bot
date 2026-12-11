@@ -25,13 +25,18 @@ MuiceBot 1.1.5 本身已经会下载 QQ 图片（`onebot.py:510` `_extract_multi
     IMAGE_VISION=1        # 0 = 不看图：本轮媒体在进模型前直接丢掉（回滚用）
     IMAGE_MAX_SIDE=1280   # 最长边像素；越大越清楚，token 越多
     IMAGE_MAX_COUNT=4     # 一条消息最多带几张图，多的丢掉
+    MEDIA_SESSION_LIMIT=20             # 单个群/单个人每天最多几张，超出只影响本会话
+    IMAGE_MAX_PAYLOAD_BYTES=6291456    # 单次请求图片总量上限（按 base64 后估算），0 = 不限制
+    IMAGE_MIN_FREE_BYTES=209715200     # 图片缓存盘最低剩余空间（200 MiB），低于则本轮省略图片
 
 出问题时看日志里的 `[image]` 前缀。
 """
 
 from __future__ import annotations
 
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -57,6 +62,12 @@ __plugin_meta__ = PluginMetadata(
 
 _FILES_ROOT: Optional[Path] = None
 
+#: 图片缓存盘的最低剩余空间；低于它就本轮省图，不能让磁盘被压图撑满。
+MIN_FREE_BYTES = 200 * 1024 * 1024
+#: 单次模型请求里图片的估算上限（按 base64 后的字节数）。413 是请求体超限，
+#: 在 hook 里没法重试，只能先把超出的图按顺序砍掉并留下说明。
+MAX_IMAGE_PAYLOAD_BYTES = 6 * 1024 * 1024
+
 
 def _flag(name: str, default: bool = True) -> bool:
     """读 .env 里的开关。NoneBot 的 DriverConfig 是 extra=allow，自定义键直接落在上面。"""
@@ -71,7 +82,10 @@ def _flag(name: str, default: bool = True) -> bool:
 
 def _int(name: str, default: int, low: int, high: int) -> int:
     try:
-        value = int(getattr(get_driver().config, name, default) or default)
+        raw = getattr(get_driver().config, name, default)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            raw = default
+        value = int(raw)
     except Exception:  # noqa: BLE001
         return default
     return max(low, min(high, value))
@@ -79,6 +93,78 @@ def _int(name: str, default: int, low: int, high: int) -> int:
 
 def daily_limit_value() -> int:
     return _int('media_daily_limit', mb.DEFAULT_LIMIT, 1, 1000)
+
+
+def session_limit_value() -> int:
+    return _int('media_session_limit', mb.DEFAULT_SESSION_LIMIT, 1, 1000)
+
+
+def min_free_bytes_value() -> int:
+    return _int('image_min_free_bytes', MIN_FREE_BYTES, 0, 100 * 1024 ** 3)
+
+
+def max_payload_value() -> int:
+    return _int('image_max_payload_bytes', MAX_IMAGE_PAYLOAD_BYTES, 0, 64 * 1024 * 1024)
+
+
+def conversation_scope(message) -> str:
+    """稳定的会话键：群聊按群、私聊按人，拿不到就退到 unknown。
+
+    MuiceBot 的 `Message.groupid` 私聊固定为 `"-1"`，不能当群号用。
+    """
+    groupid = str(getattr(message, 'groupid', '') or '').strip()
+    if groupid and groupid != '-1':
+        return f'group:{groupid}'
+    userid = str(getattr(message, 'userid', '') or '').strip()
+    if userid:
+        return f'private:{userid}'
+    return 'unknown'
+
+
+def _free_space_root() -> Optional[Path]:
+    """优先量图片缓存目录；它还不存在时退到系统临时目录（一定存在）。"""
+    candidates = (_muice_files_root(), Path(tempfile.gettempdir()))
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        try:
+            if candidate.is_dir():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _free_bytes() -> Optional[int]:
+    root = _free_space_root()
+    if root is None:
+        return None
+    try:
+        return int(shutil.disk_usage(root).free)
+    except OSError as error:
+        logger.debug(f"[image] 读取磁盘剩余空间失败（本轮跳过检查）: {error}")
+        return None
+
+
+def _encoded_size(path) -> int:
+    """按 base64 后的体积估算：每 3 字节原始数据约 4 个字符。"""
+    try:
+        raw = Path(path).stat().st_size
+    except OSError:
+        return 0
+    return 4 * ((raw + 2) // 3)
+
+
+def _cap_payload(resources: list, budget: int) -> tuple[list, int]:
+    """保序累加，超出请求体上限的末尾图片整批丢弃。返回 (保留列表, 丢弃数)。"""
+    if budget <= 0:
+        return resources, 0  # 0 = 不限制
+    total = 0
+    for index, resource in enumerate(resources):
+        total += _encoded_size(resource.path)
+        if total > budget:
+            return resources[:index], len(resources) - index
+    return resources, 0
 
 
 def _muice_files_root() -> Optional[Path]:
@@ -197,6 +283,19 @@ async def prepare(message: ChatMessage) -> None:
     if count == 0:
         return
 
+    # 压图会把原图替换成缓存图，磁盘快满时先止损：本轮不处理、不扣预算。
+    minimum = min_free_bytes_value()
+    free = _free_bytes()
+    if free is not None and free < minimum:
+        message.resources = []
+        note = '（图片缓存空间不足，本轮图片已省略）'
+        message.message = f'{(message.message or "").strip()} {note}'.strip()
+        logger.warning(
+            '[image] 图片缓存剩余空间 %.0f MiB，低于下限 %.0f MiB，本轮图片已省略',
+            free / 1024 / 1024, minimum / 1024 / 1024,
+        )
+        return
+
     # 先压缩再算预算：坏图不占额度，也不会把原路径当成本轮要发给模型的图留下。
     files_root = _muice_files_root()
     normalized = []
@@ -224,9 +323,32 @@ async def prepare(message: ChatMessage) -> None:
         if normalized_count == 0:
             return  # 一张都没处理成功：本来也没图可发，不扣预算
 
+    # 413/请求体超限的防线：MuiceBot 会把图片 base64 进模型请求体，hook 里没法重试，
+    # 只能按顺序保留到估算上限，末尾超出的整批省略并留下可见说明。
+    payload_cap = max_payload_value()
+    kept_resources, dropped = _cap_payload(message.resources, payload_cap)
+    if dropped:
+        message.resources = kept_resources
+        normalized_count = len(kept_resources)
+        note = f'（图片总大小超出单次请求上限，已省略末尾 {dropped} 张）'
+        message.message = f'{(message.message or "").strip()} {note}'.strip()
+        logger.warning(
+            '[image] 本轮图片超过单次请求上限 %.1f MiB，已按顺序省略末尾 %s 张',
+            payload_cap / 1024 / 1024, dropped,
+        )
+        if normalized_count == 0:
+            return  # 连第一张都超限：没有图可发，不扣预算
+
     daily_limit = daily_limit_value()
+    session_limit = session_limit_value()
+    scope = conversation_scope(message)
     try:
-        budget = mb.consume(normalized_count, limit=daily_limit)
+        budget = mb.consume(
+            normalized_count,
+            limit=daily_limit,
+            scope=scope,
+            session_limit=session_limit,
+        )
     except OSError:
         logger.exception('[image] 预算状态写入失败，本轮图片已省略以免绕过上限')
         message.resources = []
@@ -236,13 +358,30 @@ async def prepare(message: ChatMessage) -> None:
     if granted < normalized_count:
         message.resources = message.resources[:granted]
         denied = normalized_count - granted
-        note = (
-            '（今日图片预算已用完，本轮图片已省略）'
-            if granted == 0
-            else f'（今日图片预算仅剩 {granted} 张，已省略 {denied} 张）'
-        )
+        snapshot = budget.get('status') or {}
+        scope_full = bool(snapshot.get('scope_full'))
+        scope_unavailable = bool(snapshot.get('scope_unavailable'))
+        global_full = bool(snapshot.get('full'))
+        if scope_unavailable:
+            note = '（本会话图片预算状态异常，本轮图片已省略）'
+        elif scope_full and not global_full:
+            note = (
+                '（本会话图片预算已用完，本轮图片已省略）'
+                if granted == 0
+                else f'（本会话图片预算仅剩 {granted} 张，已省略 {denied} 张）'
+            )
+        else:
+            note = (
+                '（今日图片预算已用完，本轮图片已省略）'
+                if granted == 0
+                else f'（今日图片预算仅剩 {granted} 张，已省略 {denied} 张）'
+            )
         message.message = f'{(message.message or "").strip()} {note}'.strip()
-        logger.info('[image] 每日预算 %s/%s，本轮省略 %s 张', budget['status']['used'], daily_limit, denied)
+        logger.info(
+            '[image] 每日预算 %s/%s，会话 %s 预算 %s/%s，本轮省略 %s 张',
+            snapshot.get('used'), daily_limit,
+            scope, snapshot.get('scope_used', '?'), session_limit, denied,
+        )
         if granted == 0:
             return
 

@@ -94,7 +94,7 @@ class FakeCompletions:
 
 
 class MemoryWiringTest(unittest.TestCase):
-    def test_background_extraction_and_cross_scope_injection(self):
+    def test_background_extraction_and_scope_isolated_injection(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'tests') as folder:
             old = plugin.memory.DEFAULT_PATH
             old_embed = plugin._embed
@@ -107,15 +107,45 @@ class MemoryWiringTest(unittest.TestCase):
                 with patch.object(plugin.model_dispatch, 'complete', side_effect=FakeCompletions().create):
                     asyncio.run(plugin._extract('42', '我喜欢咖啡', 'private', version))
                 req = ModelRequest(prompt='你好', system='人格')
-                asyncio.run(plugin.inject(req, EventStub('42', 'group')))
-                self.assertIn('用户喜欢喝咖啡', req.system)
-                self.assertIn('不要主动', req.system)
+                asyncio.run(plugin.inject(req, EventStub('42', 'group', group_id='987654321')))
+                self.assertEqual(req.system, '人格')
+                own = ModelRequest(prompt='你好', system='人格')
+                asyncio.run(plugin.inject(own, EventStub('42', 'private')))
+                self.assertIn('用户喜欢喝咖啡', own.system)
                 other = ModelRequest(prompt='你好', system='人格')
-                asyncio.run(plugin.inject(other, EventStub('43', 'group')))
+                asyncio.run(plugin.inject(other, EventStub('43', 'private')))
                 self.assertEqual(other.system, '人格')
             finally:
                 plugin.memory.DEFAULT_PATH = old
                 plugin._embed = old_embed
+
+    def test_inject_uses_configured_private_recall_limit(self):
+        with _memory_env():
+            async def fake_embed(_text):
+                return [1.0, 0.0]
+            plugin._embed = fake_embed
+            for index in range(8):
+                plugin.memory.store(plugin.memory.DEFAULT_PATH, '42',
+                                    [f'用户偏好编号{index}'], 'private', 0)
+            for row in plugin.memory.list_memories(plugin.memory.DEFAULT_PATH, '42'):
+                plugin.memory.set_vector(plugin.memory.DEFAULT_PATH, '42',
+                                         row['id'], row['text'], [1.0, 0.0])
+            calls = {}
+            real_recall = plugin.memory.recall
+
+            def spy(*args, **kwargs):
+                calls.update(kwargs)
+                return real_recall(*args, **kwargs)
+
+            settings = {'enabled': True, 'group_limit': 5, 'private_limit': 7}
+            with patch.object(plugin.memory_settings, 'load', return_value=settings), \
+                    patch.object(plugin.memory, 'recall', side_effect=spy):
+                request = ModelRequest(prompt='我喜欢什么', system='人格')
+                asyncio.run(plugin.inject(request, EventStub('42', 'private')))
+            self.assertEqual(calls.get('limit'), 7)
+            self.assertEqual(calls.get('scope_id'), 'private')
+            lines = [line for line in request.system.splitlines() if line.startswith('- ')]
+            self.assertEqual(len(lines), 7)
 
     def test_durable_job_retries_and_then_completes(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'tests') as folder:
