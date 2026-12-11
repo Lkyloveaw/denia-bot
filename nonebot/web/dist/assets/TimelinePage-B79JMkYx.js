@@ -1,1 +1,0 @@
-import{O as e,P as t,v as n,w as r,y as i}from"./index-3x5ePyKr.js";import{t as a}from"./SectionCard-3gqWJTcs.js";var o=r({__name:`TimelinePage`,setup(r){return(r,o)=>(e(),i(a,{title:`时间线`,description:`统一内容时间线将在内容与服务阶段交付。`,icon:`≡`},{default:t(()=>[...o[0]||=[n(`div`,{class:`notice`},`该页面已占位。订阅与提醒仍可在旧版「订阅」页管理。`,-1)]]),_:1}))}});export{o as default};

@@ -61,5 +61,9 @@ function enabled(kind: 'image' | 'tts'): boolean {
     <p class="text-hint" style="margin-top: 18px">
       需要管理插件参数？<router-link :to="{ name: 'tools.plugins' }">打开插件管理</router-link>
     </p>
+    <p class="text-hint" style="margin-top: 8px">
+      管理上传文件与导出文档？<router-link :to="{ name: 'tools.files' }">打开文件与文档</router-link>
+      · 检索已抓取内容？<router-link :to="{ name: 'tools.search' }">打开搜索</router-link>
+    </p>
   </SectionCard>
 </template>

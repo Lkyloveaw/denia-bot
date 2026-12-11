@@ -41,16 +41,19 @@ import game_event_panel
 import embedding_panel
 import disaster_config as disaster_config_mod
 import disaster_render as disaster_render_mod
+import file_panel
 import render_settings
 import disaster_store as disaster_store_mod
 import log_viewer
 import media_budget
 import master_settings
+import parser_auth_panel
 import parser_credentials
 import parser_settings
 import persona_settings
 import plugin_control
 import plugin_schema
+import search_panel
 import status_collect as status_live
 import status_cluster as status_cluster_mod
 import status_config as status_config_mod
@@ -59,6 +62,7 @@ import status_logic as status_logic_mod
 import status_llm as status_llm_mod
 import status_store as status_store_mod
 import system_info
+import subscription_panel
 import superuser_settings
 import theme_panel
 import update_supervisor
@@ -2075,6 +2079,10 @@ appearance_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 theme_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 bilibili_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 embedding_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
+subscription_panel.register(app, authorized=authorized, mutate=mutate)
+file_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
+search_panel.register(app, authorized=authorized, mutate=mutate)
+parser_auth_panel.register(app, authorized=authorized, mutate=mutate)
 
 
 if __name__ == '__main__':
