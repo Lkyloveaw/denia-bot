@@ -155,6 +155,26 @@ def test_ics_weekly_byday_count_expands(tmp_path):
     assert [event['source_id'] for event in svc.list_events()] == source_ids
 
 
+@pytest.mark.parametrize(
+    ('count', 'expected'),
+    [
+        (2, ['2026-12-13T09:00:00+08:00', '2026-12-14T09:00:00+08:00']),
+        (3, ['2026-12-13T09:00:00+08:00', '2026-12-14T09:00:00+08:00',
+             '2026-12-20T09:00:00+08:00']),
+    ],
+)
+def test_ics_weekly_wkst_keeps_chronological_members(tmp_path, count, expected):
+    svc = service(tmp_path)
+    # WKST=SU: the Sunday-start week containing DTSTART also contains the
+    # following Monday, so COUNT=2 includes that Monday per RFC 5545.
+    content = calendar(recurring_vevent(
+        'wkst-rfc', f'FREQ=WEEKLY;WKST=SU;BYDAY=SU,MO;COUNT={count}',
+        start='20261213T090000', end='20261213T100000',
+    ))
+    assert svc.import_ics(content)['imported'] == count
+    assert [event['start'] for event in svc.list_events()] == expected
+
+
 def test_ics_daily_interval_until_is_inclusive(tmp_path):
     svc = service(tmp_path)
     content = calendar(recurring_vevent(
@@ -201,6 +221,19 @@ def test_ics_exdate_removes_and_rdate_adds_instances(tmp_path):
         '2026-12-16T08:00:00+08:00',
         '2026-12-18T08:00:00+08:00',
     ]
+
+
+def test_ics_date_exdate_does_not_remove_timed_occurrence(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'mismatched-exdate', 'FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4',
+        start='20261214T090000', end='20261214T100000',
+        extra=('EXDATE;VALUE=DATE:20261216',),
+    ))
+    assert svc.import_ics(content)['imported'] == 4
+    starts = [event['start'] for event in svc.list_events()]
+    assert len(starts) == 4
+    assert '2026-12-16T09:00:00+08:00' in starts
 
 
 def test_ics_unbounded_recurrence_is_capped_with_warning(tmp_path):

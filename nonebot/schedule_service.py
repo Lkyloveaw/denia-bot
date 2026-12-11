@@ -481,13 +481,15 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
     """Expand a rule into start instants, bounded by count, horizon and cap.
 
     DTSTART is always the first instance (iCalendar defines it as the first
-    member of the recurrence set); the rule supplies later instances.  Returns
-    ``(starts, truncated)`` where ``truncated`` means the horizon or the
-    per-series cap stopped a rule that would otherwise continue.
+    member of the recurrence set); the rule supplies later instances.  Rule
+    instances are generated within the horizon, sorted, and only then limited
+    by COUNT, so BYDAY iteration order cannot change which instances survive.
+    Returns ``(starts, truncated)`` where ``truncated`` means the horizon or
+    the per-series cap stopped a rule that would otherwise continue.
     """
     horizon = start_dt + timedelta(days=MAX_RECURRENCE_HORIZON_DAYS)
     starts = [start_dt]
-    truncated = False
+    bounded_out = False
 
     if rule is not None:
         count = rule['count']
@@ -501,10 +503,9 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                 return candidate.astimezone(start_zone).date() > until[1]
             return candidate > until[1]
 
-        def reached_count() -> bool:
-            return count is not None and len(starts) >= count
-
-        if not reached_count():
+        # Generate first, then sort and apply COUNT: BYDAY iteration order (for
+        # example with WKST=SU) must not decide which instances survive COUNT.
+        if count != 1:
             freq = rule['freq']
             current_time = start_dt.timetz()
             if freq == 'DAILY':
@@ -512,20 +513,18 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                 while True:
                     step = index * interval
                     if step > MAX_RECURRENCE_HORIZON_DAYS:
-                        truncated = True
+                        bounded_out = True
                         break
                     candidate = start_dt + timedelta(days=step)
                     if closed(candidate):
                         break
                     if candidate > horizon:
-                        truncated = True
+                        bounded_out = True
                         break
                     starts.append(candidate)
                     index += 1
-                    if reached_count():
-                        break
                     if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
-                        truncated = True
+                        bounded_out = True
                         break
             elif freq == 'WEEKLY':
                 wkst = rule['wkst']
@@ -538,11 +537,11 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                 while not stop:
                     offset_weeks = week_index * interval
                     if offset_weeks > max_weeks:
-                        truncated = True
+                        bounded_out = True
                         break
                     base = week_start + timedelta(weeks=offset_weeks)
                     if base > horizon.date():
-                        truncated = True
+                        bounded_out = True
                         break
                     for weekday in byday:
                         occurrence_date = base + timedelta(days=(weekday - wkst) % 7)
@@ -553,15 +552,12 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                             stop = True
                             break
                         if candidate > horizon:
-                            truncated = True
+                            bounded_out = True
                             stop = True
                             break
                         starts.append(candidate)
-                        if reached_count():
-                            stop = True
-                            break
                         if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
-                            truncated = True
+                            bounded_out = True
                             stop = True
                             break
                     week_index += 1
@@ -572,11 +568,11 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                     year = start_dt.year + months // 12
                     month = months % 12 + 1
                     if year > horizon.year:
-                        truncated = True
+                        bounded_out = True
                         break
                     first = datetime(year, month, 1, tzinfo=start_dt.tzinfo)
                     if first > horizon:
-                        truncated = True
+                        bounded_out = True
                         break
                     try:
                         occurrence_date = date(year, month, start_dt.day)
@@ -587,25 +583,23 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                     if closed(candidate):
                         break
                     if candidate > horizon:
-                        truncated = True
+                        bounded_out = True
                         break
                     starts.append(candidate)
                     month_index += 1
-                    if reached_count():
-                        break
                     if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
-                        truncated = True
+                        bounded_out = True
                         break
             else:  # YEARLY
                 year_index = 1
                 while True:
                     year = start_dt.year + year_index * interval
                     if year > horizon.year:
-                        truncated = True
+                        bounded_out = True
                         break
                     first = datetime(year, 1, 1, tzinfo=start_dt.tzinfo)
                     if first > horizon:
-                        truncated = True
+                        bounded_out = True
                         break
                     try:
                         occurrence_date = date(year, start_dt.month, start_dt.day)
@@ -616,16 +610,20 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                     if closed(candidate):
                         break
                     if candidate > horizon:
-                        truncated = True
+                        bounded_out = True
                         break
                     starts.append(candidate)
                     year_index += 1
-                    if reached_count():
-                        break
                     if len(starts) >= MAX_RECURRENCE_OCCURRENCES:
-                        truncated = True
+                        bounded_out = True
                         break
 
+        starts.sort(key=lambda moment: moment.timestamp())
+        if count is not None and len(starts) >= count:
+            starts = starts[:count]
+            bounded_out = False
+
+    truncated = bounded_out
     seen = {int(moment.timestamp()): moment for moment in starts}
     for moment in rdates:
         if moment > horizon:
@@ -740,7 +738,8 @@ def parse_ics(content, *, tz=DEFAULT_TZ) -> tuple[list[dict], list[str]]:
     read, and any malformed event rejects the whole file.  Recurrence is
     expanded deterministically for ``FREQ=DAILY|WEEKLY|MONTHLY|YEARLY`` with
     ``INTERVAL``/``COUNT``/``UNTIL`` and ``BYDAY`` on weekly rules; ``RDATE``
-    adds explicit starts and ``EXDATE`` removes matching start instants.  Each
+    adds explicit starts and ``EXDATE`` removes matching start instants (UTC
+    epoch equality; the EXDATE value type should match DTSTART).  Each
     series is bounded to ``MAX_RECURRENCE_OCCURRENCES`` instances and
     ``MAX_RECURRENCE_HORIZON_DAYS`` days after DTSTART (unless COUNT/UNTIL end
     sooner); a visible truncation warning is returned when either bound bites.
