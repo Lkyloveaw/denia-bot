@@ -38,6 +38,22 @@ def vevent(uid, start, end, summary, location=''):
     return '\r\n'.join(lines)
 
 
+def recurring_vevent(uid, rule, summary='重复课', *, start='20261214T080000',
+                     end='20261214T094000', date=False, extra=()):
+    params = ';VALUE=DATE' if date else ';TZID=Asia/Shanghai'
+    lines = [
+        'BEGIN:VEVENT',
+        f'UID:{uid}',
+        f'DTSTART{params}:{start}',
+        f'DTEND{params}:{end}',
+        f'SUMMARY:{summary}',
+        f'RRULE:{rule}',
+        *extra,
+        'END:VEVENT',
+    ]
+    return '\r\n'.join(lines)
+
+
 def make_xlsx(rows):
     openpyxl = pytest.importorskip('openpyxl', reason='未安装 openpyxl，跳过 Excel 导入测试')
     workbook = openpyxl.Workbook()
@@ -112,20 +128,179 @@ def test_ics_reimport_updates_by_uid(tmp_path):
     assert events[0]['start_label'] == '09:00'
 
 
-def test_ics_skips_recurring_with_warning(tmp_path):
+def test_ics_weekly_byday_count_expands(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'weekly', 'FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4',
+    ))
+    result = svc.import_ics(content)
+    assert result['imported'] == 4
+    assert result['updated'] == 0
+    assert result['warnings'] == []
+    events = svc.list_events()
+    assert [event['start'] for event in events] == [
+        '2026-12-14T08:00:00+08:00',
+        '2026-12-16T08:00:00+08:00',
+        '2026-12-21T08:00:00+08:00',
+        '2026-12-23T08:00:00+08:00',
+    ]
+    assert all(event['end_ts'] - event['start_ts'] == 100 * 60 for event in events)
+    source_ids = [event['source_id'] for event in events]
+    assert len(set(source_ids)) == 4
+    assert all(source_id.startswith('weekly#') for source_id in source_ids)
+
+    again = svc.import_ics(content)
+    assert again['imported'] == 0
+    assert again['updated'] == 4
+    assert [event['source_id'] for event in svc.list_events()] == source_ids
+
+
+def test_ics_daily_interval_until_is_inclusive(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'daily', 'FREQ=DAILY;INTERVAL=2;UNTIL=20261220T000000Z',
+        start='20261214T080000', end='20261214T090000',
+    ))
+    assert svc.import_ics(content)['imported'] == 4
+    assert [event['start_ts'] for event in svc.list_events()] == [
+        local_ts(2026, 12, 14, 8),
+        local_ts(2026, 12, 16, 8),
+        local_ts(2026, 12, 18, 8),
+        local_ts(2026, 12, 20, 8),
+    ]
+
+
+def test_ics_date_until_is_inclusive(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'date-until', 'FREQ=DAILY;INTERVAL=2;UNTIL=20261220',
+        start='20261214T080000', end='20261214T090000',
+    ))
+    assert svc.import_ics(content)['imported'] == 4
+    assert [event['start_ts'] for event in svc.list_events()] == [
+        local_ts(2026, 12, 14, 8),
+        local_ts(2026, 12, 16, 8),
+        local_ts(2026, 12, 18, 8),
+        local_ts(2026, 12, 20, 8),
+    ]
+
+
+def test_ics_exdate_removes_and_rdate_adds_instances(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'mixed', 'FREQ=DAILY;COUNT=3',
+        start='20261214T080000', end='20261214T090000',
+        extra=(
+            'EXDATE;TZID=Asia/Shanghai:20261215T080000',
+            'RDATE;TZID=Asia/Shanghai:20261218T080000',
+        ),
+    ))
+    assert svc.import_ics(content)['imported'] == 3
+    assert [event['start'] for event in svc.list_events()] == [
+        '2026-12-14T08:00:00+08:00',
+        '2026-12-16T08:00:00+08:00',
+        '2026-12-18T08:00:00+08:00',
+    ]
+
+
+def test_ics_unbounded_recurrence_is_capped_with_warning(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'unbounded', 'FREQ=DAILY',
+        start='20261214T080000', end='20261214T090000',
+    ))
+    result = svc.import_ics(content)
+    assert result['imported'] == 367
+    assert result['skipped'] == 1
+    warning = ' '.join(result['warnings'])
+    assert '366' in warning
+    assert '500' in warning
+    events = svc.list_events()
+    assert len(events) == 367
+    assert events[-1]['start_ts'] == local_ts(2027, 12, 15, 8)
+
+
+def test_ics_unsupported_recurrence_is_skipped_with_warning(tmp_path):
     svc = service(tmp_path)
     content = calendar(
-        'BEGIN:VEVENT\r\nUID:r1\r\nDTSTART;TZID=Asia/Shanghai:20261214T080000\r\n'
-        'DTEND;TZID=Asia/Shanghai:20261214T090000\r\nSUMMARY:重复课\r\n'
-        'RRULE:FREQ=WEEKLY\r\nEND:VEVENT',
+        recurring_vevent('monthly', 'FREQ=MONTHLY;BYDAY=MO;COUNT=3', summary='月课'),
+        recurring_vevent('setpos', 'FREQ=MONTHLY;BYSETPOS=1;COUNT=3', summary='错课'),
+        recurring_vevent('ordinal', 'FREQ=WEEKLY;BYDAY=+1MO;COUNT=2', summary='序号课'),
         vevent('one', 'DTSTART;TZID=Asia/Shanghai:20261215T080000',
                'DTEND;TZID=Asia/Shanghai:20261215T090000', '单次课'),
     )
     result = svc.import_ics(content)
     assert result['imported'] == 1
+    assert result['skipped'] == 3
+    warnings = ' '.join(result['warnings'])
+    assert 'BYDAY' in warnings
+    assert 'BYSETPOS' in warnings
+    assert '序号' in warnings
+    assert [event['title'] for event in svc.list_events()] == ['单次课']
+
+
+def test_ics_reimport_removes_stale_occurrences_only_for_present_uid(tmp_path):
+    svc = service(tmp_path)
+    first = calendar(
+        recurring_vevent('series-a', 'FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4', summary='A'),
+        recurring_vevent('series-b', 'FREQ=WEEKLY;BYDAY=TU;COUNT=2', summary='B'),
+    )
+    assert svc.import_ics(first)['imported'] == 6
+    a_before = sorted(
+        (event for event in svc.list_events() if event['title'] == 'A'),
+        key=lambda event: event['start_ts'],
+    )
+    assert len(a_before) == 4
+    a_ids = {event['source_id']: event['id'] for event in a_before}
+
+    second = calendar(recurring_vevent(
+        'series-a', 'FREQ=WEEKLY;BYDAY=MO,WE;COUNT=2', summary='A2',
+    ))
+    result = svc.import_ics(second)
+    assert result['imported'] == 0
+    assert result['updated'] == 2
+    events = svc.list_events()
+    assert len(events) == 4
+    a_after = sorted(
+        (event for event in events if event['title'] == 'A2'),
+        key=lambda event: event['start_ts'],
+    )
+    assert len(a_after) == 2
+    assert {event['source_id'] for event in a_after} == set(list(a_ids)[:2])
+    assert all(event['id'] == a_ids[event['source_id']] for event in a_after)
+    assert [event['title'] for event in events if event['title'] == 'B'] == ['B', 'B']
+
+
+def test_ics_all_day_weekly_recurrence_stays_all_day(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'allday', 'FREQ=WEEKLY;COUNT=3', summary='全天课',
+        start='20261214', end='20261215', date=True,
+        extra=('EXDATE;VALUE=DATE:20261221',),
+    ))
+    result = svc.import_ics(content)
+    assert result['imported'] == 2
+    events = svc.list_events()
+    assert [event['start'] for event in events] == [
+        '2026-12-14T00:00:00+08:00',
+        '2026-12-28T00:00:00+08:00',
+    ]
+    assert all(event['end_ts'] - event['start_ts'] == 86400 for event in events)
+
+
+def test_ics_skips_recurring_with_warning(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(
+        recurring_vevent('r1', 'FREQ=WEEKLY;BYDAY=MO;COUNT=2', summary='重复课'),
+        recurring_vevent('r2', 'FREQ=MONTHLY;BYDAY=MO;COUNT=2', summary='不支持'),
+        vevent('one', 'DTSTART;TZID=Asia/Shanghai:20261215T080000',
+               'DTEND;TZID=Asia/Shanghai:20261215T090000', '单次课'),
+    )
+    result = svc.import_ics(content)
+    assert result['imported'] == 3
     assert result['skipped'] == 1
     assert any('RRULE' in warning for warning in result['warnings'])
-    assert [event['title'] for event in svc.list_events()] == ['单次课']
+    assert len(svc.list_events()) == 3
 
 
 @pytest.mark.parametrize(
@@ -147,6 +322,22 @@ def test_ics_skips_recurring_with_warning(tmp_path):
 def test_ics_rejects_malformed(tmp_path, content):
     with pytest.raises(schedule_service.ScheduleImportError):
         service(tmp_path).import_ics(content)
+
+
+@pytest.mark.parametrize(
+    ('rule', 'fragment'),
+    [
+        ('FREQ=HOURLY', '频率'),
+        ('FREQ=DAILY;COUNT=501', 'COUNT'),
+        ('FREQ=DAILY;UNTIL=nope', 'UNTIL'),
+        ('FREQ=DAILY;COUNT=2;UNTIL=20261220T080000', 'COUNT'),
+    ],
+)
+def test_ics_rejects_invalid_rrule_explicitly(tmp_path, rule, fragment):
+    content = calendar(recurring_vevent('bad-rule', rule))
+    with pytest.raises(schedule_service.ScheduleImportError) as caught:
+        service(tmp_path).import_ics(content)
+    assert fragment in str(caught.value)
 
 
 def test_ics_rejects_oversized_and_binary(tmp_path, monkeypatch):

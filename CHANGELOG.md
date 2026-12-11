@@ -32,6 +32,7 @@
 - 管理面板导航：新增「提醒」「课表」「简报」二级页，并从「生成」页提供入口；`.help` 新增提醒、课表、简报、搜索分组。
 - 管理面板导航：订阅与解析入口从旧版切到 v2，新增「文件与文档」「搜索」二级页，并从「生成」页提供入口。
 - 依赖：`requirements.lock` 新增 `python-docx`、`python-pptx`、`openpyxl`、`XlsxWriter`、`lxml`、`et-xmlfile`，用于文档生成。
+- 课表导入：ICS 支持有界展开重复日程，覆盖 `RRULE`（DAILY/WEEKLY/MONTHLY/YEARLY，含 INTERVAL/COUNT/UNTIL 与每周 BYDAY）、`RDATE` 与 `EXDATE`；每个系列最多 500 次且不超过 DTSTART 后 366 天，触及上限时返回截断警告。实例 `source_id` 由 UID 与开始时刻确定，重新导入同一 ICS 会更新实例并清理该 UID 的过期实例；不支持的规则（如 BYSETPOS、MONTHLY+BYDAY）整条跳过并给出警告，不会误导入为单条日程。
 
 ### 修复与加固
 

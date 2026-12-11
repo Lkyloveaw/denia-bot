@@ -47,6 +47,17 @@ def calendar():
     ).encode('utf-8')
 
 
+def recurring_calendar():
+    return (
+        'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:api-series\r\n'
+        'DTSTART;TZID=Asia/Shanghai:20261215T080000\r\n'
+        'DTEND;TZID=Asia/Shanghai:20261215T090000\r\n'
+        'SUMMARY:线性代数\r\n'
+        'RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=3\r\n'
+        'END:VEVENT\r\nEND:VCALENDAR\r\n'
+    ).encode('utf-8')
+
+
 def make_xlsx():
     openpyxl = pytest.importorskip('openpyxl', reason='未安装 openpyxl，跳过 Excel API 测试')
     workbook = openpyxl.Workbook()
@@ -186,6 +197,25 @@ def test_ics_multipart_import_and_reimport(tmp_path):
         assert again.status_code == 200
         assert again.json()['imported'] == 0
         assert again.json()['updated'] == 1
+
+
+def test_ics_recurring_import_api(tmp_path):
+    with TestClient(make_app(tmp_path)) as client:
+        response = client.post(
+            '/api/schedule/import',
+            files={'file': ('课表.ics', recurring_calendar(), 'text/calendar')},
+            headers=MUTATE,
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body['format'] == 'ics'
+        assert body['imported'] == 3
+        events = client.get('/api/schedule', headers=AUTH).json()['events']
+        assert [event['start'] for event in events] == [
+            '2026-12-15T08:00:00+08:00',
+            '2026-12-22T08:00:00+08:00',
+            '2026-12-29T08:00:00+08:00',
+        ]
 
 
 def test_raw_body_import_and_scope(tmp_path):
