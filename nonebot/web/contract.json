@@ -342,6 +342,14 @@
       "nav": "primary"
     },
     {
+      "id": "tools.briefings",
+      "path": "/tools/briefings",
+      "title": "简报",
+      "page": "pages/tools/BriefingsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
       "id": "tools.files",
       "path": "/tools/files",
       "title": "文件与文档",
@@ -362,6 +370,22 @@
       "path": "/tools/plugins",
       "title": "插件管理",
       "page": "pages/tools/PluginsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.reminders",
+      "path": "/tools/reminders",
+      "title": "提醒",
+      "page": "pages/tools/RemindersPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.schedule",
+      "path": "/tools/schedule",
+      "title": "课表",
+      "page": "pages/tools/SchedulePage.vue",
       "status": "v2",
       "nav": "secondary"
     },

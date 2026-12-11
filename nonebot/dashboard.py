@@ -18,9 +18,11 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import alert_panel
 import appearance_panel
 import app_version
 import assistant_panel
+import briefing_panel
 import bilibili_panel
 import bot_updater
 import bot_identity
@@ -53,6 +55,8 @@ import parser_settings
 import persona_settings
 import plugin_control
 import plugin_schema
+import reminder_panel
+import schedule_panel
 import search_panel
 import status_collect as status_live
 import status_cluster as status_cluster_mod
@@ -2082,6 +2086,12 @@ embedding_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 subscription_panel.register(app, authorized=authorized, mutate=mutate)
 file_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 search_panel.register(app, authorized=authorized, mutate=mutate)
+alert_panel.register(app, authorized=authorized, mutate=mutate)
+briefing_panel.register(app, authorized=authorized, mutate=mutate)
+# 提醒面板的 root 是数据目录（其内部会拼 reminders.sqlite3），课表面板的
+# root 是工程根目录（内部再拼 data/schedule.sqlite3），两者口径不同。
+reminder_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT / 'data')
+schedule_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 parser_auth_panel.register(app, authorized=authorized, mutate=mutate)
 
 

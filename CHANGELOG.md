@@ -25,6 +25,11 @@
 - 管理面板 v2 文件与文档（T4-11）：新增 `/tools/files` 页与 `GET/POST /api/files`、`/api/documents` 接口，支持上传、预览、下载、删除、保留期清理，以及按 txt/md/html/csv/docx/pptx/xlsx 生成并下载文档；响应不包含文件系统路径，Office 生成能力按依赖安装情况显式降级。
 - 管理面板 v2 解析与登录（T4-12）：新增 `/parsers` 页，支持平台 Cookie/扫码登录、`cookies.txt` 平台识别、通用代理与平台代理开关，并说明 OAuth 未配置；新增 `POST /api/parser/detect`、`GET/POST /api/parser/proxy`、`GET /api/parser/oauth`，未知字段、版本冲突和不可用配置显式报错。
 - 管理面板 v2 搜索（T4-13）：新增 `/tools/search` 页与 `GET/POST /api/search`、来源详情接口，检索本地知识库并展示来源、抓取/更新时间、片段及图片或视频溯源可用性；索引不可用时明确降级，不伪造结果。
+- 管理面板 v2 提醒（T5-20）：新增 `/tools/reminders` 页与 `GET/POST /api/reminders`，按主人/会话/状态筛选，创建、编辑、取消提醒并展示发送状态与失败原因；聊天侧新增 `.提醒 添加/列表/取消/帮助`，仅能操作当前会话自己的提醒。
+- 管理面板 v2 课表（T5-25）：新增 `/tools/schedule` 页与 `GET/POST /api/schedule`，支持手动录入、本周视图、冲突检测与 ICS/Excel 导入（PDF 明确报不支持）；新增 `.课表 本周/冲突` 管理员指令与开课提醒。
+- 管理面板 v2 简报（T5-14）：新增 `/tools/briefings` 页与 `GET/POST /api/briefings/settings`、`/api/briefings/preview`、`/api/briefings/send`，配置早/晚/周简报、静默时段与投递目标，预览为只读，发送需显式单次触发；聊天侧新增 `.简报` 只读预览。
+- 管理面板 v2 告警解释（T5-22）：运行状态页新增告警解释，`GET/POST /api/status/explain` 默认读缓存、手动刷新受 CSRF 与限流保护；模型或日志不可用时降级为原始事件列表，不产生伪造结论。
+- 管理面板导航：新增「提醒」「课表」「简报」二级页，并从「生成」页提供入口；`.help` 新增提醒、课表、简报、搜索分组。
 - 管理面板导航：订阅与解析入口从旧版切到 v2，新增「文件与文档」「搜索」二级页，并从「生成」页提供入口。
 - 依赖：`requirements.lock` 新增 `python-docx`、`python-pptx`、`openpyxl`、`XlsxWriter`、`lxml`、`et-xmlfile`，用于文档生成。
 
