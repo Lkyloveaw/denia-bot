@@ -220,6 +220,17 @@ def test_ics_unbounded_recurrence_is_capped_with_warning(tmp_path):
     assert events[-1]['start_ts'] == local_ts(2027, 12, 15, 8)
 
 
+def test_ics_huge_interval_is_bounded_without_crashing(tmp_path):
+    svc = service(tmp_path)
+    content = calendar(recurring_vevent(
+        'huge', 'FREQ=DAILY;INTERVAL=9999999999',
+        start='20261214T080000', end='20261214T090000',
+    ))
+    result = svc.import_ics(content)
+    assert result['imported'] == 1
+    assert any('截断' in warning for warning in result['warnings'])
+
+
 def test_ics_unsupported_recurrence_is_skipped_with_warning(tmp_path):
     svc = service(tmp_path)
     content = calendar(
@@ -316,6 +327,8 @@ def test_ics_skips_recurring_with_warning(tmp_path):
         'SUMMARY:x\r\nEND:VEVENT',
         'BEGIN:VEVENT\r\nDTSTART;TZID=Asia/Shanghai:20261214T080000\r\n'
         'DTSTART;TZID=Asia/Shanghai:20261214T090000\r\nSUMMARY:x\r\nEND:VEVENT',
+        'BEGIN:VEVENT\r\nDTSTART;TZID=Asia/Shanghai:99991231T080000\r\n'
+        'SUMMARY:x\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT',
         'BEGIN:VCALENDAR\r\nEND:VCALENDAR',
     ],
 )
@@ -331,6 +344,8 @@ def test_ics_rejects_malformed(tmp_path, content):
         ('FREQ=DAILY;COUNT=501', 'COUNT'),
         ('FREQ=DAILY;UNTIL=nope', 'UNTIL'),
         ('FREQ=DAILY;COUNT=2;UNTIL=20261220T080000', 'COUNT'),
+        ('FREQ=DAILY;COUNT=99999999999', 'COUNT'),
+        ('FREQ=DAILY;INTERVAL=99999999999', 'INTERVAL'),
     ],
 )
 def test_ics_rejects_invalid_rrule_explicitly(tmp_path, rule, fragment):

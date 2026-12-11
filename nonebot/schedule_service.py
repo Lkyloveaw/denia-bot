@@ -413,17 +413,21 @@ def _parse_rrule(value: str, start_zone) -> dict:
     interval = 1
     if 'INTERVAL' in parts:
         text = parts['INTERVAL']
-        if not text.isdigit() or int(text) < 1:
+        if not text.isdigit() or len(text) > 10:
             raise ScheduleImportError('RRULE INTERVAL 必须为不小于 1 的整数')
         interval = int(text)
+        if interval < 1:
+            raise ScheduleImportError('RRULE INTERVAL 必须为不小于 1 的整数')
     count = None
     if 'COUNT' in parts:
         if 'UNTIL' in parts:
             raise ScheduleImportError('RRULE 不能同时指定 COUNT 和 UNTIL')
         text = parts['COUNT']
-        if not text.isdigit() or int(text) < 1:
+        if not text.isdigit() or len(text) > 10:
             raise ScheduleImportError('RRULE COUNT 必须为不小于 1 的整数')
         count = int(text)
+        if count < 1:
+            raise ScheduleImportError('RRULE COUNT 必须为不小于 1 的整数')
         if count > MAX_RECURRENCE_OCCURRENCES:
             raise ScheduleImportError(
                 f'RRULE COUNT 不能超过 {MAX_RECURRENCE_OCCURRENCES}')
@@ -506,7 +510,11 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
             if freq == 'DAILY':
                 index = 1
                 while True:
-                    candidate = start_dt + timedelta(days=index * interval)
+                    step = index * interval
+                    if step > MAX_RECURRENCE_HORIZON_DAYS:
+                        truncated = True
+                        break
+                    candidate = start_dt + timedelta(days=step)
                     if closed(candidate):
                         break
                     if candidate > horizon:
@@ -526,8 +534,13 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                     days=(start_dt.weekday() - wkst) % 7)
                 week_index = 0
                 stop = False
+                max_weeks = MAX_RECURRENCE_HORIZON_DAYS // 7 + 1
                 while not stop:
-                    base = week_start + timedelta(weeks=week_index * interval)
+                    offset_weeks = week_index * interval
+                    if offset_weeks > max_weeks:
+                        truncated = True
+                        break
+                    base = week_start + timedelta(weeks=offset_weeks)
                     if base > horizon.date():
                         truncated = True
                         break
@@ -558,6 +571,9 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                     months = start_dt.month - 1 + month_index * interval
                     year = start_dt.year + months // 12
                     month = months % 12 + 1
+                    if year > horizon.year:
+                        truncated = True
+                        break
                     first = datetime(year, month, 1, tzinfo=start_dt.tzinfo)
                     if first > horizon:
                         truncated = True
@@ -584,6 +600,9 @@ def _recurrence_starts(start_dt: datetime, rule: dict | None,
                 year_index = 1
                 while True:
                     year = start_dt.year + year_index * interval
+                    if year > horizon.year:
+                        truncated = True
+                        break
                     first = datetime(year, 1, 1, tzinfo=start_dt.tzinfo)
                     if first > horizon:
                         truncated = True
@@ -653,6 +672,10 @@ def _finish_ics_event(raw: dict, tz, warnings: list[str]) -> list[dict] | None:
     else:
         end_dt = default_end
     start_ts, end_ts = start_dt.timestamp(), end_dt.timestamp()
+    if not MIN_TIMESTAMP <= start_ts <= MAX_TIMESTAMP:
+        raise ScheduleImportError('日程开始时间超出支持范围')
+    if not MIN_TIMESTAMP <= end_ts <= MAX_TIMESTAMP:
+        raise ScheduleImportError('日程结束时间超出支持范围')
     if end_ts <= start_ts:
         raise ScheduleImportError('日程结束时间必须晚于开始时间')
     if end_ts - start_ts > MAX_EVENT_SPAN_DAYS * 86400:
