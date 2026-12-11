@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import sys
@@ -64,6 +65,72 @@ def make_xlsx(rows):
     workbook.save(buffer)
     workbook.close()
     return buffer.getvalue()
+
+
+def make_pdf(lines, *, pages=1):
+    """Build a minimal text PDF with Helvetica, using only the stdlib.
+
+    Each string becomes one ``Tj`` line in a Helvetica 12pt content stream.
+    Text must stay ASCII so the standard font can encode it.
+    """
+    chunks = [[] for _ in range(max(1, pages))]
+    for index, line in enumerate(lines):
+        chunks[index % len(chunks)].append(line)
+
+    def escape(value):
+        return str(value).replace('\\', '\\\\').replace('(', '\\(').replace(')', '\\)')
+
+    objects = []
+
+    def add(body):
+        objects.append(body)
+        return len(objects)
+
+    catalog_id = add(b'')
+    pages_id = add(b'')
+    font_id = add(b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+    page_ids, content_ids = [], []
+    for chunk in chunks:
+        stream = 'BT /F1 12 Tf 72 720 Td 16 TL\n'
+        stream += ''.join(f'({escape(line)}) Tj T*\n' for line in chunk)
+        stream += 'ET'
+        data = stream.encode('latin-1')
+        content_ids.append(add(
+            b'<< /Length %d >>\nstream\n' % len(data) + data + b'\nendstream'
+        ))
+        page_ids.append(add(b''))
+    kids = ' '.join(f'{page_id} 0 R' for page_id in page_ids)
+    objects[catalog_id - 1] = b'<< /Type /Catalog /Pages %d 0 R >>' % pages_id
+    objects[pages_id - 1] = (
+        b'<< /Type /Pages /Kids [%s] /Count %d >>' % (kids.encode('ascii'), len(page_ids))
+    )
+    for page_id, content_id in zip(page_ids, content_ids):
+        objects[page_id - 1] = (
+            b'<< /Type /Page /Parent %d 0 R /MediaBox [0 0 612 792] '
+            b'/Resources << /Font << /F1 %d 0 R >> >> /Contents %d 0 R >>'
+            % (pages_id, font_id, content_id)
+        )
+
+    output = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n')
+    offsets = []
+    for index, body in enumerate(objects, start=1):
+        offsets.append(len(output))
+        output += b'%d 0 obj\n' % index + body + b'\nendobj\n'
+    xref = len(output)
+    output += b'xref\n0 %d\n0000000000 65535 f \n' % (len(objects) + 1)
+    for offset in offsets:
+        output += b'%010d 00000 n \n' % offset
+    output += (
+        b'trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n'
+        % (len(objects) + 1, catalog_id, xref)
+    )
+    return bytes(output)
+
+
+def pdf_source_id(start_ts, end_ts, title, location):
+    return hashlib.sha1(
+        f'{start_ts}|{end_ts}|{title}|{location}'.encode('utf-8')
+    ).hexdigest()[:20]
 
 
 # -- ICS import ---------------------------------------------------------
@@ -468,6 +535,123 @@ def test_xlsx_is_bounded_and_headers_are_strict(tmp_path, monkeypatch):
             ['2026-12-20', '08:00', '09:00', 'c'],
         ]))
     assert caught.value.status == 413
+
+
+# -- PDF import ---------------------------------------------------------
+
+def pdf_service(tmp_path):
+    pytest.importorskip('pypdf', reason='未安装 pypdf，跳过 PDF 导入测试')
+    return service(tmp_path)
+
+
+def test_pdf_import_parses_strict_text_lines(tmp_path):
+    svc = pdf_service(tmp_path)
+    content = make_pdf([
+        '2026-12-14 08:00 09:40 Advanced Math | Room A101',
+        '2026/12/15 10:00 11:30 Physics Lab  Room B202',
+    ])
+    result = svc.import_pdf(content)
+
+    assert result['imported'] == 2
+    assert result['updated'] == 0
+    assert result['warnings'] == []
+    events = svc.list_events()
+    assert [event['title'] for event in events] == ['Advanced Math', 'Physics Lab']
+    assert [event['location'] for event in events] == ['Room A101', 'Room B202']
+    assert all(event['source'] == 'pdf' for event in events)
+    assert [event['start_ts'] for event in events] == [
+        local_ts(2026, 12, 14, 8), local_ts(2026, 12, 15, 10),
+    ]
+    assert [event['end_ts'] for event in events] == [
+        local_ts(2026, 12, 14, 9, 40), local_ts(2026, 12, 15, 11, 30),
+    ]
+    assert [event['source_id'] for event in events] == [
+        pdf_source_id(
+            local_ts(2026, 12, 14, 8), local_ts(2026, 12, 14, 9, 40),
+            'Advanced Math', 'Room A101',
+        ),
+        pdf_source_id(
+            local_ts(2026, 12, 15, 10), local_ts(2026, 12, 15, 11, 30),
+            'Physics Lab', 'Room B202',
+        ),
+    ]
+    assert all(event['remind_minutes'] == 0 for event in events)
+
+
+def test_pdf_reimport_updates_by_source_id(tmp_path):
+    svc = pdf_service(tmp_path)
+    content = make_pdf([
+        '2026-12-14 08:00 09:40 Advanced Math | Room A101',
+        '2026-12-15 10:00 11:30 Physics Lab',
+    ])
+    assert svc.import_pdf(content)['imported'] == 2
+    first_ids = [event['source_id'] for event in svc.list_events()]
+
+    again = svc.import_pdf(content)
+    assert again['imported'] == 0
+    assert again['updated'] == 2
+    events = svc.list_events()
+    assert len(events) == 2
+    assert [event['source_id'] for event in events] == first_ids
+
+
+def test_pdf_header_is_ignored_and_bad_line_warns(tmp_path):
+    svc = pdf_service(tmp_path)
+    content = make_pdf([
+        'Date Start End Title Location',
+        '2026-12-14 08:00 09:40 Advanced Math | Room A101',
+        '2026-12-15 10:00 09:00 Reversed times',
+    ])
+    result = svc.import_pdf(content)
+
+    assert result['imported'] == 1
+    assert result['warnings'] == ['已跳过 1 行无法识别的 PDF 文本']
+    events = svc.list_events()
+    assert [event['title'] for event in events] == ['Advanced Math']
+    assert all(event['title'] != 'Date Start End Title Location' for event in events)
+
+
+def test_pdf_without_parsable_lines_is_actionable(tmp_path):
+    svc = pdf_service(tmp_path)
+    content = make_pdf(['Timetable for Spring 2026', 'Page 1 of 2'])
+    with pytest.raises(schedule_service.ScheduleImportError) as caught:
+        svc.import_pdf(content)
+    message = str(caught.value)
+    assert '每行' in message
+    assert '扫描' in message
+
+
+def test_pdf_page_limit_and_encryption_are_rejected(tmp_path, monkeypatch):
+    svc = pdf_service(tmp_path)
+    pypdf = pytest.importorskip('pypdf', reason='未安装 pypdf，跳过 PDF 导入测试')
+    content = make_pdf(['2026-12-14 08:00 09:40 Advanced Math'], pages=2)
+
+    monkeypatch.setattr(schedule_service, 'MAX_PDF_PAGES', 1)
+    with pytest.raises(schedule_service.ScheduleTooLarge) as caught:
+        svc.import_pdf(content)
+    assert caught.value.status == 413
+    monkeypatch.setattr(schedule_service, 'MAX_PDF_PAGES', 20)
+
+    writer = pypdf.PdfWriter()
+    writer.append(pypdf.PdfReader(io.BytesIO(content)))
+    writer.encrypt('secret')
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    with pytest.raises(schedule_service.ScheduleImportError) as caught:
+        svc.import_pdf(buffer.getvalue())
+    assert '加密' in str(caught.value)
+
+
+def test_pdf_unavailable_without_pypdf(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule_service, '_pypdf', None)
+    pdf = next(
+        item for item in schedule_service.format_availability() if item['format'] == 'pdf'
+    )
+    assert pdf['available'] is False
+    assert 'pypdf' in pdf['reason']
+    with pytest.raises(schedule_service.ScheduleUnavailable) as caught:
+        service(tmp_path).import_pdf(make_pdf(['2026-12-14 08:00 09:40 Advanced Math']))
+    assert caught.value.status == 503
 
 
 # -- manual CRUD --------------------------------------------------------

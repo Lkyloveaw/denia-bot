@@ -73,7 +73,7 @@ type ImportResult = {
 }
 
 const MAX_UPLOAD = 5 * 1024 * 1024
-const ACCEPT = '.ics,.xlsx'
+const ACCEPT = '.ics,.xlsx,.pdf'
 const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
 
 const REMINDER_OPTIONS: ListboxOption[] = [
@@ -280,6 +280,7 @@ function displayWhen(item: ScheduleEvent): string {
 function sourceLabel(source: string): string {
   if (source === 'ics') return 'ICS 导入'
   if (source === 'xlsx') return 'Excel 导入'
+  if (source === 'pdf') return 'PDF 导入'
   return '手动录入'
 }
 
@@ -334,8 +335,8 @@ function currentWeek(): void {
 async function importFiles(picked: File[]): Promise<void> {
   if (!picked.length || importing.value) return
   const file = picked[0]
-  if (!/\.(ics|xlsx)$/i.test(file.name)) {
-    toast.push('仅支持 .ics 或 .xlsx 课表文件；PDF 暂不支持', 'error')
+  if (!/\.(ics|xlsx|pdf)$/i.test(file.name)) {
+    toast.push('仅支持 .ics、.xlsx 或 .pdf 课表文件', 'error')
     return
   }
   if (file.size > MAX_UPLOAD) {
@@ -564,14 +565,14 @@ onMounted(async () => {
 
     <SectionCard
       title="导入课表"
-      description="读取 .ics 或 .xlsx 文件；仅在本机解析，不联网。PDF 导入暂不支持。"
+      description="读取 .ics、.xlsx 或 .pdf 文件；仅在本机解析，不联网。PDF 仅支持文本型、每行「日期 开始 结束 标题[ | 地点]」；扫描件不支持。"
       icon="↥"
     >
       <div data-test="schedule-import">
         <Dropzone
           :accept="ACCEPT"
           :max-size="MAX_UPLOAD"
-          :label="importing ? '正在导入…' : '拖入或点击选择 .ics / .xlsx 课表文件'"
+          :label="importing ? '正在导入…' : '拖入或点击选择 .ics / .xlsx / .pdf 课表文件'"
           @files="importFiles"
           @reject="onReject"
         />
@@ -579,8 +580,9 @@ onMounted(async () => {
       <p class="hint">
         ICS 支持 DTSTART/DTEND/SUMMARY/LOCATION，自动展开折行；Excel 使用首个工作表，
         表头须包含「日期 / 开始 / 结束 / 标题」，可选「地点 / 提醒」。
-        公式、宏和外部链接会被拒绝；单次最多 500 条，单文件不超过
-        {{ Math.round(MAX_UPLOAD / 1024 / 1024) }} MB。
+        公式、宏和外部链接会被拒绝；PDF 仅支持文本型、每行
+        「日期 开始 结束 标题[ | 地点]」，扫描件不支持；单次最多 500 条，
+        单文件不超过 {{ Math.round(MAX_UPLOAD / 1024 / 1024) }} MB。
       </p>
       <p v-if="importing || importMessage" class="hint" role="status" aria-live="polite" data-test="schedule-import-status">
         {{ importMessage }}
@@ -674,7 +676,7 @@ onMounted(async () => {
     >
       <p v-if="loading" class="hint">加载中…</p>
       <p v-else-if="!events.length" class="hint" data-test="schedule-empty">
-        还没有日程。可以导入 .ics/.xlsx 或手动创建。
+        还没有日程。可以导入 .ics/.xlsx/.pdf 或手动创建。
       </p>
       <ul v-else class="event-list" data-test="schedule-list">
         <li v-for="item in visibleEvents" :key="item.id" class="event-row" data-test="schedule-row">

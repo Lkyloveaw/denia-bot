@@ -104,8 +104,10 @@ def test_schedule_crud_and_week(tmp_path):
         formats = {item['format']: item for item in body['formats']}
         assert formats['ics']['available'] is True
         assert formats['manual']['available'] is True
-        assert formats['pdf']['available'] is False
-        assert 'PDF' in formats['pdf']['reason']
+        assert formats['pdf']['label'] == 'PDF（.pdf，按文本行解析）'
+        assert formats['pdf']['available'] is (schedule_service._pypdf is not None)
+        if not formats['pdf']['available']:
+            assert 'pypdf' in formats['pdf']['reason']
 
         updated = client.post(
             '/api/schedule',
@@ -249,16 +251,41 @@ def test_xlsx_multipart_import(tmp_path):
         assert event['source'] == 'xlsx'
 
 
-def test_import_rejects_pdf_unknown_missing_and_malformed(tmp_path):
+def test_pdf_multipart_import(tmp_path):
+    pytest.importorskip('pypdf', reason='未安装 pypdf，跳过 PDF API 测试')
+    from test_schedule_service import make_pdf
+
+    content = make_pdf(['2026-12-14 08:00 09:40 Advanced Math | Room A101'])
+    with TestClient(make_app(tmp_path)) as client:
+        response = client.post(
+            '/api/schedule/import',
+            files={'file': ('课表.pdf', content, 'application/pdf')},
+            headers=MUTATE,
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body['format'] == 'pdf'
+        assert body['imported'] == 1
+        assert body['updated'] == 0
+        event = client.get('/api/schedule', headers=AUTH).json()['events'][0]
+        assert event['title'] == 'Advanced Math'
+        assert event['location'] == 'Room A101'
+        assert event['source'] == 'pdf'
+        assert str(tmp_path) not in response.text
+
+
+def test_import_rejects_invalid_pdf_unknown_missing_and_malformed(tmp_path):
+    pytest.importorskip('pypdf', reason='未安装 pypdf，跳过 PDF API 测试')
     with TestClient(make_app(tmp_path)) as client:
         pdf = client.post(
             '/api/schedule/import',
             files={'file': ('课表.pdf', b'%PDF-1.7', 'application/pdf')},
             headers=MUTATE,
         )
-        assert pdf.status_code == 415
-        assert 'PDF' in pdf.json()['detail']
-        assert '暂不支持' in pdf.json()['detail']
+        assert pdf.status_code == 400
+        detail = pdf.json()['detail']
+        assert 'PDF' in detail
+        assert '无效' in detail or '无法' in detail
 
         unknown = client.post(
             '/api/schedule/import',

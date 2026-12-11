@@ -1,4 +1,4 @@
-"""Course/schedule storage, ICS/XLSX import and reminder claims.
+"""Course/schedule storage, ICS/XLSX/PDF import and reminder claims.
 
 All state lives in ``nonebot/data/schedule.sqlite3`` and every public value is
 returned as a plain dictionary with local-time ISO labels; no filesystem path
@@ -6,7 +6,9 @@ is ever exposed.  Imports are strict and bounded, run fully in memory and never
 touch the network.  Recurring ICS events are expanded deterministically and
 bounded per series (at most 500 instances and 366 days after DTSTART);
 unsupported recurrence shapes are skipped with explicit warnings instead of
-being mis-imported as a single event.  Reminder claims are transactional so two
+being mis-imported as a single event.  Text-based PDFs are parsed line by line
+under hard page/text caps; scanned or image-only PDFs fail explicitly instead
+of producing fabricated events.  Reminder claims are transactional so two
 workers can never send the same reminder twice.
 """
 from __future__ import annotations
@@ -24,10 +26,15 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-try:  # optional: XLSX (PDF import is intentionally not implemented)
+try:  # 可选依赖：XLSX 导入
     import openpyxl as _openpyxl
 except Exception:  # 可选依赖缺失或加载失败时降级
     _openpyxl = None
+
+try:  # 可选依赖：PDF 文本导入
+    import pypdf as _pypdf
+except Exception:  # 可选依赖缺失或加载失败时降级
+    _pypdf = None
 
 DEFAULT_ROOT = Path(__file__).resolve().parent
 DEFAULT_TIMEZONE = 'Asia/Shanghai'
@@ -47,6 +54,8 @@ MAX_UPLOAD_BYTES = MAX_XLSX_BYTES
 MAX_XLSX_UNCOMPRESSED = 50 * 1024 * 1024
 MAX_XLSX_ROWS = 500
 MAX_XLSX_COLUMNS = 10
+MAX_PDF_PAGES = 20
+MAX_PDF_TEXT = 1_000_000
 MAX_TITLE = 120
 MAX_LOCATION = 120
 MAX_SOURCE_ID = 200
@@ -63,6 +72,14 @@ _ID_RE = re.compile(r'^[a-f0-9]{16}$')
 _SCOPE_RE = re.compile(r'^(panel|group:[1-9][0-9]{0,19}|private:[1-9][0-9]{0,19})$')
 _CONTROL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 _ESC_RE = re.compile(r'\\([\\;,nN])')
+_PDF_DATE_RE = re.compile(r'\d{4}[-/]\d{2}[-/]\d{2}')
+_PDF_TIME_RE = re.compile(r'\d{2}:\d{2}')
+_PDF_LINE_RE = re.compile(
+    r'^(?P<date>\d{4}[-/]\d{2}[-/]\d{2})\s+'
+    r'(?P<start>\d{2}:\d{2})\s+'
+    r'(?P<end>\d{2}:\d{2})\s+'
+    r'(?P<rest>.+)$'
+)
 
 _HEADER_ALIASES = {
     'date': {'日期', 'date'},
@@ -125,6 +142,7 @@ def size_label(value: int) -> str:
 def format_availability():
     """Return supported import formats plus an explicit reason when disabled."""
     xlsx_available = _openpyxl is not None
+    pdf_available = _pypdf is not None
     return [
         {'format': 'manual', 'label': '手动录入', 'available': True, 'reason': None},
         {
@@ -141,9 +159,9 @@ def format_availability():
         },
         {
             'format': 'pdf',
-            'label': 'PDF（暂不支持）',
-            'available': False,
-            'reason': '暂不支持 PDF 课表导入，请导出为 ICS/Excel，或使用手动录入',
+            'label': 'PDF（.pdf，按文本行解析）',
+            'available': pdf_available,
+            'reason': None if pdf_available else '未安装 pypdf，无法导入 PDF 文件',
         },
     ]
 
@@ -1031,6 +1049,144 @@ def parse_xlsx(content, *, tz=DEFAULT_TZ) -> tuple[list[dict], list[str]]:
     return list(events.values()), []
 
 
+def _pdf_header_line(line: str) -> bool:
+    lowered = line.lower()
+    return (
+        all(token in lowered for token in ('日期', '开始', '结束'))
+        or all(token in lowered for token in ('date', 'start', 'end'))
+    )
+
+
+def _pdf_split_location(rest: str) -> tuple[str, str]:
+    if '|' in rest:
+        title, _, location = rest.partition('|')
+    elif '\t' in rest:
+        title, _, location = rest.partition('\t')
+    else:
+        parts = re.split(r'\s{2,}', rest, maxsplit=1)
+        title = parts[0]
+        location = parts[1] if len(parts) > 1 else ''
+    return title, location
+
+
+def parse_pdf(content, *, tz=DEFAULT_TZ) -> tuple[list[dict], list[str]]:
+    """Parse a bounded, text-based PDF timetable.
+
+    Every extractable text line must follow the strict shape
+    ``YYYY-MM-DD HH:MM HH:MM TITLE[ | LOCATION]`` (``/`` is accepted in the
+    date; the location separator may also be a tab or two or more spaces).
+    Empty lines, a table header and page furniture without any date/time are
+    ignored; other unparseable lines are counted and reported in the warnings
+    instead of aborting the import.  Pages are capped by ``MAX_PDF_PAGES`` and
+    extracted text by ``MAX_PDF_TEXT``; encrypted PDFs and PDFs without a
+    ``%PDF-`` header are rejected.  The payload is binary by definition, so the
+    NUL/control guard is applied to extracted text rather than raw bytes.
+    Image-only or scanned PDFs yield no text and fail with an actionable error;
+    no events are ever fabricated from layout guesses.
+    """
+    if _pypdf is None:
+        raise ScheduleUnavailable('未安装 pypdf，无法导入 PDF 文件')
+    if not isinstance(content, (bytes, bytearray)):
+        raise ScheduleImportError('PDF 内容必须为二进制文件')
+    data = bytes(content)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ScheduleTooLarge(f'PDF 文件不能超过 {size_label(MAX_UPLOAD_BYTES)}')
+    if not data.startswith(b'%PDF-'):
+        raise ScheduleImportError('PDF 文件无效：缺少 %PDF 文件头')
+
+    try:
+        reader = _pypdf.PdfReader(io.BytesIO(data))
+    except Exception as exc:
+        raise ScheduleImportError('无法读取 PDF 文件，请确认是有效的 .pdf 文件') from exc
+    if reader.is_encrypted:
+        raise ScheduleImportError('PDF 已加密，无法导入')
+    try:
+        page_count = len(reader.pages)
+    except Exception as exc:
+        raise ScheduleImportError('无法读取 PDF 文件，请确认是有效的 .pdf 文件') from exc
+    if page_count > MAX_PDF_PAGES:
+        raise ScheduleTooLarge(f'PDF 最多 {MAX_PDF_PAGES} 页')
+
+    texts: list[str] = []
+    text_size = 0
+    for page in reader.pages:
+        try:
+            text = page.extract_text() or ''
+            if not text.strip():
+                # Layout mode reads multi-column PDFs that plain mode misses.
+                try:
+                    text = page.extract_text(extraction_mode='layout') or ''
+                except Exception:
+                    text = ''
+        except Exception as exc:
+            raise ScheduleImportError('无法读取 PDF 文本，请确认文件未损坏') from exc
+        if '\x00' in text:
+            raise ScheduleImportError('PDF 文本包含二进制内容')
+        text_size += len(text)
+        if text_size > MAX_PDF_TEXT:
+            raise ScheduleTooLarge(f'PDF 文本内容不能超过 {MAX_PDF_TEXT} 个字符')
+        texts.append(text)
+
+    events: dict[str, dict] = {}
+    skipped = 0
+    for text in texts:
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if _pdf_header_line(line):
+                continue
+            if not _PDF_DATE_RE.search(line) and not _PDF_TIME_RE.search(line):
+                # Page header/footer: no date and no time to anchor an event.
+                continue
+            match = _PDF_LINE_RE.match(line)
+            if match is None:
+                skipped += 1
+                continue
+            try:
+                day = datetime.strptime(match.group('date').replace('/', '-'), '%Y-%m-%d').date()
+                start_time = datetime.strptime(match.group('start'), '%H:%M').time()
+                end_time = datetime.strptime(match.group('end'), '%H:%M').time()
+                title_text, location_text = _pdf_split_location(match.group('rest'))
+                title = _clean_text(title_text, '标题', MAX_TITLE, required=True)
+                location = _clean_text(location_text, '地点', MAX_LOCATION)
+                start_dt = datetime.combine(day, start_time, tzinfo=tz)
+                end_dt = datetime.combine(day, end_time, tzinfo=tz)
+                start_ts, end_ts = start_dt.timestamp(), end_dt.timestamp()
+                if not MIN_TIMESTAMP <= start_ts <= MAX_TIMESTAMP:
+                    raise ScheduleImportError('日程开始时间超出支持范围')
+                if not MIN_TIMESTAMP <= end_ts <= MAX_TIMESTAMP:
+                    raise ScheduleImportError('日程结束时间超出支持范围')
+                if end_ts <= start_ts:
+                    raise ScheduleImportError('日程结束时间必须晚于开始时间')
+                if end_ts - start_ts > MAX_EVENT_SPAN_DAYS * 86400:
+                    raise ScheduleImportError(f'单个日程最长 {MAX_EVENT_SPAN_DAYS} 天')
+            except (ValueError, ScheduleError):
+                skipped += 1
+                continue
+            source_id = hashlib.sha1(
+                f'{start_ts}|{end_ts}|{title}|{location}'.encode('utf-8')
+            ).hexdigest()[:20]
+            events[source_id] = {
+                'title': title,
+                'start_ts': start_ts,
+                'end_ts': end_ts,
+                'location': location,
+                'source_id': source_id,
+                'remind_minutes': 0,
+            }
+
+    if not events:
+        raise ScheduleImportError(
+            'PDF 中没有可导入的日程。请确认 PDF 为文本型，且每行按 '
+            '「YYYY-MM-DD HH:MM HH:MM 标题 | 地点」书写；扫描件或图片型 PDF 不支持'
+        )
+    if len(events) > MAX_IMPORT_EVENTS:
+        raise ScheduleTooLarge(f'单次最多导入 {MAX_IMPORT_EVENTS} 条日程')
+    warnings = [f'已跳过 {skipped} 行无法识别的 PDF 文本'] if skipped else []
+    return list(events.values()), warnings
+
+
 class ScheduleService:
     """SQLite-backed schedule store shared by the panel and chat worker."""
 
@@ -1194,7 +1350,7 @@ class ScheduleService:
     # -- imports ---------------------------------------------------------
     def import_events(self, events, *, source: str, scope='panel', owner='admin',
                       warnings=None) -> dict:
-        if source not in ('ics', 'xlsx'):
+        if source not in ('ics', 'xlsx', 'pdf'):
             raise ScheduleError('导入来源无效')
         scope = _scope(scope)
         owner = _owner(owner)
@@ -1305,6 +1461,12 @@ class ScheduleService:
         events, warnings = parse_xlsx(content, tz=self.tz)
         return self.import_events(
             events, source='xlsx', scope=scope, owner=owner, warnings=warnings,
+        )
+
+    def import_pdf(self, content, *, scope='panel', owner='admin') -> dict:
+        events, warnings = parse_pdf(content, tz=self.tz)
+        return self.import_events(
+            events, source='pdf', scope=scope, owner=owner, warnings=warnings,
         )
 
     # -- weekly view -----------------------------------------------------
