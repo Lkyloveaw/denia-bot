@@ -81,6 +81,75 @@ class PluginSchemaApiTest(unittest.TestCase):
         self.assertEqual(unknown.status_code, 400)
         self.assertIn(b'QUOTE_FIX=1', self.env.read_bytes())
 
+    def test_sensitive_value_is_not_returned_in_catalog_or_batch(self):
+        secret = 'top-secret-token-value'
+        self.env.write_bytes(
+            f'QUOTE_FIX=1\nUNRELATED=abc\nQUOTE_TOKEN={secret}\n'.encode('utf-8')
+        )
+        schema = {
+            **plugin_schema.SCHEMAS['quote_fix'],
+            'QUOTE_TOKEN': {
+                'type': 'str',
+                'default': '',
+                'label': '访问令牌',
+                'description': '测试用敏感参数。',
+                'required': True,
+                'sensitive': True,
+                'reload': 'restart',
+            },
+        }
+        with patch.dict(plugin_schema.SCHEMAS, {'quote_fix': schema}):
+            response = self.client.get('/api/plugins/schema', headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(secret, response.text)
+            entry = next(
+                item for item in response.json()['plugins'] if item['id'] == 'quote_fix'
+            )
+            field = entry['fields']['QUOTE_TOKEN']
+            self.assertTrue(field['sensitive'])
+            self.assertTrue(field['required'])
+            self.assertIsNone(field['current'])
+            self.assertTrue(field['configured'])
+
+            batch = self.client.post(
+                '/api/plugins/batch',
+                json={
+                    'version': plugin_schema.env_version(self.env),
+                    'updates': {'quote_fix': {'QUOTE_FIX': False}},
+                },
+                headers=self.headers,
+            )
+            self.assertEqual(batch.status_code, 200)
+            self.assertNotIn(secret, batch.text)
+            self.assertIn(b'QUOTE_TOKEN=' + secret.encode(), self.env.read_bytes())
+
+    def test_required_missing_is_rejected_without_writing(self):
+        self.env.write_bytes(b'QUOTE_FIX=1\n')
+        schema = {
+            **plugin_schema.SCHEMAS['quote_fix'],
+            'QUOTE_TOKEN': {
+                'type': 'str',
+                'default': '',
+                'label': '访问令牌',
+                'description': '测试用敏感参数。',
+                'required': True,
+                'sensitive': True,
+                'reload': 'restart',
+            },
+        }
+        before = plugin_schema.env_version(self.env)
+        with patch.dict(plugin_schema.SCHEMAS, {'quote_fix': schema}):
+            response = self.client.post(
+                '/api/plugins/batch',
+                json={
+                    'version': before,
+                    'updates': {'quote_fix': {'QUOTE_FIX': False}},
+                },
+                headers=self.headers,
+            )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(b'QUOTE_FIX=1\n', self.env.read_bytes())
+        self.assertEqual(list(self.backups.glob('env-*.bak')), [])
 
 if __name__ == '__main__':
     unittest.main()

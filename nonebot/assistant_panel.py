@@ -10,7 +10,7 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request
 
-from assistant.service import AssistantService
+from assistant.service import AssistantService, TaskLimit
 from assistant.store import DEFAULT_WARMUP, StoreUnavailable, TaskConflict, TaskNotFound
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,8 @@ def _call(operation):
         raise HTTPException(404, '任务不存在') from exc
     except TaskConflict as exc:
         raise HTTPException(409, str(exc) or '任务已结束') from exc
+    except TaskLimit as exc:
+        raise HTTPException(429, str(exc) or '助手任务已达上限') from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc) or '没有权限') from exc
     except ValueError as exc:

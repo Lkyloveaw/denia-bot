@@ -10,16 +10,31 @@ const x = ref(0)
 const y = ref(0)
 const active = ref(0)
 const root = ref<HTMLElement | null>(null)
+let trigger: HTMLElement | null = null
+
+function currentTrigger(): HTMLElement | null {
+  const element = document.activeElement
+  if (element instanceof HTMLElement && root.value?.contains(element)) return element
+  return (
+    root.value?.querySelector<HTMLElement>(
+      'button, a[href], [tabindex]:not([tabindex="-1"])',
+    ) ?? null
+  )
+}
 
 function openAt(left: number, top: number) {
+  trigger = currentTrigger()
   x.value = Math.min(left, window.innerWidth - 220)
   y.value = Math.min(top, window.innerHeight - 40 - props.items.length * 34)
   active.value = 0
   open.value = true
 }
 
-function close() {
+function close(returnFocus = false) {
   open.value = false
+  const target = trigger
+  trigger = null
+  if (returnFocus) target?.focus()
 }
 
 function choose(item: MenuItem) {
@@ -38,7 +53,7 @@ function onKeydown(event: KeyboardEvent) {
   if (!open.value) return
   if (event.key === 'Escape') {
     event.preventDefault()
-    close()
+    close(true)
   } else if (event.key === 'ArrowDown') {
     event.preventDefault()
     active.value = Math.min(active.value + 1, props.items.length - 1)

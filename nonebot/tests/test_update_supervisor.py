@@ -535,3 +535,270 @@ def test_state_file_is_atomic_and_readable(tmp_path):
     assert list(paths.state.parent.glob('*.tmp')) == []
     if os.name != 'nt':
         assert (paths.state.stat().st_mode & 0o777) == 0o600
+
+
+# --------------------------------------------------------------------- events
+
+
+def test_happy_path_records_ordered_events(tmp_path):
+    paths = prepare_paths(tmp_path)
+    updater = FakeUpdater(
+        check_result(version='V2'),
+        result={'updated': True, 'previous': 'old-sha', 'head': 'new-sha'},
+    )
+    runner = FakeRunner(returns={'verify': {'ready': True, 'version': 'V2'}})
+    supervisor, _, _, _ = make_supervisor(paths, updater=updater, runner=runner)
+
+    result = supervisor.apply()
+
+    stages = [event['stage'] for event in result['events']]
+    assert stages == [
+        'preflight', 'stop', 'backup', 'fetch',
+        'install', 'migrate', 'start', 'verify', 'succeeded',
+    ]
+    assert all(event['ok'] is True for event in result['events'])
+    assert all(event['at'] for event in result['events'])
+    saved = json.loads(paths.state.read_text(encoding='utf-8'))
+    assert [event['stage'] for event in saved['events']] == stages
+    assert supervisor.status()['events'] == saved['events']
+
+
+def test_failure_events_record_failed_phase_and_rollback(tmp_path):
+    paths = prepare_paths(tmp_path)
+    runner = FakeRunner(fail_on='install')
+    supervisor, _, _, _ = make_supervisor(paths, runner=runner)
+
+    result = supervisor.apply()
+
+    failed = [event for event in result['events'] if event['stage'] == 'install']
+    assert len(failed) == 1
+    assert failed[0]['ok'] is False
+    assert failed[0]['code'] == 'INSTALL_FAILED'
+    assert failed[0]['rolled_back'] is True
+    rollback = [event for event in result['events'] if event['stage'] == 'rollback']
+    assert len(rollback) == 1
+    assert rollback[0]['ok'] is True
+    assert rollback[0]['rolled_back'] is True
+    saved = json.loads(paths.state.read_text(encoding='utf-8'))
+    assert [event['stage'] for event in saved['events']][-2:] == ['install', 'rollback']
+
+
+def test_corrupt_or_missing_state_returns_empty_events(tmp_path):
+    paths = prepare_paths(tmp_path)
+    paths.state.parent.mkdir()
+    supervisor = UpdateSupervisor(
+        paths.repo,
+        data_dir=paths.data,
+        backup_dir=paths.backups,
+        state_path=paths.state,
+    )
+    assert supervisor.status()['events'] == []
+
+    paths.state.write_text('{not json', encoding='utf-8')
+    corrupt = supervisor.status()
+    assert corrupt['events'] == []
+    assert corrupt['state_error']['code'] == 'STATE_INVALID'
+
+    paths.state.write_text(json.dumps({'status': 'idle', 'events': 'nope'}), encoding='utf-8')
+    assert supervisor.status()['events'] == []
+
+
+def test_events_are_capped_on_load_and_apply(tmp_path):
+    paths = prepare_paths(tmp_path)
+    paths.state.parent.mkdir()
+    events = [{'stage': 'stop', 'ok': True, 'at': f'@{index}'} for index in range(250)]
+    paths.state.write_text(
+        json.dumps({'status': 'idle', 'events': events}), encoding='utf-8'
+    )
+    supervisor, _, _, _ = make_supervisor(paths)
+
+    status = supervisor.status()
+
+    assert len(status['events']) == update_supervisor.EVENTS_LIMIT
+    assert status['events'][-1]['at'] == '@249'
+
+
+# ------------------------------------------------------------------ manifest
+
+
+def test_read_manifest_missing_corrupt_and_present(tmp_path):
+    path = tmp_path / 'update_manifest.json'
+    absent = update_supervisor.read_manifest(path)
+    assert absent['available'] is False
+    assert absent['reason'] == 'MANIFEST_MISSING'
+
+    path.write_text('{oops', encoding='utf-8')
+    corrupt = update_supervisor.read_manifest(path)
+    assert corrupt['available'] is False
+    assert corrupt['reason'] == 'MANIFEST_INVALID'
+
+    path.write_text(json.dumps({'version': ''}), encoding='utf-8')
+    no_version = update_supervisor.read_manifest(path)
+    assert no_version['available'] is False
+    assert no_version['reason'] == 'MANIFEST_INVALID'
+
+    path.write_text(
+        json.dumps({'version': 'V2', 'commit': 'abcdef1', 'built_at': '2026-12-10'}),
+        encoding='utf-8',
+    )
+    present = update_supervisor.read_manifest(path)
+    assert present == {
+        'available': True,
+        'reason': None,
+        'version': 'V2',
+        'commit': 'abcdef1',
+        'built_at': '2026-12-10',
+    }
+
+
+def test_manifest_target_version_mismatch_blocks_preflight(tmp_path):
+    paths = prepare_paths(tmp_path)
+    (paths.data / update_supervisor.MANIFEST_FILE).write_text(
+        json.dumps({'version': 'V3'}), encoding='utf-8'
+    )
+    supervisor, updater, _, _ = make_supervisor(
+        paths, updater=FakeUpdater(check_result(version='V2'))
+    )
+
+    checked = supervisor.check()
+
+    assert checked['manifest']['available'] is True
+    assert checked['can_apply'] is False
+    assert checked['reason'] == 'MANIFEST_VERSION_MISMATCH'
+    result = supervisor.apply()
+    assert result['status'] == 'rolled_back'
+    assert result['failed_phase'] == 'preflight'
+    assert result['error']['code'] == 'MANIFEST_VERSION_MISMATCH'
+    assert updater.apply_calls == 0
+
+
+def test_manifest_version_participates_in_verify_handshake(tmp_path):
+    paths = prepare_paths(tmp_path)
+    (paths.data / update_supervisor.MANIFEST_FILE).write_text(
+        json.dumps({'version': 'V3'}), encoding='utf-8'
+    )
+    supervisor, updater, _, _ = make_supervisor(
+        paths,
+        health=lambda: {'ready': True, 'version': 'V2'},
+    )
+
+    result = supervisor.apply()
+
+    assert result['status'] == 'rolled_back'
+    assert result['failed_phase'] == 'verify'
+    assert result['error']['code'] == 'VERSION_MISMATCH'
+    assert result['error']['detail'] == {'reported': 'V2', 'manifest': 'V3'}
+    assert updater.rollback_calls == ['old-sha']
+
+
+def test_matching_manifest_version_is_accepted(tmp_path):
+    paths = prepare_paths(tmp_path)
+    (paths.data / update_supervisor.MANIFEST_FILE).write_text(
+        json.dumps({'version': 'V0.1.0-RC1'}), encoding='utf-8'
+    )
+    supervisor, _, _, _ = make_supervisor(
+        paths,
+        health=lambda: {'ready': True, 'version': 'v0.1.0-rc1'},
+    )
+
+    result = supervisor.apply()
+
+    assert result['status'] == 'succeeded'
+    assert result['version'] == 'v0.1.0-rc1'
+
+
+# ------------------------------------------------------------------- hashes
+
+
+def test_updater_reports_stable_sha256_hashes(tmp_path, monkeypatch):
+    import hashlib
+
+    import bot_updater
+
+    repo = tmp_path / 'repo'
+    (repo / 'nonebot').mkdir(parents=True)
+    (repo / 'requirements.lock').write_bytes(b'lock-v1\n')
+    (repo / 'nonebot' / 'migrate_db.py').write_bytes(b'print("migrate")\n')
+
+    updater = bot_updater.BotUpdater(repo)
+    monkeypatch.setattr(updater, '_git_available', lambda: True)
+
+    def fake_run(*args, timeout=None):
+        command = args[0]
+        if command == 'symbolic-ref':
+            return 'main'
+        if command == 'rev-parse':
+            if '--abbrev-ref' in args:
+                return 'origin/main'
+            return 'abcdef1234567890'
+        if command == 'status':
+            return ''
+        raise AssertionError(f'unexpected git command: {args}')
+
+    monkeypatch.setattr(updater, '_run', fake_run)
+
+    first = updater.status()
+    second = updater.status()
+
+    assert first['requirements_sha256'] == hashlib.sha256(b'lock-v1\n').hexdigest()
+    assert first['migration_sha256'] == hashlib.sha256(b'print("migrate")\n').hexdigest()
+    assert first['requirements_sha256'] == second['requirements_sha256']
+    assert first['migration_sha256'] == second['migration_sha256']
+
+    (repo / 'requirements.lock').write_bytes(b'lock-v2\n')
+    assert updater.status()['requirements_sha256'] != first['requirements_sha256']
+
+    (repo / 'nonebot' / 'migrate_db.py').unlink()
+    assert updater.status()['migration_sha256'] is None
+
+
+def test_version_agreement_never_passes_without_manifest():
+    import dashboard
+
+    absent = {'available': False, 'reason': 'MANIFEST_MISSING'}
+    missing = dashboard._version_agreement(
+        absent,
+        panel='V0.1.0-RC1',
+        package='0.1.0rc1',
+        bot='V0.1.0-RC1',
+        deployed='V0.1.0-RC1',
+    )
+    assert missing['available'] is False
+    assert missing['ok'] is False
+    assert missing['reason'] == 'MANIFEST_MISSING'
+
+    present = dashboard._version_agreement(
+        {
+            'available': True,
+            'reason': None,
+            'version': 'V0.1.0-RC1',
+            'commit': 'abcdef1',
+            'built_at': None,
+        },
+        panel='V0.1.0-RC1',
+        package='0.1.0rc1',
+        bot='v0.1.0-rc1',
+        deployed='V0.1.0-RC1',
+        head='abcdef123456',
+    )
+    assert present['ok'] is True
+    assert present['commit_matches'] is True
+    assert present['checks'] == {
+        'panel': True, 'package': True, 'bot': True, 'deployed': True,
+    }
+
+    mismatch = dashboard._version_agreement(
+        {
+            'available': True,
+            'reason': None,
+            'version': 'V0.1.0-RC1',
+            'commit': None,
+            'built_at': None,
+        },
+        panel='V0.1.0-RC1',
+        package='0.1.0rc1',
+        bot='V0.1.0-RC1',
+        deployed='V9',
+    )
+    assert mismatch['ok'] is False
+    assert mismatch['mismatched'] == ['deployed']

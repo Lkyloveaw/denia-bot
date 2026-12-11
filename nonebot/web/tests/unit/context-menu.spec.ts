@@ -92,6 +92,18 @@ describe('ContextMenu', () => {
     expect(getMenu()).toBeNull()
   })
 
+  it('returns focus to the trigger when Escape closes the menu', async () => {
+    const wrapper = mountMenu()
+    const trigger = wrapper.get('button')
+    ;(trigger.element as HTMLElement).focus()
+    await trigger.trigger('keydown', { key: 'F10', shiftKey: true })
+    expect(getMenu()).not.toBeNull()
+
+    await trigger.trigger('keydown', { key: 'Escape' })
+    expect(getMenu()).toBeNull()
+    expect(document.activeElement).toBe(trigger.element)
+  })
+
   it('opens with Shift+F10', async () => {
     const wrapper = mountMenu()
     expect(getMenu()).toBeNull()

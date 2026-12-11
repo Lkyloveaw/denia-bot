@@ -379,6 +379,8 @@ function makeContext(initial){
     createTextNode(text){return String(text)},
     querySelector(){return null},
     querySelectorAll(){return []},
+    addEventListener(){},
+    removeEventListener(){},
     dispatchEvent(){},
   };
   const context={

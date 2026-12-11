@@ -6,44 +6,23 @@ before a task is queued.
 """
 from __future__ import annotations
 
+import logging
 import threading
+import time
 from typing import Any, Callable
+
+from .permissions import ROLE_LEVELS, lookup_role, normalize_role
+
+logger = logging.getLogger(__name__)
 
 
 class UnknownTool(ValueError):
     """The caller asked for a tool that is not registered."""
 
 
-ROLE_LEVELS = {'guest': 0, 'admin': 1, 'owner': 2, 'superuser': 3}
-
-_ROLE_ALIASES = {
-    'guest': 'guest',
-    'member': 'guest',
-    'user': 'guest',
-    '群友': 'guest',
-    'admin': 'admin',
-    'group_admin': 'admin',
-    '管理员': 'admin',
-    'panel': 'admin',
-    'owner': 'owner',
-    'master': 'owner',
-    '主人': 'owner',
-    'superuser': 'superuser',
-    'root': 'superuser',
-    '超级管理员': 'superuser',
-}
-
-
-def _normalize_key(value) -> str | None:
-    if not isinstance(value, str):
-        return None
-    key = ''.join(value.split()).lower()
-    return key or None
-
-
 def normalize_actor(value) -> str:
-    """Map an actor name or alias to a role; unknown actors fail closed to guest."""
-    return _ROLE_ALIASES.get(_normalize_key(value), 'guest')
+    """Backwards-compatible alias for :func:`permissions.normalize_role`."""
+    return normalize_role(value)
 
 
 _STATUS_SCHEMA = {
@@ -63,6 +42,60 @@ def _run_status(args: dict) -> dict:
     return status(args)
 
 
+def _bot_health() -> dict:
+    """Read the dashboard health handshake; separated so tests stay offline."""
+    import asyncio
+
+    from bot_monitor import Monitor
+
+    return asyncio.run(Monitor().bot_health())
+
+
+def _queue_counts() -> dict | None:
+    try:
+        from .store import DEFAULT_PATH, STATUSES, Store
+
+        if not DEFAULT_PATH.exists():
+            return {status: 0 for status in STATUSES}
+        return Store(DEFAULT_PATH).counts()
+    except Exception as error:  # noqa: BLE001 - public status must not fail hard
+        logger.warning('助手公共状态读取队列失败：%s', error)
+        return None
+
+
+def public_status(_args: dict) -> dict:
+    """Guest-safe summary: connection, uptime, version and queue counts only."""
+    import app_version
+
+    try:
+        health = _bot_health()
+    except Exception as error:  # noqa: BLE001 - health failures degrade to unknown
+        logger.warning('助手公共状态读取 Bot 健康失败：%s', error)
+        health = {}
+    if not isinstance(health, dict):
+        health = {}
+    connected = health.get('connected')
+    if type(connected) is not bool:
+        connected = None
+    started_at = health.get('started_at')
+    uptime = None
+    if (
+        isinstance(started_at, (int, float))
+        and not isinstance(started_at, bool)
+        and started_at > 0
+    ):
+        uptime = max(0, int(time.time() - started_at))
+    version = health.get('version')
+    if not isinstance(version, str) or not version.strip():
+        version = app_version.VERSION
+    return {
+        'connected': connected,
+        'uptime': uptime,
+        'version': version.strip(),
+        'queue': _queue_counts(),
+    }
+
+
 REGISTRY: dict[str, dict[str, Any]] = {
     'status': {
         'name': 'status',
@@ -72,6 +105,15 @@ REGISTRY: dict[str, dict[str, Any]] = {
         'destructive': False,
         'timeout': 10,
         'run': _run_status,
+    },
+    'public_status': {
+        'name': 'public_status',
+        'description': '查看 Bot 连接、运行时长、版本与助手队列概况',
+        'parameters': _STATUS_SCHEMA,
+        'permission': 'guest',
+        'destructive': False,
+        'timeout': 5,
+        'run': public_status,
     },
 }
 
@@ -85,7 +127,7 @@ def get_tool(name: str) -> dict[str, Any]:
 def permission_of(tool) -> str:
     """Return the canonical role a tool requires, rejecting broken configs."""
     spec = tool if isinstance(tool, dict) else get_tool(tool)
-    role = _ROLE_ALIASES.get(_normalize_key(spec.get('permission')))
+    role = lookup_role(spec.get('permission'))
     if role is None:
         raise PermissionError('工具权限配置无效')
     return role
@@ -94,7 +136,7 @@ def permission_of(tool) -> str:
 def authorize(tool, actor) -> None:
     """Deny the call unless the actor's level reaches the tool's requirement."""
     required = permission_of(tool)
-    if ROLE_LEVELS[normalize_actor(actor)] < ROLE_LEVELS[required]:
+    if ROLE_LEVELS[normalize_role(actor)] < ROLE_LEVELS[required]:
         raise PermissionError(f'当前身份无权使用该工具（需要 {required} 权限）')
 
 

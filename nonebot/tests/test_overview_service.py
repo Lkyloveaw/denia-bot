@@ -79,3 +79,59 @@ def test_snapshot_never_returns_secrets(tmp_path):
     snap = overview_service.snapshot(root=tmp_path, now=time.time())
     text = json.dumps(snap).lower()
     assert 'api_key' not in text and 'cookie' not in text and 'password' not in text
+
+
+def _seed_status_events(root: Path, count: int = 10) -> None:
+    data = root / 'data'
+    data.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(data / 'statuscard.sqlite3')
+    con.execute(
+        'CREATE TABLE events ('
+        'id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, '
+        "kind TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', "
+        "detail TEXT NOT NULL DEFAULT '', resolved_ts INTEGER NOT NULL DEFAULT 0)"
+    )
+    base = int(time.time())
+    for index in range(1, count + 1):
+        con.execute(
+            'INSERT INTO events (ts, kind, title, detail, resolved_ts) VALUES (?,?,?,?,?)',
+            (
+                base + index,
+                'alert',
+                f'事件 {index}',
+                f'指标 {index}',
+                base + index if index == count else 0,
+            ),
+        )
+    con.commit()
+    con.close()
+
+
+def test_snapshot_reads_recent_status_events(tmp_path):
+    now = time.time()
+    _seed(tmp_path)
+    _seed_status_events(tmp_path)
+    snap = overview_service.snapshot(root=tmp_path, now=now)
+
+    assert snap['today']['ok'] is True
+    assert len(snap['recent']) == 8
+    assert snap['recent'][0]['title'] == '事件 10'
+    assert snap['recent'][0]['kind'] == 'alert'
+    assert snap['recent'][0]['href'] == '#/status'
+    assert snap['recent'][0]['detail'].endswith('已恢复')
+    assert all(
+        set(item) == {'at', 'kind', 'title', 'detail', 'href'} for item in snap['recent']
+    )
+
+
+def test_snapshot_degrades_when_status_event_store_is_missing_or_broken(tmp_path):
+    now = time.time()
+    _seed(tmp_path)
+    missing = overview_service.snapshot(root=tmp_path, now=now)
+    assert missing['recent'] == []
+    assert missing['today']['ok'] is True
+
+    (tmp_path / 'data' / 'statuscard.sqlite3').write_bytes(b'not a sqlite database')
+    broken = overview_service.snapshot(root=tmp_path, now=now + 10)
+    assert broken['recent'] == []
+    assert broken['today']['ok'] is True

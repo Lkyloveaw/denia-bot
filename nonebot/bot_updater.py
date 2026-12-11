@@ -1,4 +1,5 @@
 """受控地检查并快进更新当前部署的 Git 检出。"""
+import hashlib
 import logging
 import os
 import re
@@ -9,6 +10,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 log = logging.getLogger(__name__)
+
+#: 部署侧需要写进检查结果的受控文件；路径固定，不接受外部输入。
+HASHED_FILES = {
+    'requirements_sha256': ('requirements.lock',),
+    'migration_sha256': ('nonebot/migrate_db.py',),
+}
+_HASH_CHUNK = 1024 * 1024
+
+
+def file_sha256(path):
+    """返回文件 SHA256；文件缺失或不可读时返回 None。"""
+    digest = hashlib.sha256()
+    try:
+        with open(path, 'rb') as handle:
+            for chunk in iter(lambda: handle.read(_HASH_CHUNK), b''):
+                digest.update(chunk)
+    except (OSError, ValueError):
+        return None
+    return digest.hexdigest()
 
 
 class UpdateError(RuntimeError):
@@ -71,6 +91,10 @@ class BotUpdater:
             'short': head[:10],
             'upstream': upstream,
             'dirty': dirty,
+            **{
+                key: file_sha256(self.repo.joinpath(*parts))
+                for key, parts in HASHED_FILES.items()
+            },
         }
 
     def status(self):

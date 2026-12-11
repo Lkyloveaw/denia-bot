@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import Sidebar from '../components/shell/Sidebar.vue'
 import PageHeader from '../components/shell/PageHeader.vue'
@@ -9,9 +9,42 @@ import BasicsGuide from '../components/onboarding/BasicsGuide.vue'
 import { groups } from '../navigation'
 
 const route = useRoute()
+const main = ref<HTMLElement | null>(null)
 const navOpen = ref(false)
+const mobile = ref(false)
 const themeOpen = ref(false)
 const paletteOpen = ref(false)
+let media: MediaQueryList | null = null
+
+function syncMobile(matches: boolean) {
+  mobile.value = matches
+  if (!matches) navOpen.value = false
+}
+
+function onMediaChange(event: MediaQueryListEvent) {
+  syncMobile(event.matches)
+}
+
+function closeNav(returnFocus = true) {
+  if (!navOpen.value) return
+  navOpen.value = false
+  if (returnFocus && mobile.value) {
+    void nextTick(() => document.getElementById('nav-toggle')?.focus())
+  }
+}
+
+function toggleNav() {
+  if (navOpen.value) closeNav()
+  else navOpen.value = true
+}
+
+function skipToMain(event: MouseEvent) {
+  event.preventDefault()
+  const target = main.value
+  if (!target) return
+  target.focus()
+  target.scrollIntoView({ block: 'start' })
+}
 
 const title = computed(() => String(route.meta.title ?? '概览'))
 const routeName = computed(() => String(route.name ?? 'overview'))
@@ -45,7 +78,8 @@ const eyebrow = computed(() => groupLabel.value || '工作台')
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && navOpen.value) {
-    navOpen.value = false
+    event.preventDefault()
+    closeNav()
     return
   }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -56,27 +90,35 @@ function onKeydown(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  media = window.matchMedia('(max-width: 800px)')
+  syncMobile(media.matches)
+  media.addEventListener('change', onMediaChange)
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  media?.removeEventListener('change', onMediaChange)
+})
 </script>
 
 <template>
+  <a class="skip-link" href="#main" @click.prevent="skipToMain">跳到主要内容</a>
   <div id="bgLayer" aria-hidden="true" />
   <div class="shell">
-    <div v-if="navOpen" class="overlay nav-overlay" @click="navOpen = false" />
+    <div v-if="navOpen" class="overlay nav-overlay" @click="closeNav()" />
     <Sidebar
       id="app-sidebar"
       :open="navOpen"
-      @close="navOpen = false"
+      :modal="mobile"
+      @close="closeNav()"
       @open-theme="themeOpen = true"
     />
-    <main class="workspace" id="main">
+    <main ref="main" class="workspace" id="main" tabindex="-1">
       <PageHeader
         :title="title"
         :eyebrow="eyebrow"
         :description="description"
         :nav-open="navOpen"
-        @toggle-nav="navOpen = !navOpen"
+        @toggle-nav="toggleNav"
       >
         <template #actions>
           <button type="button" class="btn sm" @click="paletteOpen = true">⌘K 搜索</button>

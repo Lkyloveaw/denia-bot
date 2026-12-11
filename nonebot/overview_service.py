@@ -68,6 +68,50 @@ def _today_tokens(root: Path) -> int | None:
     return int(today) if isinstance(today, (int, float)) else None
 
 
+def _recent_events(root: Path, limit: int = 8) -> list[dict[str, Any]]:
+    """Read the status card's event log without touching message content.
+
+    The status store is optional: if the status plugin never ran, the overview
+    simply has no recent actions.  Rows are already limited to operational
+    events (alerts, recoveries, report runs), never chat messages.
+    """
+    database = root / 'data' / 'statuscard.sqlite3'
+    if not database.is_file():
+        return []
+    try:
+        con = sqlite3.connect(f'file:{database.as_posix()}?mode=ro', uri=True, timeout=2)
+    except sqlite3.Error:
+        return []
+    try:
+        rows = con.execute(
+            'SELECT ts, kind, title, detail, resolved_ts FROM events '
+            'ORDER BY ts DESC, id DESC LIMIT ?',
+            (limit,),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+
+    recent: list[dict[str, Any]] = []
+    for ts, kind, title, detail, resolved_ts in rows:
+        if not isinstance(ts, (int, float)) or not isinstance(title, str) or not title.strip():
+            continue
+        text = detail.strip() if isinstance(detail, str) else ''
+        if resolved_ts:
+            text = f'{text} · 已恢复' if text else '已恢复'
+        recent.append(
+            {
+                'at': int(ts),
+                'kind': kind.strip() if isinstance(kind, str) and kind.strip() else 'status',
+                'title': title.strip()[:200],
+                'detail': text[:300],
+                'href': '#/status',
+            }
+        )
+    return recent
+
+
 def _file_snapshot(root: Path, now: float) -> dict[str, Any]:
     key = (str(root.resolve()), int(now // CACHE_SECONDS))
     cached = _CACHE.get(key)
@@ -103,7 +147,7 @@ def _file_snapshot(root: Path, now: float) -> dict[str, Any]:
             'subscriptions_due': None,
             'alerts': None,
         },
-        'recent': [],
+        'recent': _recent_events(root),
         'errors': errors,
     }
     _CACHE.clear()

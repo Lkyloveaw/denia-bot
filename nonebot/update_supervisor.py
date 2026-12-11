@@ -6,7 +6,12 @@
 以 ``NOT_CONFIGURED`` 拒绝，而不会自行执行任何命令。
 
 状态以 JSON 原子写入 ``state_path``（默认 ``data_dir/update_state.json``），因此面板
-刷新或进程重启后仍能看到上一次更新的失败阶段与回滚结果。
+刷新或进程重启后仍能看到上一次更新的失败阶段与回滚结果。每个阶段变化都会追加到
+``events``（只保留最近 ``EVENTS_LIMIT`` 条），成功、失败与回滚都能在刷新后回看。
+
+更新包 manifest 是可选的固定文件 ``data_dir/update_manifest.json``，字段为
+``{version, commit, built_at}``。文件缺失或损坏时只返回 ``available: false`` 与
+stable reason，不会打断状态机。
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -27,6 +33,12 @@ PROJECT_ROOT = PACKAGE_ROOT.parent
 
 # apply() 的固定阶段顺序；测试与面板都依赖这个顺序。
 PHASES = ('preflight', 'stop', 'backup', 'fetch', 'install', 'migrate', 'start', 'verify')
+
+# 状态文件里保留的事件上限，避免长期运行时无限增长。
+EVENTS_LIMIT = 200
+
+# 更新包 manifest 的固定文件名（位于 data_dir 下）。
+MANIFEST_FILE = 'update_manifest.json'
 
 # updater.apply() 的既有错误码直接透传，其余情况统一为 FETCH_FAILED。
 FETCH_PASSTHROUGH_CODES = frozenset({
@@ -41,7 +53,14 @@ UNHEALTHY_STATES = frozenset({
 
 log = logging.getLogger(__name__)
 
-__all__ = ['PHASES', 'UpdateFailure', 'UpdateSupervisor']
+__all__ = [
+    'EVENTS_LIMIT',
+    'MANIFEST_FILE',
+    'PHASES',
+    'UpdateFailure',
+    'UpdateSupervisor',
+    'read_manifest',
+]
 
 
 class UpdateFailure(RuntimeError):
@@ -115,6 +134,66 @@ def _chmod(path, mode):
         pass
 
 
+def _version_key(value):
+    text = str(value or '').strip().lower()
+    if text.startswith('v'):
+        text = text[1:]
+    return re.sub(r'[-_\s]', '', text)
+
+
+def _version_mismatch(left, right):
+    left_key = _version_key(left)
+    right_key = _version_key(right)
+    return bool(left_key and right_key and left_key != right_key)
+
+
+def _manifest_status(reason, message=None):
+    payload = {
+        'available': False,
+        'reason': reason,
+        'version': None,
+        'commit': None,
+        'built_at': None,
+    }
+    if message:
+        payload['message'] = message
+    return payload
+
+
+def read_manifest(path):
+    """安全读取更新包 manifest；缺失/损坏只降级，不抛异常。"""
+    path = Path(path)
+    try:
+        text = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return _manifest_status('MANIFEST_MISSING', '未找到更新包 manifest')
+    except OSError as exc:
+        return _manifest_status('MANIFEST_UNREADABLE', _text(exc))
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        return _manifest_status('MANIFEST_INVALID', _text(exc))
+    if not isinstance(data, dict):
+        return _manifest_status('MANIFEST_INVALID', 'manifest 不是 JSON 对象')
+    version = data.get('version')
+    version = str(version).strip() if version is not None else ''
+    if not version:
+        return _manifest_status('MANIFEST_INVALID', 'manifest 缺少 version')
+    commit = data.get('commit')
+    built_at = data.get('built_at')
+    return {
+        'available': True,
+        'reason': None,
+        'version': version,
+        'commit': str(commit).strip() if commit is not None and str(commit).strip() else None,
+        'built_at': (
+            str(built_at).strip()
+            if built_at is not None and str(built_at).strip()
+            else None
+        ),
+    }
+
+
 class UpdateSupervisor:
     """把一次更新拆成可观察、可回滚的阶段。
 
@@ -157,6 +236,7 @@ class UpdateSupervisor:
         clock=time.time,
         version=None,
         configs_dir=None,
+        manifest_path=None,
     ):
         self.repo = Path(repo) if repo is not None else PROJECT_ROOT
         self.data_dir = Path(data_dir) if data_dir is not None else PACKAGE_ROOT / 'data'
@@ -177,6 +257,10 @@ class UpdateSupervisor:
         self.state_path = (
             Path(state_path) if state_path is not None
             else self.data_dir / 'update_state.json'
+        )
+        self.manifest_path = (
+            Path(manifest_path) if manifest_path is not None
+            else self.data_dir / MANIFEST_FILE
         )
 
         self.updater = updater
@@ -215,7 +299,17 @@ class UpdateSupervisor:
 
     def check(self):
         """预检 + ``updater.check()``，只读，不写状态也不创建备份。"""
-        return self._preflight()
+        info = self._preflight()
+        if isinstance(info, dict) and 'manifest' not in info:
+            info = {**info, 'manifest': self.manifest()}
+        return info
+
+    def manifest(self):
+        """读取更新包 manifest；ReadError 等异常也降级为不可用。"""
+        try:
+            return read_manifest(self.manifest_path)
+        except Exception as exc:  # 兜底：manifest 不应打断任何接口
+            return _manifest_status('MANIFEST_UNREADABLE', _text(exc))
 
     def apply(self):
         """按固定阶段执行更新；任何失败都会进入回滚并持久化结果。"""
@@ -273,11 +367,13 @@ class UpdateSupervisor:
     # ------------------------------------------------------------------ 预检
 
     def _preflight(self):
+        manifest = self.manifest()
         if self.updater is None:
             return {
                 'available': False,
                 'can_apply': False,
                 'reason': 'NOT_CONFIGURED',
+                'manifest': manifest,
             }
         checker = getattr(self.updater, 'check', None)
         if not callable(checker):
@@ -285,6 +381,7 @@ class UpdateSupervisor:
                 'available': False,
                 'can_apply': False,
                 'reason': 'NOT_CONFIGURED',
+                'manifest': manifest,
             }
         try:
             raw = self._invoke(checker)
@@ -295,6 +392,7 @@ class UpdateSupervisor:
                 'can_apply': False,
                 'reason': code,
                 'error': _exception_payload(exc, code),
+                'manifest': manifest,
             }
         if not isinstance(raw, dict):
             return {
@@ -302,9 +400,11 @@ class UpdateSupervisor:
                 'can_apply': False,
                 'reason': 'CHECK_FAILED',
                 'error': {'code': 'CHECK_FAILED', 'message': '更新检查返回了无效结果'},
+                'manifest': manifest,
             }
 
         info = dict(raw)
+        info['manifest'] = manifest
         if not info.get('available', True):
             info['available'] = False
             info['can_apply'] = False
@@ -331,6 +431,14 @@ class UpdateSupervisor:
             info['can_apply'] = False
             info['reason'] = reason
             return info
+
+        manifest_version = manifest.get('version') if manifest.get('available') else None
+        if manifest_version:
+            for key in ('version', 'target_version', 'expected_version', 'available_version'):
+                if _version_mismatch(info.get(key), manifest_version):
+                    info['can_apply'] = False
+                    info['reason'] = 'MANIFEST_VERSION_MISMATCH'
+                    return info
 
         can_apply = info.get('can_apply')
         if can_apply is None:
@@ -366,6 +474,7 @@ class UpdateSupervisor:
             'NOT_A_GIT_CHECKOUT': '当前目录不是可更新的 Git 检出',
             'UP_TO_DATE': '已经是最新版本',
             'NOT_CONFIGURED': '更新流程尚未注入完整的执行器',
+            'MANIFEST_VERSION_MISMATCH': '更新包 manifest 与远端目标版本不一致，已阻止更新',
         }
         if code in messages:
             return messages[code]
@@ -383,7 +492,6 @@ class UpdateSupervisor:
         touched = False
         try:
             self._enter_phase('stop')
-            self._persist(self._state)
             self._run_runner_phase('stop', 'STOP_FAILED', context)
             context['stopped'] = True
 
@@ -449,7 +557,51 @@ class UpdateSupervisor:
             )
 
     def _enter_phase(self, phase):
-        self._state.update({'status': 'running', 'phase': phase})
+        state = self._state if isinstance(self._state, dict) else self._default_state()
+        self._state = state
+        current = state.get('phase')
+        if current and current != phase and current in PHASES:
+            self._record_event(current, ok=True, at=self.clock())
+        state.update({'status': 'running', 'phase': phase})
+        self._persist(state)
+
+    def _record_event(self, stage, *, ok, error=None, code=None, message=None,
+                      rolled_back=None, at=None):
+        """追加一条阶段事件，并把持久化列表裁剪到 EVENTS_LIMIT。"""
+        if not isinstance(self._state, dict):
+            self._state = self._default_state()
+        event = {
+            'stage': stage,
+            'ok': bool(ok),
+            'at': _iso(at if at is not None else self.clock()),
+        }
+        if code:
+            event['code'] = str(code)
+        if message:
+            event['message'] = str(message)
+        if error is not None:
+            event['error'] = error
+        if rolled_back is not None:
+            event['rolled_back'] = bool(rolled_back)
+        events = self._state.get('events')
+        if not isinstance(events, list):
+            events = []
+        events.append(event)
+        self._state['events'] = events[-EVENTS_LIMIT:]
+        return event
+
+    def _mark_failure_rolled_back(self, phase, rolled_back):
+        events = self._state.get('events') if isinstance(self._state, dict) else None
+        if not isinstance(events, list):
+            return
+        for event in reversed(events):
+            if (
+                isinstance(event, dict)
+                and event.get('stage') == phase
+                and event.get('ok') is False
+            ):
+                event['rolled_back'] = bool(rolled_back)
+                return
 
     def _run_runner_phase(self, phase, code, context):
         if self.runner is None:
@@ -571,6 +723,9 @@ class UpdateSupervisor:
         if isinstance(self.version, str) and self.version.strip():
             expected = expected or self.version.strip()
 
+        manifest = self.manifest()
+        manifest_version = manifest.get('version') if manifest.get('available') else None
+
         reported = context.get('reported_version')
         provided = None
         if callable(self.version):
@@ -596,7 +751,9 @@ class UpdateSupervisor:
             values['reported'] = reported
         if provided:
             values['provided'] = provided
-        if len(set(values.values())) > 1:
+        if manifest_version:
+            values['manifest'] = manifest_version
+        if len({_version_key(value) for value in values.values()}) > 1:
             detail = '，'.join(f'{key}={value}' for key, value in values.items())
             raise UpdateFailure(
                 'VERSION_MISMATCH',
@@ -604,7 +761,7 @@ class UpdateSupervisor:
                 phase='verify',
                 detail=values,
             )
-        return provided or reported or expected
+        return provided or reported or expected or manifest_version
 
     # ------------------------------------------------------------------ 成功后持久化
 
@@ -615,6 +772,8 @@ class UpdateSupervisor:
             head = self._status_head()
         previous = context.get('previous') or previous or check.get('head')
         updated = bool(context.get('updated', True))
+        self._record_event('verify', ok=True, at=finished)
+        self._record_event('succeeded', ok=True, at=finished)
         self._state.update({
             'status': 'succeeded',
             'phase': 'verify',
@@ -735,6 +894,25 @@ class UpdateSupervisor:
             head = previous
         else:
             head = context.get('head') or state.get('head')
+        self._state = state
+        failed_phase = failure.phase or state.get('phase') or 'rollback'
+        self._record_event(
+            failed_phase,
+            ok=False,
+            code=failure.code,
+            message=failure.message,
+            error=_failure_payload(failure),
+            at=finished,
+        )
+        self._record_event(
+            'rollback',
+            ok=not rollback_errors,
+            code='ROLLBACK_FAILED' if rollback_errors else None,
+            message=error.get('message') if rollback_errors else None,
+            rolled_back=rolled_back,
+            at=finished,
+        )
+        self._mark_failure_rolled_back(failed_phase, rolled_back)
         state.update({
             'status': status,
             'phase': failure.phase or state.get('phase') or 'rollback',
@@ -923,9 +1101,17 @@ class UpdateSupervisor:
             'backup_dir': None,
             'backup': None,
             'updated': False,
+            'events': [],
         }
 
     def _base_state(self, check, started):
+        previous_events = []
+        try:
+            stored = self._load_state().get('events')
+            if isinstance(stored, list):
+                previous_events = stored[-EVENTS_LIMIT:]
+        except Exception:  # 状态损坏不应阻断一次新的更新
+            previous_events = []
         return {
             **self._default_state(),
             'status': 'running',
@@ -933,6 +1119,7 @@ class UpdateSupervisor:
             'previous': check.get('head'),
             'head': check.get('head'),
             'started_at': _iso(started),
+            'events': previous_events,
         }
 
     def _load_state(self):
@@ -966,7 +1153,14 @@ class UpdateSupervisor:
                     'message': '状态文件不是 JSON 对象',
                 },
             }
-        return {**self._default_state(), **data}
+        state = {**self._default_state(), **data}
+        events = state.get('events')
+        if not isinstance(events, list):
+            events = []
+        state['events'] = [
+            event for event in events if isinstance(event, dict)
+        ][-EVENTS_LIMIT:]
+        return state
 
     def _persist(self, state):
         path = self.state_path

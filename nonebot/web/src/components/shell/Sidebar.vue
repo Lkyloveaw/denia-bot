@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useApi } from '../../api/useApi'
 import type { MetaResponse } from '../../api/types'
+import { useFocusTrap } from '../../composables/useFocusTrap'
 import { groups, hrefFor, pageFor, type NavItem } from '../../navigation'
 import { useSessionStore } from '../../stores/session'
 
-defineProps<{ open: boolean }>()
+const props = withDefaults(defineProps<{ open: boolean; modal?: boolean }>(), { modal: false })
 const emit = defineEmits<{ close: []; 'open-theme': [] }>()
 const router = useRouter()
 const api = useApi()
 const session = useSessionStore()
+const panel = ref<HTMLElement | null>(null)
+const modalActive = computed(() => props.modal && props.open)
+useFocusTrap(panel, modalActive, () => emit('close'))
 const version = ref('')
 const botName = ref('达妮娅')
 const collapsed = ref<Record<string, boolean>>(readCollapsed())
@@ -82,7 +86,16 @@ onMounted(async () => {
 </script>
 
 <template>
-  <aside class="sidebar" :class="{ open }" aria-label="管理导航">
+  <aside
+    ref="panel"
+    class="sidebar"
+    :class="{ open }"
+    :role="modalActive ? 'dialog' : undefined"
+    :aria-modal="modalActive ? 'true' : undefined"
+    :aria-hidden="modal && !open ? 'true' : undefined"
+    :inert="modal && !open ? true : undefined"
+    aria-label="管理导航"
+  >
     <div class="brand">
       <span class="brand-mark" aria-hidden="true">✳</span>
       <span>Denia <span class="muted">/ 控制台</span></span>

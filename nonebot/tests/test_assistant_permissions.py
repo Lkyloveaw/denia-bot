@@ -1,14 +1,17 @@
 """Assistant tool permission matrix, destructive guard and API error mapping."""
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import assistant_panel
-from assistant import tools
+from assistant import permissions, tools
 from assistant.service import AssistantService
+from command_policy import event_role
 
 EMPTY_COUNTS = {'queued': 0, 'running': 0, 'done': 0, 'failed': 0, 'cancelled': 0}
 
@@ -144,3 +147,93 @@ def test_panel_call_maps_permission_error_to_403():
         assistant_panel._call(lambda: tools.get_tool('shell'))
     assert info.value.status_code == 400
     assert '未知工具' in info.value.detail
+
+
+def _sender_event(user, role, *, private=False):
+    return SimpleNamespace(
+        get_user_id=lambda: str(user),
+        sender=SimpleNamespace(role=role),
+        message_type='private' if private else 'group',
+    )
+
+
+def test_event_role_uses_sender_role_and_superusers():
+    assert event_role(_sender_event(2000, 'member')) == 'guest'
+    assert event_role(_sender_event(2000, 'admin')) == 'admin'
+    assert event_role(_sender_event(2000, 'owner')) == 'owner'
+    assert event_role(_sender_event(1000, 'member'), superusers={'1000'}) == 'superuser'
+    assert event_role(_sender_event(1000, 'owner'), superusers={'1000'}) == 'superuser'
+    assert event_role(_sender_event(1000, 'member'), superusers=()) == 'guest'
+    assert event_role(SimpleNamespace(
+        get_user_id=lambda: '2000', sender={'role': 'admin'}
+    )) == 'admin'
+    assert event_role(_sender_event(2000, 'wizard')) == 'guest'
+    assert event_role(None) == 'guest'
+
+
+def test_permissions_module_is_the_single_role_source():
+    assert permissions.ROLE_LEVELS is tools.ROLE_LEVELS
+    assert permissions.normalize_role(' Admin ') == 'admin'
+    assert permissions.normalize_role('群友') == 'guest'
+    assert permissions.normalize_role('master') == 'owner'
+    assert permissions.normalize_role(42) == 'guest'
+    assert permissions.normalize_role('wizard') == 'guest'
+    assert permissions.event_role(_sender_event(2000, 'admin')) == 'admin'
+    assert permissions.event_role(None) == 'guest'
+
+
+def test_tool_authorization_consumes_event_roles():
+    member = permissions.event_role(_sender_event(2000, 'member'))
+    admin = permissions.event_role(_sender_event(2000, 'admin'))
+    owner = permissions.event_role(_sender_event(2000, 'owner'))
+    superuser = permissions.event_role(
+        _sender_event(1000, 'member'), superusers={'1000'}
+    )
+    assert tools.authorize('public_status', member) is None
+    with pytest.raises(PermissionError):
+        tools.authorize('status', member)
+    for role in (admin, owner, superuser):
+        assert tools.authorize('status', role) is None
+    with pytest.raises(PermissionError):
+        tools.authorize('status', 'wizard')
+    assert tools.permission_of('public_status') == 'guest'
+    assert tools.permission_of('status') == 'admin'
+
+
+def test_public_status_is_guest_safe(monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(tools, '_bot_health', lambda: {
+        'state': 'ready',
+        'connected': True,
+        'started_at': now - 60,
+        'version': 'V9.9.9',
+        'pid': 4242,
+    })
+    monkeypatch.setattr(tools, '_queue_counts', lambda: {
+        **EMPTY_COUNTS,
+        'queued': 2,
+    })
+    result = tools.execute('public_status', {}, actor='guest')
+    assert result['connected'] is True
+    assert 59 <= result['uptime'] <= 61
+    assert result['version'] == 'V9.9.9'
+    assert result['queue'] == {**EMPTY_COUNTS, 'queued': 2}
+    for forbidden in ('pid', 'process', 'disks', 'path', 'start_token'):
+        assert forbidden not in result
+    spec = tools.get_tool('public_status')
+    assert spec['permission'] == 'guest'
+    assert spec['destructive'] is False
+    assert spec['timeout'] <= 5
+
+
+def test_public_status_degrades_without_health(monkeypatch):
+    def fail():
+        raise OSError('health down')
+
+    monkeypatch.setattr(tools, '_bot_health', fail)
+    monkeypatch.setattr(tools, '_queue_counts', lambda: None)
+    result = tools.execute('public_status', {}, actor='guest')
+    assert result['connected'] is None
+    assert result['uptime'] is None
+    assert result['queue'] is None
+    assert result['version']

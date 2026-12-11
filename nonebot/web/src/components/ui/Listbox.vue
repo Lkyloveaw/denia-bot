@@ -49,8 +49,27 @@ function move(delta: number) {
   active.value = props.options.indexOf(enabled.value[index])
 }
 
+function typeahead(key: string) {
+  const term = key.toLocaleLowerCase()
+  const entries = props.options
+    .map((option, index) => ({ option, index }))
+    .filter(({ option }) => !option.disabled)
+  if (entries.length === 0) return
+  const current = open.value
+    ? active.value
+    : props.options.findIndex((option) => option.value === props.modelValue)
+  const ordered = [
+    ...entries.filter(({ index }) => index > current),
+    ...entries.filter(({ index }) => index <= current),
+  ]
+  const match = ordered.find(({ option }) => option.label.toLocaleLowerCase().startsWith(term))
+  if (!match) return
+  open.value = true
+  active.value = match.index
+}
+
 function onKeydown(event: KeyboardEvent) {
-  if (props.disabled) return
+  if (props.disabled || event.isComposing) return
   if (event.key === 'ArrowDown') {
     event.preventDefault()
     move(1)
@@ -59,16 +78,27 @@ function onKeydown(event: KeyboardEvent) {
     move(-1)
   } else if (event.key === 'Home' && open.value) {
     event.preventDefault()
-    active.value = props.options.indexOf(enabled.value[0])
+    const first = enabled.value[0]
+    if (first) active.value = props.options.indexOf(first)
   } else if (event.key === 'End' && open.value) {
     event.preventDefault()
-    active.value = props.options.indexOf(enabled.value[enabled.value.length - 1])
+    const last = enabled.value[enabled.value.length - 1]
+    if (last) active.value = props.options.indexOf(last)
   } else if ((event.key === 'Enter' || event.key === ' ') && open.value) {
     event.preventDefault()
     const option = props.options[active.value]
     if (option) choose(option)
   } else if (event.key === 'Escape') {
     open.value = false
+  } else if (
+    event.key.length === 1 &&
+    event.key !== ' ' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey
+  ) {
+    event.preventDefault()
+    typeahead(event.key)
   }
 }
 </script>
@@ -83,6 +113,7 @@ function onKeydown(event: KeyboardEvent) {
       aria-haspopup="listbox"
       :aria-expanded="open"
       :aria-controls="`${id}-listbox`"
+      :aria-activedescendant="open && options.length ? `${id}-option-${active}` : undefined"
       @click="open ? close() : openList()"
       @keydown="onKeydown"
     >
@@ -95,7 +126,6 @@ function onKeydown(event: KeyboardEvent) {
       class="listbox-popup"
       role="listbox"
       :aria-label="label"
-      :aria-activedescendant="`${id}-option-${active}`"
     >
       <li
         v-for="(option, index) in options"

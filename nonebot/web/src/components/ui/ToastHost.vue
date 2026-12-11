@@ -5,7 +5,7 @@ const { items, dismiss } = useToast()
 </script>
 
 <template>
-  <div class="toast-host" role="status" aria-live="polite">
+  <div class="toast-host">
     <button
       v-for="item in items"
       :key="item.id"

@@ -22,6 +22,9 @@ type FieldSpec = {
   max?: number
   step?: number
   options?: Array<string | number | boolean>
+  required?: boolean
+  sensitive?: boolean
+  configured?: boolean
 }
 
 type PluginEntry = {
@@ -103,6 +106,7 @@ function fieldId(pluginId: string, key: string): string {
 }
 
 function initialValue(spec: FieldSpec): DraftValue {
+  if (spec.sensitive) return ''
   const value = spec.current === undefined ? spec.default : spec.current
   if (spec.type === 'bool') return value === true
   if (value === null || value === undefined) return ''
@@ -135,7 +139,12 @@ function optionsFor(spec: FieldSpec): ListboxOption[] {
 }
 
 function hintFor(spec: FieldSpec): string {
-  const parts: string[] = spec.description ? [spec.description] : []
+  const parts: string[] = []
+  if (spec.required) parts.push('必填')
+  if (spec.sensitive) {
+    parts.push(spec.configured ? '已配置，保存后不再回显' : '敏感参数，保存后不再回显')
+  }
+  if (spec.description) parts.push(spec.description)
   if (spec.type === 'int' || spec.type === 'float') {
     const range: string[] = []
     if (spec.min !== undefined) range.push(`最小 ${spec.min}`)
@@ -215,7 +224,13 @@ function buildUpdates(): Record<string, Record<string, boolean | number | string
 function commitDrafts(): void {
   for (const plugin of editablePlugins.value) {
     const pluginDraft = drafts.value[plugin.id]
-    if (pluginDraft) initialDraft.value[plugin.id] = { ...pluginDraft }
+    if (!pluginDraft) continue
+    const cleaned: Record<string, DraftValue> = {}
+    for (const [key, value] of Object.entries(pluginDraft)) {
+      cleaned[key] = plugin.fields?.[key]?.sensitive ? '' : value
+    }
+    drafts.value[plugin.id] = cleaned
+    initialDraft.value[plugin.id] = { ...cleaned }
   }
 }
 
@@ -378,6 +393,23 @@ onMounted(load)
                 :step="stepFor(field.spec)"
                 :data-test="`plugin-input-${plugin.id}-${field.key}`"
                 @input="onNumberInput(plugin.id, field.key, $event)"
+              />
+            </AppField>
+
+            <AppField
+              v-else-if="field.spec.sensitive"
+              :id="fieldId(plugin.id, field.key)"
+              :label="field.spec.label"
+              :hint="hintFor(field.spec)"
+            >
+              <input
+                :id="fieldId(plugin.id, field.key)"
+                type="password"
+                autocomplete="new-password"
+                placeholder="留空表示不修改"
+                :value="String(drafts[plugin.id][field.key] ?? '')"
+                :data-test="`plugin-input-${plugin.id}-${field.key}`"
+                @input="onTextInput(plugin.id, field.key, $event)"
               />
             </AppField>
 

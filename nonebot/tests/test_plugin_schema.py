@@ -333,3 +333,79 @@ def test_atomic_failure_keeps_original_file(tmp_path, monkeypatch):
 
     assert env.read_bytes() == before
     assert not list(tmp_path.glob('.env.*.tmp'))
+
+
+# ------------------------------------------------- required / sensitive
+
+
+import json  # noqa: E402
+
+
+def _schema_with_secret(required=True, sensitive=True):
+    return {
+        **plugin_schema.SCHEMAS['quote_fix'],
+        'QUOTE_TOKEN': {
+            'type': 'str',
+            'default': '',
+            'label': '访问令牌',
+            'description': '测试用敏感参数。',
+            'required': required,
+            'sensitive': sensitive,
+            'reload': 'restart',
+        },
+    }
+
+
+def test_catalog_marks_required_sensitive_and_hides_value(tmp_path, monkeypatch):
+    monkeypatch.setitem(plugin_schema.SCHEMAS, 'quote_fix', _schema_with_secret())
+    monkeypatch.delenv('QUOTE_TOKEN', raising=False)
+    env = write_env(tmp_path, 'QUOTE_FIX=1\nQUOTE_TOKEN=supersecret-value\n')
+
+    catalog = plugin_schema.catalog(env)
+    entry = next(item for item in catalog['plugins'] if item['id'] == 'quote_fix')
+    field = entry['fields']['QUOTE_TOKEN']
+
+    assert field['required'] is True
+    assert field['sensitive'] is True
+    assert field['current'] is None
+    assert field['configured'] is True
+    assert 'supersecret-value' not in json.dumps(catalog, ensure_ascii=False)
+
+    missing = write_env(tmp_path, 'QUOTE_FIX=1\n', name='.env.empty')
+    entry = next(
+        item for item in plugin_schema.catalog(missing)['plugins'] if item['id'] == 'quote_fix'
+    )
+    assert entry['fields']['QUOTE_TOKEN']['configured'] is False
+
+
+def test_required_field_rejected_when_absent_everywhere(tmp_path, monkeypatch):
+    monkeypatch.setitem(plugin_schema.SCHEMAS, 'quote_fix', _schema_with_secret())
+    monkeypatch.delenv('QUOTE_TOKEN', raising=False)
+    env = write_env(tmp_path, 'QUOTE_FIX=1\n')
+
+    with pytest.raises(plugin_schema.PluginSchemaError):
+        plugin_schema.validate('quote_fix', {'QUOTE_FIX': False}, path=env)
+
+    with pytest.raises(plugin_schema.PluginSchemaError):
+        apply_batch(env, {'quote_fix': {'QUOTE_FIX': False}})
+
+    configured = write_env(tmp_path, 'QUOTE_FIX=1\nQUOTE_TOKEN=present\n')
+    assert plugin_schema.validate('quote_fix', {'QUOTE_FIX': False}, path=configured) == {
+        'QUOTE_FIX': False,
+    }
+    assert plugin_schema.validate(
+        'quote_fix', {'QUOTE_TOKEN': 'new-token'}, path=env
+    ) == {'QUOTE_TOKEN': 'new-token'}
+
+
+def test_sensitive_value_is_written_but_never_echoed(tmp_path, monkeypatch):
+    monkeypatch.setitem(plugin_schema.SCHEMAS, 'quote_fix', _schema_with_secret())
+    monkeypatch.delenv('QUOTE_TOKEN', raising=False)
+    env = write_env(tmp_path, 'QUOTE_FIX=1\nQUOTE_TOKEN=old-token\n')
+
+    result = apply_batch(env, {'quote_fix': {'QUOTE_TOKEN': 'new-token'}})
+
+    assert result['changed'] == {'quote_fix': ['QUOTE_TOKEN']}
+    assert 'new-token' not in json.dumps(result, ensure_ascii=False)
+    assert 'old-token' not in json.dumps(result, ensure_ascii=False)
+    assert b'QUOTE_TOKEN=new-token\n' in env.read_bytes()

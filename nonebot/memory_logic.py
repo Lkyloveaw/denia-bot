@@ -273,6 +273,24 @@ def revision(path, user_id):
         return row['revision'] if row else 0
 
 
+def _scope_clause(scope_id, prefix=''):
+    """SQL fragment and params for one recall scope.
+
+    ``None`` keeps the legacy unscoped query. ``private`` also matches v1 rows
+    migrated with an empty scope (old writers only had ``source='private'``).
+    Any other value is an exact group match: legacy unscoped group rows are
+    deliberately not recalled because their group is unknown, and falling back
+    to them would leak memories across groups.
+    """
+    if scope_id is None:
+        return '', []
+    scope = str(scope_id)
+    if scope == 'private':
+        return (f" AND ({prefix}scope_id='private'"
+                f" OR ({prefix}scope_id='' AND {prefix}source='private'))"), []
+    return f' AND {prefix}scope_id=?', [scope]
+
+
 def list_memories(path, user_id, kind=None, scope_id=None):
     query = ('SELECT id, text, source, kind, scope_id, confidence FROM memories '
              'WHERE user_id=?')
@@ -287,6 +305,14 @@ def list_memories(path, user_id, kind=None, scope_id=None):
     params.append(MAX_MEMORIES)
     with _connect(path) as con:
         return [dict(r) for r in con.execute(query, params)]
+
+
+def has_memories(path, user_id, scope_id=None):
+    """Whether recall for the same scope could return any row (SQL pre-check)."""
+    clause, params = _scope_clause(scope_id)
+    with _connect(path) as con:
+        return con.execute('SELECT 1 FROM memories WHERE user_id=?' + clause + ' LIMIT 1',
+                           [str(user_id), *params]).fetchone() is not None
 
 
 def parse_extraction(raw):
@@ -520,13 +546,20 @@ def missing_vectors(path, user_id, limit=20):
             ON m.id=v.memory_id AND v.model='siliconflow-bge-m3-v1' WHERE m.user_id=? AND v.memory_id IS NULL ORDER BY m.id LIMIT ?''', (str(user_id),limit))]
 
 
-def recall(path, user_id, vector, query, limit=5):
+def recall(path, user_id, vector, query, limit=5, scope_id=None):
+    """Rank memories relevant to ``query``, optionally limited to one scope.
+
+    ``scope_id=None`` preserves the legacy unscoped recall. ``'private'`` also
+    includes v1 private rows migrated with an empty scope. A group id matches
+    that group exactly and never falls back to unscoped legacy rows.
+    """
     packed = _pack(vector) if vector is not None else None
+    clause, params = _scope_clause(scope_id, 'm.')
     with _connect(path) as con:
         rows = con.execute('''SELECT m.id,m.text,m.source,m.kind,m.scope_id,m.confidence,v.vector
             FROM memories m
             LEFT JOIN memory_vectors v ON m.id=v.memory_id AND v.model='siliconflow-bge-m3-v1'
-            WHERE m.user_id=?''', (str(user_id),)).fetchall()
+            WHERE m.user_id=?''' + clause, [str(user_id), *params]).fetchall()
     scored = []
     for row in rows:
         score = _similarity(packed, row['vector']) if packed is not None else -1

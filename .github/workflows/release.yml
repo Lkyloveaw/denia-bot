@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -41,6 +42,94 @@ jobs:
             exit 1
           }
           python -m compileall -q nonebot
+
+      - name: Verify committed web build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from datetime import datetime
+          from pathlib import Path
+
+          tag = os.environ['RELEASE_TAG']
+          version = tag[1:] if tag.startswith('v') else tag
+          dist = Path('nonebot/web/dist')
+          index = dist / 'index.html'
+
+          def fail(message: str) -> None:
+              print(f'::error::{message}')
+              sys.exit(1)
+
+          def tracked(path: Path) -> bool:
+              result = subprocess.run(
+                  ['git', 'ls-files', '--error-unmatch', str(path)],
+                  capture_output=True,
+                  text=True,
+              )
+              return result.returncode == 0
+
+          if not index.is_file() or not index.read_text(encoding='utf-8').strip():
+              fail(f'{index} is missing or empty')
+          if not tracked(index):
+              fail(f'{index} is not committed')
+
+          html = index.read_text(encoding='utf-8')
+          if '<div id="app">' not in html:
+              fail('dist/index.html has no SPA mount point')
+          assets = sorted(set(re.findall(r'/assets/[A-Za-z0-9._-]+', html)))
+          if not assets:
+              fail('dist/index.html references no built assets')
+          for asset in assets:
+              path = dist / asset.lstrip('/')
+              if not path.is_file() or path.stat().st_size == 0:
+                  fail(f'{path} is missing or empty')
+              if not tracked(path):
+                  fail(f'{path} is not committed')
+
+          build_path = dist / 'build.json'
+          if not build_path.is_file():
+              fail('dist/build.json is missing; commit the metadata produced by npm run build')
+          if not tracked(build_path):
+              fail('dist/build.json is not committed (check .gitignore)')
+          try:
+              build = json.loads(build_path.read_text(encoding='utf-8'))
+          except ValueError as exc:
+              fail(f'dist/build.json is not valid JSON: {exc}')
+
+          commit = str(build.get('commit') or '').strip()
+          if not commit:
+              fail('dist/build.json has no commit')
+          head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          if not head.startswith(commit):
+              resolved = subprocess.run(
+                  ['git', 'rev-parse', '--verify', f'{commit}^{{commit}}'],
+                  capture_output=True,
+                  text=True,
+              )
+              if resolved.returncode != 0:
+                  fail(f'dist/build.json commit {commit!r} does not exist')
+              ancestor = subprocess.run(
+                  ['git', 'merge-base', '--is-ancestor', resolved.stdout.strip(), head],
+              )
+              if ancestor.returncode != 0:
+                  fail(f'dist/build.json commit {commit!r} is not an ancestor of {head}')
+
+          for key in ('version', 'package_version', 'tag'):
+              if key in build:
+                  value = str(build[key]).strip().lower().lstrip('v')
+                  if value != version.lower():
+                      fail(f'dist/build.json {key}={build[key]!r} does not match tag {tag!r}')
+          try:
+              datetime.fromisoformat(str(build['built_at']).replace('Z', '+00:00'))
+          except (KeyError, ValueError):
+              fail('dist/build.json has no valid built_at timestamp')
+          print(f'web build artifacts OK for {tag}')
+          PY
 
   package:
     needs: verify
