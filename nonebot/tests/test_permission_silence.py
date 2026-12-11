@@ -25,7 +25,7 @@ def test_disaster_permission_denied_even_when_service_unavailable(command):
     finish.assert_not_awaited()
 
 
-def test_status_and_parser_do_not_send_or_execute():
+def test_status_stays_silent_and_parser_denial_does_not_execute():
     with patch.object(statuscard, '_is_admin', return_value=False), \
          patch.object(statuscard.matcher, 'finish', new_callable=AsyncMock) as finish, \
          patch.object(statuscard, 'send_status_card', new_callable=AsyncMock) as send:
@@ -35,7 +35,9 @@ def test_status_and_parser_do_not_send_or_execute():
     with patch.object(media_parser, 'is_superuser', return_value=False), \
          patch.object(media_parser.control, 'finish', new_callable=AsyncMock) as finish:
         asyncio.run(media_parser.control_parser(None, group_event('.开启解析')))
-    finish.assert_not_awaited()
+    # 解析器管理指令现在明确告知「仅超级管理员」，但绝不能继续执行或改配置。
+    finish.assert_awaited_once()
+    assert '超级管理员' in finish.await_args.args[0]
 
 
 @pytest.mark.parametrize('command', ['活动状态', '活动刷新', '活动订阅 鸣潮', '活动私人提醒 移除'])
