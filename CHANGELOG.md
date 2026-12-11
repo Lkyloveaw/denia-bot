@@ -26,13 +26,14 @@
 - 管理面板 v2 解析与登录（T4-12）：新增 `/parsers` 页，支持平台 Cookie/扫码登录、`cookies.txt` 平台识别、通用代理与平台代理开关，并说明 OAuth 未配置；新增 `POST /api/parser/detect`、`GET/POST /api/parser/proxy`、`GET /api/parser/oauth`，未知字段、版本冲突和不可用配置显式报错。
 - 管理面板 v2 搜索（T4-13）：新增 `/tools/search` 页与 `GET/POST /api/search`、来源详情接口，检索本地知识库并展示来源、抓取/更新时间、片段及图片或视频溯源可用性；索引不可用时明确降级，不伪造结果。
 - 管理面板 v2 提醒（T5-20）：新增 `/tools/reminders` 页与 `GET/POST /api/reminders`，按主人/会话/状态筛选，创建、编辑、取消提醒并展示发送状态与失败原因；聊天侧新增 `.提醒 添加/列表/取消/帮助`，仅能操作当前会话自己的提醒。
-- 管理面板 v2 课表（T5-25）：新增 `/tools/schedule` 页与 `GET/POST /api/schedule`，支持手动录入、本周视图、冲突检测与 ICS/Excel 导入（PDF 明确报不支持）；新增 `.课表 本周/冲突` 管理员指令与开课提醒。
+- 管理面板 v2 课表（T5-25）：新增 `/tools/schedule` 页与 `GET/POST /api/schedule`，支持手动录入、本周视图、冲突检测与 ICS/Excel/PDF 导入；新增 `.课表 本周/冲突` 管理员指令与开课提醒。
 - 管理面板 v2 简报（T5-14）：新增 `/tools/briefings` 页与 `GET/POST /api/briefings/settings`、`/api/briefings/preview`、`/api/briefings/send`，配置早/晚/周简报、静默时段与投递目标，预览为只读，发送需显式单次触发；聊天侧新增 `.简报` 只读预览。
 - 管理面板 v2 告警解释（T5-22）：运行状态页新增告警解释，`GET/POST /api/status/explain` 默认读缓存、手动刷新受 CSRF 与限流保护；模型或日志不可用时降级为原始事件列表，不产生伪造结论。
 - 管理面板导航：新增「提醒」「课表」「简报」二级页，并从「生成」页提供入口；`.help` 新增提醒、课表、简报、搜索分组。
 - 管理面板导航：订阅与解析入口从旧版切到 v2，新增「文件与文档」「搜索」二级页，并从「生成」页提供入口。
-- 依赖：`requirements.lock` 新增 `python-docx`、`python-pptx`、`openpyxl`、`XlsxWriter`、`lxml`、`et-xmlfile`，用于文档生成。
+- 依赖：`requirements.lock` 新增 `python-docx`、`python-pptx`、`openpyxl`、`XlsxWriter`、`lxml`、`et-xmlfile`，用于文档生成；新增 `pypdf`，用于文本型 PDF 课表导入（缺失时显式降级）。
 - 课表导入：ICS 支持有界展开重复日程，覆盖 `RRULE`（DAILY/WEEKLY/MONTHLY/YEARLY，含 INTERVAL/COUNT/UNTIL 与每周 BYDAY）、`RDATE` 与 `EXDATE`（按开始时刻精确匹配，值类型需与 DTSTART 一致）；每个系列最多 500 次且不超过 DTSTART 后 366 天，触及上限时返回截断警告。实例 `source_id` 由 UID 与开始时刻确定，重新导入同一 ICS 会更新实例并清理该 UID 的过期实例；不支持的规则（如 BYSETPOS、MONTHLY+BYDAY）整条跳过并给出警告，不会误导入为单条日程。
+- 课表导入：新增文本型 PDF 导入（可选依赖 `pypdf`）。PDF 每行须为 `YYYY-MM-DD HH:MM HH:MM 标题[ | 地点]`（日期也接受 `/`，地点可用 `|`、制表符或两个以上空格分隔），标题与地点各最多 120 字符；文件上限 5 MB、最多 20 页、提取文本不超过 1,000,000 字符，加密 PDF 与缺少 `%PDF-` 文件头的内容会被拒绝。无法识别的行计入警告并继续，零条有效日程时报错；扫描件/图片型 PDF 明确不支持，不会伪造日程。缺少 `pypdf` 时格式列表标记不可用，导入返回 503。
 
 ### 修复与加固
 

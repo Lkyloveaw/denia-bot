@@ -14,8 +14,6 @@ from starlette.datastructures import UploadFile
 
 import schedule_service
 
-_PDF_REASON = '暂不支持 PDF 课表导入，请导出为 ICS/Excel，或使用手动录入'
-
 
 def _fail(exc):
     raise HTTPException(status_code=getattr(exc, 'status', 400), detail=str(exc))
@@ -136,8 +134,6 @@ def register(app, *, authorized, mutate, root=None):
                     )
 
         fmt = _format_from(req.query_params.get('format', ''), name)
-        if fmt == 'pdf':
-            raise HTTPException(415, _PDF_REASON)
         try:
             if fmt == 'ics':
                 result = await run_in_threadpool(
@@ -147,9 +143,13 @@ def register(app, *, authorized, mutate, root=None):
                 result = await run_in_threadpool(
                     service.import_xlsx, bytes(content), scope=scope or 'panel',
                 )
+            elif fmt == 'pdf':
+                result = await run_in_threadpool(
+                    service.import_pdf, bytes(content), scope=scope or 'panel',
+                )
             else:
                 raise schedule_service.ScheduleUnsupported(
-                    '仅支持 .ics 和 .xlsx 课表文件；PDF 暂不支持'
+                    '仅支持 .ics、.xlsx 和 .pdf 课表文件'
                 )
         except schedule_service.ScheduleError as exc:
             _fail(exc)

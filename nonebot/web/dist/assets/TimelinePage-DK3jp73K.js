@@ -1,0 +1,1 @@
+import{A as e,E as t,I as n,b as r,x as i}from"./index-UDsLHJdD.js";import{t as a}from"./SectionCard-Bettv2GC.js";var o=t({__name:`TimelinePage`,setup(t){return(t,o)=>(e(),i(a,{title:`时间线`,description:`统一内容时间线将在内容与服务阶段交付。`,icon:`≡`},{default:n(()=>[...o[0]||=[r(`div`,{class:`notice`},`该页面已占位。订阅与提醒仍可在旧版「订阅」页管理。`,-1)]]),_:1}))}});export{o as default};
