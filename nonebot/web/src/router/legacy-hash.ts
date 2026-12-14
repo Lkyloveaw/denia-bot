@@ -1,4 +1,4 @@
-const V2_ALIASES: Record<string, string> = {
+export const V2_ALIASES: Record<string, string> = {
   '#overview': '#/overview',
   '#status': '#/status',
   '#bot-info': '#/bot/info',
@@ -10,28 +10,24 @@ const V2_ALIASES: Record<string, string> = {
   '#assistant': '#/assistant',
   '#timeline': '#/timeline',
   '#events': '#/logs',
-}
-
-const LEGACY_HASHES: Record<string, true> = {
-  '#account': true,
-  '#bilibili': true,
-  '#disaster': true,
-  '#embedding': true,
-  '#epic': true,
-  '#game-events': true,
-  '#group': true,
-  '#memes': true,
-  '#memory': true,
-  '#monitor': true,
-  '#parser': true,
-  '#plugins': true,
-  '#renderer': true,
-  '#weather': true,
+  '#group': '#/topics',
+  '#account': '#/settings',
+  '#bilibili': '#/subscriptions',
+  '#weather': '#/subscriptions',
+  '#epic': '#/subscriptions',
+  '#disaster': '#/subscriptions',
+  '#game-events': '#/subscriptions/game',
+  '#memes': '#/memes',
+  '#memory': '#/memory',
+  '#monitor': '#/status',
+  '#parser': '#/parsers',
+  '#plugins': '#/tools/plugins',
+  '#renderer': '#/tools/services',
+  '#embedding': '#/tools/services',
 }
 
 export type LegacyTarget =
   | { kind: 'v2'; hash: string }
-  | { kind: 'legacy'; href: string }
   | { kind: 'unknown'; hash: string }
 
 export function normalizeLegacyHash(raw: string): LegacyTarget {
@@ -39,6 +35,5 @@ export function normalizeLegacyHash(raw: string): LegacyTarget {
   if (!hash) return { kind: 'v2', hash: '#/overview' }
   if (hash.startsWith('#/')) return { kind: 'v2', hash }
   if (V2_ALIASES[hash]) return { kind: 'v2', hash: V2_ALIASES[hash] }
-  if (LEGACY_HASHES[hash]) return { kind: 'legacy', href: `/legacy${hash}` }
   return { kind: 'unknown', hash: '#/overview' }
 }

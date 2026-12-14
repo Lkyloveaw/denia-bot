@@ -240,14 +240,3 @@ def test_persona_load_preset_refreshes_editor_content(panel):
     assert view['content'] == 'shorekeeper'
     assert view['active_is_current'] is True
     assert view['current']['sha256'] == hashlib.sha256(b'shorekeeper').hexdigest()
-
-
-def test_dashboard_html_has_raw_persona_editor():
-    text = Path(d.__file__).with_name('dashboard.html').read_text(encoding='utf-8')
-
-    for marker in ('id="personaBody"', 'id="personaBodySave"', 'id="personaBodyReload"',
-                   '/api/persona/current', '保存当前人格', '刷新编辑内容',
-                   'renderPersonaBodyMeta', 'savePersonaBody', 'loadPersonaBody'):
-        assert marker in text
-
-

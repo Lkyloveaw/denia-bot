@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ApiError } from '../../api/client'
 import { useApi } from '../../api/useApi'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import AppField from '../../components/ui/AppField.vue'
 import AppSwitch from '../../components/ui/AppSwitch.vue'
@@ -51,11 +52,57 @@ type BatchResult = {
   backup?: string | null
 }
 
+type PluginToggle = {
+  id: string
+  module: string
+  label: string
+  description: string
+  core: boolean
+  guide: boolean
+  enabled: boolean
+}
+
+type PluginSwitchView = {
+  onboarded: boolean
+  disabled: string[]
+  plugins: PluginToggle[]
+  path?: string
+}
+
+type PluginService = {
+  service?: string
+  managed?: boolean
+  backend?: string
+  running?: boolean
+  warning?: string
+}
+
+type PluginSwitchResult = PluginSwitchView & {
+  changed?: boolean
+  restart_required?: boolean
+  service?: PluginService | null
+  warning?: string
+}
+
 /** 布尔字段保存布尔值；其余字段保留输入框的原始文本，提交前严格解析。 */
 type DraftValue = boolean | string
 
 const api = useApi()
 const toast = useToast()
+const { ask } = useConfirm()
+
+const plugins = ref<PluginSwitchView | null>(null)
+const pluginDisabled = ref<Set<string>>(new Set())
+const pluginOriginalDisabled = ref<string[]>([])
+const pluginLoading = ref(true)
+const pluginBusy = ref(false)
+const pluginLoadError = ref('')
+const pluginRestartRequired = ref(false)
+const pluginRestartBusy = ref(false)
+const pluginNotice = ref('')
+const pluginError = ref('')
+const pluginWarning = ref('')
+const pluginService = ref<PluginService | null>(null)
 
 const catalog = ref<Catalog | null>(null)
 const drafts = ref<Record<string, Record<string, DraftValue>>>({})
@@ -86,6 +133,39 @@ const changedCount = computed(() => pendingKeys.value.length)
 const saveDisabled = computed(
   () => busy.value || stale.value || !available.value || changedCount.value === 0,
 )
+
+const pluginGroups = computed(() => {
+  const list = plugins.value?.plugins ?? []
+  return [
+    {
+      key: 'core',
+      title: '核心插件',
+      hint: '核心插件负责基础接线，不能关闭。',
+      items: list.filter((plugin) => plugin.core),
+    },
+    {
+      key: 'guide',
+      title: '引导推荐插件',
+      hint: '首次启动时推荐启用，可按需关闭。',
+      items: list.filter((plugin) => !plugin.core && plugin.guide),
+    },
+    {
+      key: 'optional',
+      title: '按需插件',
+      hint: '不常用时可以关闭，下次启动不再加载。',
+      items: list.filter((plugin) => !plugin.core && !plugin.guide),
+    },
+  ].filter((group) => group.items.length > 0)
+})
+const pluginDirty = computed(() => {
+  const current = [...pluginDisabled.value].sort()
+  const original = pluginOriginalDisabled.value
+  return current.length !== original.length || current.some((id, index) => id !== original[index])
+})
+const pluginSaveDisabled = computed(
+  () => pluginBusy.value || !plugins.value || (!pluginDirty.value && plugins.value.onboarded),
+)
+const pluginOnboarding = computed(() => plugins.value !== null && !plugins.value.onboarded)
 
 function fieldsOf(plugin: PluginEntry): Array<{ key: string; spec: FieldSpec }> {
   return Object.entries(plugin.fields ?? {}).map(([key, spec]) => ({ key, spec }))
@@ -300,11 +380,289 @@ async function save(): Promise<void> {
   }
 }
 
-onMounted(load)
+function applyPluginsView(data: PluginSwitchView): void {
+  plugins.value = data
+  const disabled = [...(data.disabled ?? [])].sort()
+  pluginOriginalDisabled.value = disabled
+  pluginDisabled.value = new Set(disabled)
+}
+
+function pluginEnabled(id: string): boolean {
+  return !pluginDisabled.value.has(id)
+}
+
+function togglePlugin(plugin: PluginToggle, enabled: boolean): void {
+  if (plugin.core) return
+  const next = new Set(pluginDisabled.value)
+  if (enabled) next.delete(plugin.id)
+  else next.add(plugin.id)
+  pluginDisabled.value = next
+}
+
+function serviceMessage(): string {
+  const service = pluginService.value
+  if (!service || !service.managed) return ''
+  const backend = service.backend ? `（${service.backend}）` : ''
+  return `gsuid_core 服务已${service.running ? '启动' : '停止'}${backend}`
+}
+
+async function loadPlugins(): Promise<void> {
+  pluginLoading.value = true
+  try {
+    const data = await api.get<PluginSwitchView>('/api/plugins')
+    applyPluginsView(data)
+    pluginLoadError.value = ''
+    pluginRestartRequired.value = false
+    pluginNotice.value = ''
+    pluginError.value = ''
+    pluginWarning.value = ''
+    pluginService.value = null
+  } catch (exc) {
+    pluginLoadError.value = exc instanceof Error ? exc.message : '无法读取插件开关'
+    toast.push(pluginLoadError.value, 'error')
+  } finally {
+    pluginLoading.value = false
+  }
+}
+
+async function savePluginSwitches(): Promise<PluginSwitchView | null> {
+  if (!plugins.value || pluginBusy.value) return null
+  pluginBusy.value = true
+  pluginNotice.value = ''
+  pluginError.value = ''
+  pluginWarning.value = ''
+  pluginService.value = null
+  try {
+    const data = await api.post<PluginSwitchResult>('/api/plugins', {
+      disabled: [...pluginDisabled.value].sort(),
+      onboarded: true,
+    })
+    applyPluginsView(data)
+    pluginRestartRequired.value = Boolean(data.restart_required)
+    pluginService.value = data.service ?? null
+    pluginWarning.value = data.warning ?? ''
+    const parts = [data.restart_required ? '插件开关已保存，需要重启机器人后生效' : '插件开关已保存']
+    const service = serviceMessage()
+    if (service) parts.push(service)
+    if (data.warning) parts.push(data.warning)
+    pluginNotice.value = parts.join('；')
+    toast.push(pluginNotice.value, data.warning ? 'error' : 'success')
+    return data
+  } catch (exc) {
+    const message = exc instanceof Error ? exc.message : '插件开关保存失败'
+    pluginError.value = message
+    toast.push(message, 'error')
+    return null
+  } finally {
+    pluginBusy.value = false
+  }
+}
+
+async function requestPluginRestart(): Promise<void> {
+  if (pluginRestartBusy.value) return
+  const confirmed = await ask({
+    title: '重启机器人',
+    message:
+      '插件开关会在重启后生效。重启会中断当前对话和后台任务，Bot 会在数秒到数十秒内离线。确认现在重启？',
+    confirmText: '确认重启',
+    cancelText: '取消',
+    danger: true,
+  })
+  if (!confirmed) return
+  pluginRestartBusy.value = true
+  try {
+    await api.post<{ ok?: boolean }>('/api/bot-restart')
+    pluginRestartRequired.value = false
+    pluginNotice.value = '重启请求已提交，等待机器人重新上线。'
+    toast.push('重启请求已提交，Bot 正在重新启动', 'success')
+  } catch (exc) {
+    toast.push(exc instanceof Error ? exc.message : '重启请求失败', 'error')
+  } finally {
+    pluginRestartBusy.value = false
+  }
+}
+
+async function finishPluginOnboarding(): Promise<void> {
+  const data = await savePluginSwitches()
+  if (!data) return
+  await requestPluginRestart()
+}
+
+async function skipPluginOnboarding(): Promise<void> {
+  const data = await savePluginSwitches()
+  if (data) {
+    pluginNotice.value = `${pluginNotice.value}；已跳过首次引导，之后可以在本页修改。`
+  }
+}
+
+onMounted(() => {
+  void load()
+  void loadPlugins()
+})
 </script>
 
 <template>
   <div class="plugins-page" data-test="plugins-page">
+    <SectionCard
+      title="插件开关"
+      description="关闭的插件不会在机器人下次启动时加载；设置保存在 data/plugins.json。"
+      icon="⏻"
+      data-test="plugins-switches"
+    >
+      <p v-if="pluginLoading" class="notice">正在读取插件开关…</p>
+      <div
+        v-else-if="pluginLoadError"
+        class="notice error"
+        data-test="plugins-switch-error"
+        role="alert"
+      >
+        <span>{{ pluginLoadError }}</span>
+        <button
+          type="button"
+          class="btn sm"
+          data-test="plugins-switch-retry"
+          :disabled="pluginLoading"
+          @click="loadPlugins"
+        >
+          重试
+        </button>
+      </div>
+      <template v-else-if="plugins">
+        <div
+          v-if="pluginOnboarding"
+          class="plugin-guide"
+          data-test="plugins-onboarding"
+          role="status"
+        >
+          <strong>首次启动引导</strong>
+          <p>
+            选择要启用的可选插件。现在关闭的插件不会在机器人下次启动时加载，之后可以在本页修改。
+            完成后会重启机器人让开关生效，服务会短暂中断。
+          </p>
+          <div class="form-actions">
+            <button
+              type="button"
+              class="btn primary"
+              data-test="plugins-finish-guide"
+              :disabled="pluginBusy || pluginRestartBusy"
+              @click="finishPluginOnboarding"
+            >
+              {{ pluginBusy ? '保存中…' : '完成并重启' }}
+            </button>
+            <button
+              type="button"
+              class="btn"
+              data-test="plugins-skip-guide"
+              :disabled="pluginBusy || pluginRestartBusy"
+              @click="skipPluginOnboarding"
+            >
+              稍后设置
+            </button>
+          </div>
+        </div>
+
+        <section
+          v-for="group in pluginGroups"
+          :key="group.key"
+          class="plugin-group"
+          :data-test="`plugins-group-${group.key}`"
+        >
+          <h3>{{ group.title }}</h3>
+          <p class="text-hint">{{ group.hint }}</p>
+          <ul class="plugin-switch-list list-reset">
+            <li
+              v-for="plugin in group.items"
+              :key="plugin.id"
+              class="plugin-switch-row"
+              :class="{ 'is-core': plugin.core }"
+              :data-test="`plugin-switch-${plugin.id}`"
+            >
+              <fieldset
+                class="plugin-switch-body"
+                :disabled="plugin.core || pluginBusy"
+                :aria-label="`${plugin.label}开关`"
+              >
+                <div class="plugin-switch-head">
+                  <AppSwitch
+                    :model-value="pluginEnabled(plugin.id)"
+                    :label="plugin.label"
+                    @update:model-value="togglePlugin(plugin, $event)"
+                  />
+                  <span class="pill">{{ plugin.module }}</span>
+                  <span v-if="plugin.core" class="pill">核心</span>
+                  <span v-else-if="plugin.guide" class="pill">引导</span>
+                </div>
+                <p class="plugin-switch-desc">{{ plugin.description }}</p>
+              </fieldset>
+            </li>
+          </ul>
+        </section>
+
+        <div v-if="pluginNotice" class="notice" data-test="plugins-switch-notice" role="status">
+          {{ pluginNotice }}
+        </div>
+        <div
+          v-if="pluginError"
+          class="notice error"
+          data-test="plugins-switch-error-message"
+          role="alert"
+        >
+          {{ pluginError }}
+        </div>
+        <div
+          v-if="pluginRestartRequired"
+          class="notice plugin-inline"
+          data-test="plugins-switch-restart"
+          role="status"
+        >
+          <span>插件开关已保存，需要重启机器人后生效。</span>
+          <button
+            type="button"
+            class="btn sm primary"
+            data-test="plugins-restart-now"
+            :disabled="pluginRestartBusy"
+            @click="requestPluginRestart"
+          >
+            {{ pluginRestartBusy ? '提交中…' : '重启机器人' }}
+          </button>
+        </div>
+        <div
+          v-if="pluginWarning"
+          class="notice error"
+          data-test="plugins-switch-warning"
+          role="alert"
+        >
+          {{ pluginWarning }}
+        </div>
+
+        <p class="text-hint">
+          核心插件不可关闭；关闭 gsuid 时会尝试同步停止 gsuid_core 外部服务。
+          设置保存在 {{ plugins?.path || 'data/plugins.json' }}。
+        </p>
+        <div class="form-actions">
+          <button
+            type="button"
+            class="btn primary"
+            data-test="plugins-switch-save"
+            :disabled="pluginSaveDisabled"
+            @click="savePluginSwitches"
+          >
+            {{ pluginBusy ? '保存中…' : '保存插件设置' }}
+          </button>
+          <button
+            type="button"
+            class="btn"
+            data-test="plugins-switch-refresh"
+            :disabled="pluginBusy"
+            @click="loadPlugins"
+          >
+            刷新
+          </button>
+          <span v-if="pluginDirty" class="hint">有未保存的开关改动。</span>
+        </div>
+      </template>
+    </SectionCard>
+
     <SectionCard
       v-if="loading"
       title="插件参数"
@@ -326,11 +684,6 @@ onMounted(load)
     <template v-else>
       <div v-if="!available" class="notice error" data-test="plugins-unavailable" role="alert">
         {{ catalog?.reason || '.env 不存在，无法保存参数' }}
-      </div>
-
-      <div class="notice" data-test="plugins-switch-link">
-        启用/停用插件与首次引导仍由旧版管理。
-        <a href="/legacy#plugins">打开插件开关</a>
       </div>
 
       <SectionCard
@@ -545,6 +898,74 @@ onMounted(load)
 
 .plugins-page > .card + .card {
   margin-top: 0;
+}
+
+.plugin-guide {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-12);
+  background: var(--accent-soft);
+}
+
+.plugin-guide p {
+  margin: 0;
+  color: var(--text-5);
+  overflow-wrap: anywhere;
+}
+
+.plugin-group + .plugin-group {
+  margin-top: 16px;
+}
+
+.plugin-group h3 {
+  margin: 0;
+  font-size: var(--fs-13);
+}
+
+.plugin-switch-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.plugin-switch-row {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-12);
+  background: var(--surface-2);
+}
+
+.plugin-switch-row.is-core {
+  opacity: 0.8;
+}
+
+.plugin-switch-body {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.plugin-switch-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plugin-switch-desc {
+  margin: 0;
+  color: var(--text-6);
+  font-size: var(--fs-13);
+  overflow-wrap: anywhere;
 }
 
 fieldset.plugin-fields {

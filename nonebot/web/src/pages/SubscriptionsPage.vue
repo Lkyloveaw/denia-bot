@@ -263,6 +263,14 @@ onMounted(() => {
 
 <template>
   <section class="subscriptions-page" data-test="subscriptions-page">
+    <p class="game-manage-link">
+      游戏活动订阅可在
+      <router-link :to="{ name: 'subscriptions.game' }" data-test="subscriptions-game-link">
+        游戏活动管理页
+      </router-link>
+      中编辑；本页仅展示只读总览。
+    </p>
+
     <div v-if="loadError" class="notice error" role="alert" data-test="subscriptions-load-error">
       <span>订阅数据加载失败：{{ loadError }}</span>
       <AppButton size="sm" :disabled="snapshotBusy" @click="loadSnapshot">重试</AppButton>
@@ -283,15 +291,24 @@ onMounted(() => {
       icon="◎"
     >
       <template #actions>
-        <AppButton
-          size="sm"
-          :disabled="snapshotBusy"
-          aria-label="刷新订阅数据"
-          data-test="subscriptions-refresh"
-          @click="loadSnapshot"
-        >
-          {{ snapshotBusy ? '刷新中…' : '刷新' }}
-        </AppButton>
+        <div class="overview-actions">
+          <router-link
+            class="btn sm"
+            :to="{ name: 'subscriptions.manage' }"
+            data-test="subscriptions-manage-link"
+          >
+            管理订阅
+          </router-link>
+          <AppButton
+            size="sm"
+            :disabled="snapshotBusy"
+            aria-label="刷新订阅数据"
+            data-test="subscriptions-refresh"
+            @click="loadSnapshot"
+          >
+            {{ snapshotBusy ? '刷新中…' : '刷新' }}
+          </AppButton>
+        </div>
       </template>
 
       <p v-if="snapshotLoading" class="notice" data-test="subscriptions-loading">
@@ -473,6 +490,27 @@ onMounted(() => {
 .subscriptions-page {
   display: grid;
   gap: var(--gap-card);
+}
+
+.overview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.overview-actions .btn {
+  text-decoration: none;
+}
+
+.game-manage-link {
+  margin: 0;
+  color: var(--text-6);
+  font-size: var(--fs-13);
+}
+
+.game-manage-link a {
+  color: var(--accent);
 }
 
 .group-list {

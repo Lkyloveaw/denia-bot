@@ -2,6 +2,12 @@ import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-rou
 import { loadSession } from '../api/session'
 import { pages } from '../navigation'
 import { useSessionStore } from '../stores/session'
+import { normalizeLegacyHash } from './legacy-hash'
+
+const initialHash = normalizeLegacyHash(window.location.hash)
+if (window.location.hash !== initialHash.hash) {
+  window.location.hash = initialHash.hash
+}
 
 const modules = import.meta.glob('../pages/**/*.vue')
 

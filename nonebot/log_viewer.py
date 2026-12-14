@@ -32,6 +32,8 @@ _MASKS = (
     (re.compile(r'(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+'), r'\1***'),
     (re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{6,}'), 'Bearer ***'),
     (re.compile(r'(?i)(cookie\s*[:=]\s*)[^\r\n]+'), r'\1***'),
+    (re.compile(r'(?i)(cookies?_str\s*[:=]\s*).*'), r'\1***'),
+    (re.compile(r'(?i)\b((?:old_|new_)?value\s*[:=]\s*)[^\s,;]+'), r'\1***'),
     (re.compile(
         r'(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|secret|key)'
         r'\s*[:=]\s*[^\s,;]+'

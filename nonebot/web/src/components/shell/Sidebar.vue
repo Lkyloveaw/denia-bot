@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { useApi } from '../../api/useApi'
 import type { MetaResponse } from '../../api/types'
 import { useFocusTrap } from '../../composables/useFocusTrap'
-import { groups, hrefFor, pageFor, type NavItem } from '../../navigation'
+import { groups, pageFor, type NavItem } from '../../navigation'
 import { useSessionStore } from '../../stores/session'
 
 const props = withDefaults(defineProps<{ open: boolean; modal?: boolean }>(), { modal: false })
@@ -120,18 +120,7 @@ onMounted(async () => {
         </button>
         <template v-if="!collapsed[group.id]">
           <div v-for="item in group.items" :key="item.id" class="nav-row" :data-route="item.route">
-            <a
-              v-if="item.status === 'legacy'"
-              class="nav-link"
-              :href="hrefFor(item)"
-              @click="emit('close')"
-            >
-              <span class="nav-icon" aria-hidden="true">{{ item.icon }}</span>
-              <span>{{ item.label }}</span>
-              <span class="nav-badge">旧版</span>
-            </a>
             <router-link
-              v-else
               class="nav-link"
               :to="pageFor(item)?.path ?? '/overview'"
               @click="emit('close')"

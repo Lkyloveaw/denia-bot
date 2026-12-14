@@ -12,6 +12,23 @@ import Listbox from '../../components/ui/Listbox.vue'
 import SectionCard from '../../components/ui/SectionCard.vue'
 import type { ListboxOption } from '../../components/ui/types'
 
+type MemoryRelation = {
+  id: number
+  user_id: string
+  text: string
+  kind: string
+  weight: number
+  origin: string
+  scope: string
+}
+
+type MemoryOrigin = {
+  group_id: string
+  bot_id: string
+  origin_ts: number
+  participants: { id: string; name: string }[]
+}
+
 type Memory = {
   id: number
   text: string
@@ -21,10 +38,23 @@ type Memory = {
   scope_id: string
   confidence: number
   observation_count: number
+  origin: MemoryOrigin | null
+  relations: MemoryRelation[]
+}
+
+type Candidate = {
+  id: number
+  text: string
+  source: string
+  similar_id: number | null
+  reason: string
+  confidence: number
+  similar_text: string
 }
 
 type UserResponse = {
   memories?: unknown
+  candidates?: unknown
   enabled?: unknown
   stats?: unknown
 }
@@ -41,6 +71,18 @@ const KIND_OPTIONS: ListboxOption[] = [
 ]
 const KIND_LABELS: Record<string, string> = { fact: '事实', impression: '印象' }
 const SOURCE_LABELS: Record<string, string> = { private: '私聊', group: '群聊' }
+const RELATION_LABELS: Record<string, string> = {
+  corroborates: '印证',
+  refines: '补充',
+  contradicts: '矛盾',
+  related: '相关',
+  shared_context: '同场相近',
+}
+const REASON_LABELS: Record<string, string> = {
+  similar: '相似记忆',
+  conflict: '可能矛盾',
+  capacity: '容量已满',
+}
 const LIMIT_MIN = 1
 const LIMIT_MAX = 200
 
@@ -60,6 +102,8 @@ const loading = ref(false)
 const loadError = ref('')
 const loadedUser = ref('')
 const memories = ref<Memory[]>([])
+const candidates = ref<Candidate[]>([])
+const candidateBusy = ref<number | null>(null)
 const enabled = ref(true)
 const stats = ref<Record<string, number>>({})
 const sourceFilter = ref('all')
@@ -113,6 +157,41 @@ function errorText(exc: unknown, fallback: string): string {
   return exc instanceof Error && exc.message ? exc.message : fallback
 }
 
+function parseOrigin(value: unknown): MemoryOrigin | null {
+  if (!isRecord(value)) return null
+  const participants = Array.isArray(value.participants)
+    ? value.participants
+        .map((item) => {
+          if (!isRecord(item)) return null
+          const id = text(item.id)
+          if (!id) return null
+          return { id, name: text(item.name) }
+        })
+        .filter((item): item is { id: string; name: string } => item !== null)
+    : []
+  return {
+    group_id: text(value.group_id),
+    bot_id: text(value.bot_id),
+    origin_ts: number(value.origin_ts, 0),
+    participants,
+  }
+}
+
+function parseRelation(value: unknown): MemoryRelation | null {
+  if (!isRecord(value)) return null
+  const id = number(value.id, 0)
+  if (!id) return null
+  return {
+    id,
+    user_id: text(value.user_id),
+    text: text(value.text),
+    kind: text(value.kind, 'related') || 'related',
+    weight: Math.min(1, Math.max(0, number(value.weight, 0))),
+    origin: text(value.origin),
+    scope: text(value.scope, 'same') || 'same',
+  }
+}
+
 function parseMemory(value: unknown): Memory | null {
   if (!isRecord(value)) return null
   const id = number(value.id, 0)
@@ -127,6 +206,29 @@ function parseMemory(value: unknown): Memory | null {
     scope_id: text(value.scope_id),
     confidence: Math.min(1, Math.max(0, number(value.confidence, 0.8))),
     observation_count: number(value.observation_count, 0),
+    origin: parseOrigin(value.origin),
+    relations: Array.isArray(value.relations)
+      ? value.relations
+          .map(parseRelation)
+          .filter((item): item is MemoryRelation => item !== null)
+      : [],
+  }
+}
+
+function parseCandidate(value: unknown): Candidate | null {
+  if (!isRecord(value)) return null
+  const id = number(value.id, 0)
+  const candidateText = text(value.text)
+  if (!id || !candidateText) return null
+  const similar = number(value.similar_id, 0)
+  return {
+    id,
+    text: candidateText,
+    source: text(value.source, 'private'),
+    similar_id: similar || null,
+    reason: text(value.reason, 'similar') || 'similar',
+    confidence: Math.min(1, Math.max(0, number(value.confidence, 0.5))),
+    similar_text: text(value.similar_text),
   }
 }
 
@@ -210,6 +312,9 @@ async function loadUser(id = (userQuery.value || userChoice.value).trim()): Prom
       ? data.memories.map(parseMemory).filter((item): item is Memory => item !== null)
       : []
     memories.value = list
+    candidates.value = Array.isArray(data.candidates)
+      ? data.candidates.map(parseCandidate).filter((item): item is Candidate => item !== null)
+      : []
     enabled.value = data.enabled !== false
     stats.value = isRecord(data.stats)
       ? Object.fromEntries(
@@ -227,6 +332,7 @@ async function loadUser(id = (userQuery.value || userChoice.value).trim()): Prom
     loadError.value = errorText(exc, '用户记忆加载失败')
     loadedUser.value = ''
     memories.value = []
+    candidates.value = []
   } finally {
     loading.value = false
   }
@@ -331,6 +437,91 @@ async function removeMemory(memory: Memory): Promise<void> {
   }
 }
 
+function truncateText(value: string, max = 40): string {
+  return value.length > max ? `${value.slice(0, max)}…` : value
+}
+
+function originStamp(ts: number): string {
+  if (!ts) return '时间未知'
+  try {
+    return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false })
+  } catch {
+    return '时间未知'
+  }
+}
+
+function originLabel(memory: Memory): string {
+  const origin = memory.origin
+  if (!origin) return '来源：未知（旧记忆）'
+  const parts = [origin.group_id ? `群 ${origin.group_id}` : '私聊', originStamp(origin.origin_ts)]
+  const people = origin.participants.map((item) =>
+    item.name ? `${item.name}(${item.id})` : item.id,
+  )
+  if (people.length) parts.push(`在场：${people.join('、')}`)
+  const suffix = memory.observation_count > 1 ? `（共 ${memory.observation_count} 次提及）` : ''
+  return `来源：${parts.join(' · ')}${suffix}`
+}
+
+function relationLabel(relation: MemoryRelation): string {
+  const label = RELATION_LABELS[relation.kind] ?? relation.kind
+  const target =
+    relation.scope === 'cross' && relation.user_id
+      ? `用户 ${relation.user_id} #${relation.id}`
+      : `#${relation.id}`
+  return `${label} ${target}《${truncateText(relation.text)}》`
+}
+
+function reasonLabel(candidate: Candidate): string {
+  return REASON_LABELS[candidate.reason] ?? candidate.reason
+}
+
+function candidateTarget(candidate: Candidate): string {
+  if (!candidate.similar_id) return '无关联目标'
+  const suffix = candidate.similar_text ? `《${truncateText(candidate.similar_text, 20)}》` : ''
+  return `#${candidate.similar_id}${suffix}`
+}
+
+async function resolveCandidate(
+  candidate: Candidate,
+  action: 'accept' | 'replace' | 'discard',
+): Promise<void> {
+  if (candidateBusy.value !== null) return
+  if (action === 'replace') {
+    const ok = await ask({
+      title: '替换记忆',
+      message: `用候选「${truncateText(candidate.text, 60)}」替换 #${candidate.similar_id}？被替换的文本与关系会被覆盖。`,
+      confirmText: '替换',
+      danger: true,
+    })
+    if (!ok) return
+  } else if (action === 'discard') {
+    const ok = await ask({
+      title: '丢弃候选',
+      message: `丢弃候选「${truncateText(candidate.text, 60)}」？此操作不可撤销。`,
+      confirmText: '丢弃',
+      danger: true,
+    })
+    if (!ok) return
+  }
+  candidateBusy.value = candidate.id
+  try {
+    await api.post('/api/memory', {
+      user: loadedUser.value,
+      action,
+      id: candidate.id,
+    })
+    toast.push(
+      action === 'accept' ? '候选已接受' : action === 'replace' ? '记忆已替换' : '候选已丢弃',
+      'success',
+    )
+    await loadUser(loadedUser.value)
+  } catch (exc) {
+    toast.push(errorText(exc, '候选处理失败'), 'error')
+  } finally {
+    candidateBusy.value = null
+  }
+}
+
 function scopeLabel(memory: Memory): string {
   if (memory.scope_id === 'private') return '私聊'
   if (memory.scope_id) return `群 ${memory.scope_id}`
@@ -421,8 +612,9 @@ onMounted(async () => {
             <h3>{{ loadedUser }}</h3>
             <p class="hint">
               {{ stats.memories ?? memories.length }} 条记忆 ·
-              {{ stats.relations ?? 0 }} 条关系 ·
-              {{ stats.conflicts ?? 0 }} 条冲突
+              {{ stats.relations ?? 0 }} 条同用户关系 ·
+              {{ stats.cross_relations ?? 0 }} 条跨用户关系 ·
+              {{ stats.conflicts ?? 0 }} 条矛盾
             </p>
           </div>
           <AppSwitch
@@ -483,6 +675,18 @@ onMounted(async () => {
                   观察 {{ memory.observation_count }}
                 </span>
               </div>
+              <p class="memory-origin" data-test="memory-origin">{{ originLabel(memory) }}</p>
+              <div v-if="memory.relations.length" class="memory-relations" data-test="memory-relations">
+                <span
+                  v-for="relation in memory.relations"
+                  :key="`${relation.kind}-${relation.id}`"
+                  class="badge relation"
+                  :class="{ conflict: relation.kind === 'contradicts' }"
+                  :title="relation.text"
+                >
+                  {{ relationLabel(relation) }}
+                </span>
+              </div>
             </div>
             <div class="memory-actions">
               <AppButton size="sm" @click="openEdit(memory)">编辑</AppButton>
@@ -491,6 +695,65 @@ onMounted(async () => {
           </li>
         </ul>
       </template>
+    </SectionCard>
+
+    <SectionCard
+      v-if="loaded"
+      title="待确认候选"
+      description="提取器发现的相似、矛盾或容量超限候选；接受、替换或丢弃前不会写入记忆。"
+      icon="?"
+    >
+      <p v-if="!candidates.length" class="hint empty" data-test="memory-candidates-empty">
+        该用户没有待确认候选。
+      </p>
+      <ul v-else class="candidates" data-test="memory-candidates">
+        <li
+          v-for="candidate in candidates"
+          :key="candidate.id"
+          class="candidate"
+          data-test="memory-candidate"
+        >
+          <div class="memory-main">
+            <p class="memory-text">{{ candidate.text }}</p>
+            <div class="badges">
+              <span class="badge" :class="{ conflict: candidate.reason === 'conflict' }">
+                {{ reasonLabel(candidate) }}
+              </span>
+              <span class="badge">{{ SOURCE_LABELS[candidate.source] ?? candidate.source }}</span>
+              <span class="badge">置信度 {{ candidate.confidence.toFixed(2) }}</span>
+              <span class="badge">目标 {{ candidateTarget(candidate) }}</span>
+            </div>
+          </div>
+          <div class="memory-actions">
+            <AppButton
+              size="sm"
+              variant="primary"
+              :disabled="candidateBusy !== null"
+              data-test="memory-candidate-accept"
+              @click="resolveCandidate(candidate, 'accept')"
+            >
+              接受
+            </AppButton>
+            <AppButton
+              size="sm"
+              :disabled="candidateBusy !== null || !candidate.similar_id"
+              data-test="memory-candidate-replace"
+              @click="resolveCandidate(candidate, 'replace')"
+            >
+              替换
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="danger"
+              :disabled="candidateBusy !== null"
+              data-test="memory-candidate-discard"
+              @click="resolveCandidate(candidate, 'discard')"
+            >
+              丢弃
+            </AppButton>
+          </div>
+        </li>
+      </ul>
     </SectionCard>
 
     <Drawer :open="drawerOpen" title="编辑记忆" @close="drawerOpen = false">
@@ -630,6 +893,43 @@ onMounted(async () => {
 .memory-text {
   margin: 0 0 7px;
   line-height: 1.55;
+}
+.memory-origin {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.memory-relations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.badge.conflict {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+.relation {
+  white-space: normal;
+  text-align: left;
+}
+.candidates {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.candidate {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
 }
 .badges {
   display: flex;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { allItems, hrefFor, pageFor, type NavItem } from '../../navigation'
+import { allItems, pageFor, type NavItem } from '../../navigation'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
@@ -55,10 +55,6 @@ function go(item: NavItem) {
   recent.value = [item.id, ...recent.value.filter((id) => id !== item.id)].slice(0, 5)
   localStorage.setItem('dashboard.nav.recent', JSON.stringify(recent.value))
   emit('close')
-  if (item.status === 'legacy') {
-    window.location.href = hrefFor(item)
-    return
-  }
   const page = pageFor(item)
   if (page) void router.push(page.path)
 }
@@ -106,7 +102,6 @@ function onKeydown(event: KeyboardEvent) {
           @click="go(item)"
         >
           <span>{{ item.icon }} {{ item.label }}</span>
-          <span v-if="item.status === 'legacy'" class="nav-badge">旧版</span>
         </button>
         <div v-if="results.length === 0" class="empty">没有匹配项</div>
       </div>

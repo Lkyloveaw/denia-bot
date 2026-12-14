@@ -30,6 +30,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+import game_accounts
+
 log = logging.getLogger(__name__)
 
 DATA_DIR = Path(__file__).resolve().parent / 'data'
@@ -398,6 +400,7 @@ def _game_items(root: Path, now: float) -> list[dict[str, Any]]:
     global_enabled = _bool(settings.get('enabled'), True)
     group_enabled = _bool(settings.get('group_enabled'), True)
     private_enabled = _bool(settings.get('private_enabled'), True)
+    accounts = game_accounts.load_accounts()
     items: list[dict[str, Any]] = []
     for row in rows:
         try:
@@ -418,6 +421,13 @@ def _game_items(root: Path, now: float) -> list[dict[str, Any]]:
             and (group_enabled if row['kind'] == 'group' else private_enabled)
         )
         failure = '未选择游戏' if not games else None
+        # A subscription may cover several games; there is no single source
+        # URL then. Only one game with exactly one verified official account
+        # has an unambiguous link.
+        source_url = (
+            game_accounts.space_url_for_game(games[0], accounts)
+            if len(games) == 1 else None
+        )
         items.append(_item(
             id=f'game_event:{sub_id}',
             kind='game_event',
@@ -428,7 +438,7 @@ def _game_items(root: Path, now: float) -> list[dict[str, Any]]:
                 (row['bot_id'], row['kind'], row['target_id']))),
             failure=failure,
             title=f'游戏活动 · {len(games)} 个游戏' if games else '游戏活动提醒',
-            source_url=None,
+            source_url=source_url,
         ))
     return items
 

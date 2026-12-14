@@ -20,6 +20,22 @@ export type SectionState = {
   error?: string | null
 }
 
+export type OverviewLlm = {
+  ok: number
+  total: number
+  fail: number
+  p95_ms: number | null
+  avg_ms: number | null
+}
+
+export type OverviewRate = {
+  total_per_min: number
+  recv_per_min: number | null
+  sent_per_min: number | null
+  window_seconds: number | null
+  samples: number | null
+}
+
 export type OverviewResponse = {
   generated_at: number
   cache_ttl?: number
@@ -48,8 +64,43 @@ export type OverviewResponse = {
     load?: string | null
     uptime?: number | null
     temp?: number | null
+    llm?: OverviewLlm | null
+    rate?: OverviewRate | null
   }
   errors: string[]
+}
+
+export type TimelineSource = 'bilibili' | 'game_event'
+
+export type TimelineItem = {
+  id: string
+  source: TimelineSource
+  kind: string
+  raw_id: string
+  account_id: string | number | null
+  account_name: string | null
+  account_url: string | null
+  title: string | null
+  excerpt: string | null
+  url: string | null
+  published_at: string | number | null
+  starts_at: string | number | null
+  ends_at: string | number | null
+  sort_at: string | number | null
+  sessions: string[]
+  delivery_status: string | null
+  official: boolean
+  game_id: string | number | null
+}
+
+export type TimelineSourceError = { source: string; reason: string }
+
+export type TimelineResponse = {
+  items: TimelineItem[]
+  next_cursor: string | null
+  has_more: boolean
+  generated_at: string | number | null
+  errors: TimelineSourceError[]
 }
 
 export type BotNameResponse = { name: string; source: string }

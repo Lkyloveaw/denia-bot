@@ -157,13 +157,87 @@ class ParserCredentialApiTest(unittest.TestCase):
                     headers=headers,
                 )
                 self.assertEqual(response.status_code, 200, response.text)
-                self.assertTrue(response.json()['cookie_file_written'])
+                data = response.json()
+                self.assertEqual(data['platform'], 'bilibili')
+                self.assertEqual(data['count'], 2)
+                self.assertIsNone(data['earliest_expiry'])
+                self.assertEqual(data['message'], 'B 站 Cookie 已导入（2 条）')
+                self.assertTrue(data['cookie_file_written'])
+                self.assertTrue(data['credential_written'])
+                self.assertNotIn('sess', response.text)
+                self.assertNotIn('jct', response.text)
                 target = Path(tmp) / 'cookies' / 'bilibili_cookies.txt'
                 self.assertTrue(target.exists())
                 content = target.read_text(encoding='utf-8')
                 self.assertIn('#HttpOnly_.bilibili.com', content)
                 self.assertIn('\tSESSDATA\tsess', content)
                 write.assert_called_once()
+
+    def test_bilibili_netscape_import_reports_earliest_expiry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'config.json'
+            far = int(time.time()) + 86400
+            later = far + 86400
+            raw = (
+                '# Netscape HTTP Cookie File\n'
+                f'#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t{far}\tSESSDATA\tsess\n'
+                f'.bilibili.com\tTRUE\t/\tFALSE\t{later}\tbili_jct\tjct\n'
+                '.bilibili.com\tTRUE\t/\tFALSE\t0\tDedeUserID\t123456\n'
+            )
+            with patch.object(parser_settings, 'PATH', config), \
+                 patch.object(d, 'session_store_path', lambda: Path(tmp) / 'sessions.json'), \
+                 patch.object(parser_credentials, 'write_bilibili_credential'):
+                client, headers = self._login(tmp)
+                response = client.post(
+                    '/api/parser/bilibili/cookies',
+                    json={'cookies': raw},
+                    headers=headers,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual(data['platform'], 'bilibili')
+                self.assertEqual(data['count'], 3)
+                self.assertEqual(data['earliest_expiry'], far)
+                expected = time.strftime('%Y-%m-%d', time.localtime(far))
+                self.assertEqual(
+                    data['message'],
+                    f'B 站 Cookie 已导入（3 条，最早到期 {expected}）',
+                )
+                self.assertNotIn('sess', data['message'])
+                self.assertNotIn('jct', data['message'])
+
+    def test_bilibili_invalid_import_preserves_old_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'config.json'
+            with patch.object(parser_settings, 'PATH', config), \
+                 patch.object(d, 'session_store_path', lambda: Path(tmp) / 'sessions.json'), \
+                 patch.object(parser_credentials, 'write_bilibili_credential'):
+                client, headers = self._login(tmp)
+                ok = client.post(
+                    '/api/parser/bilibili/cookies',
+                    json={'cookies': 'SESSDATA=old; bili_jct=old-jct'},
+                    headers=headers,
+                )
+                self.assertEqual(ok.status_code, 200, ok.text)
+                before = {
+                    item['__template_key']: item
+                    for item in parser_settings.load()['parsers_template']
+                }['bilibili']['cookies']
+                bad = client.post(
+                    '/api/parser/bilibili/cookies',
+                    json={'cookies': 'SESSDATA=new'},
+                    headers=headers,
+                )
+                self.assertEqual(bad.status_code, 400, bad.text)
+                after = {
+                    item['__template_key']: item
+                    for item in parser_settings.load()['parsers_template']
+                }['bilibili']['cookies']
+                self.assertEqual(before, after)
+                self.assertIn('SESSDATA=old', after)
+                self.assertTrue(
+                    client.get('/api/parser').json()['secrets']['bilibili.cookies']
+                )
 
     def test_qr_endpoints_are_authenticated_and_csrf_checked(self):
         with tempfile.TemporaryDirectory() as tmp:

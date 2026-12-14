@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import { pluginSwitchCatalog } from './support/mock-api'
 
 const pluginsSchema = {
   available: true,
@@ -73,10 +74,22 @@ const pluginsSchema = {
   ],
 }
 
-test('plugin page edits schema fields and saves a batch', async ({ page }) => {
-  const pageErrors: string[] = []
-  page.on('pageerror', (error) => pageErrors.push(error.message))
+type PluginMock = {
+  switchBody: unknown
+  restartCalls: number
+  switchView: typeof pluginSwitchCatalog
+}
 
+async function mockPluginApi(page: Page, onboarded: boolean): Promise<PluginMock> {
+  const state: PluginMock = {
+    switchBody: null,
+    restartCalls: 0,
+    switchView: {
+      ...structuredClone(pluginSwitchCatalog),
+      onboarded,
+      disabled: [],
+    },
+  }
   await page.route('**/api/**', async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -109,8 +122,45 @@ test('plugin page edits schema fields and saves a batch', async ({ page }) => {
         },
       })
     }
+    if (path === '/api/plugins' && request.method() === 'GET') {
+      return route.fulfill({ json: state.switchView })
+    }
+    if (path === '/api/plugins' && request.method() === 'POST') {
+      state.switchBody = request.postDataJSON()
+      const body = state.switchBody as { disabled?: string[]; onboarded?: boolean }
+      state.switchView = {
+        ...state.switchView,
+        onboarded: body.onboarded === true,
+        disabled: [...(body.disabled ?? [])].sort(),
+      }
+      return route.fulfill({
+        json: {
+          ...state.switchView,
+          changed: true,
+          restart_required: true,
+          service: {
+            service: 'gsuid_core',
+            managed: true,
+            backend: 'test',
+            running: false,
+          },
+          warning: 'gsuid_core 外部服务状态未知，请手动确认。',
+        },
+      })
+    }
+    if (path === '/api/bot-restart' && request.method() === 'POST') {
+      state.restartCalls += 1
+      return route.fulfill({ json: { ok: true } })
+    }
     return route.fulfill({ json: {} })
   })
+  return state
+}
+
+test('plugin page edits schema fields and saves a batch', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  await mockPluginApi(page, true)
 
   await page.goto('/#/tools/plugins')
 
@@ -127,11 +177,6 @@ test('plugin page edits schema fields and saves a batch', async ({ page }) => {
   const weather = page.locator('[data-test="plugin-readonly-weather"]')
   await expect(weather).toContainText('天气助手')
   await expect(weather).toContainText('由「天气助手」面板管理')
-  await expect(page.locator('[data-test="plugins-switch-link"]')).toContainText('旧版管理')
-  await expect(page.locator('[data-test="plugins-switch-link"] a')).toHaveAttribute(
-    'href',
-    '/legacy#plugins',
-  )
 
   const sideInput = page.locator('[data-test="plugin-input-image_guard-IMAGE_MAX_SIDE"]')
   await expect(sideInput).toHaveAttribute('type', 'number')
@@ -172,5 +217,75 @@ test('plugin page edits schema fields and saves a batch', async ({ page }) => {
     () => document.documentElement.scrollWidth - window.innerWidth,
   )
   expect(overflow).toBeLessThanOrEqual(0)
+  expect(pageErrors).toEqual([])
+})
+
+test('plugin switches save disabled ids, show notices and request restart', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  const state = await mockPluginApi(page, false)
+
+  await page.goto('/#/tools/plugins')
+
+  const switchCard = page.locator('[data-test="plugins-switches"]')
+  await expect(switchCard).toBeVisible()
+  await expect(switchCard.locator('[data-test="plugins-onboarding"]')).toBeVisible()
+
+  const coreSwitch = switchCard.getByRole('switch', { name: '消息入口与触发规则' })
+  await expect(coreSwitch).toBeChecked()
+  await expect(coreSwitch).toBeDisabled()
+
+  const memeSwitch = switchCard.getByRole('switch', { name: '表情包', exact: true })
+  await expect(memeSwitch).toBeChecked()
+  await memeSwitch.click()
+  await expect(memeSwitch).not.toBeChecked()
+
+  const save = page.locator('[data-test="plugins-switch-save"]')
+  await expect(save).toBeEnabled()
+  await save.click()
+
+  await expect.poll(() => state.switchBody).toEqual({ disabled: ['meme'], onboarded: true })
+  await expect(page.locator('[data-test="plugins-onboarding"]')).toHaveCount(0)
+  await expect(page.locator('[data-test="plugins-switch-notice"]')).toContainText(
+    '需要重启机器人后生效',
+  )
+  await expect(page.locator('[data-test="plugins-switch-notice"]')).toContainText(
+    'gsuid_core 服务已停止',
+  )
+  await expect(page.locator('[data-test="plugins-switch-warning"]')).toContainText(
+    'gsuid_core 外部服务状态未知',
+  )
+  await expect(page.locator('[data-test="plugins-switch-restart"]')).toContainText(
+    '需要重启机器人后生效',
+  )
+
+  await page.locator('[data-test="plugins-restart-now"]').click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.getByRole('button', { name: '确认重启' }).click()
+  await expect.poll(() => state.restartCalls).toBe(1)
+  await expect(page.getByText('重启请求已提交，Bot 正在重新启动')).toBeVisible()
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+  expect(pageErrors).toEqual([])
+})
+
+test('first-run guide saves onboarding and confirms restart', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  const state = await mockPluginApi(page, false)
+
+  await page.goto('/#/tools/plugins')
+
+  await page.locator('[data-test="plugins-finish-guide"]').click()
+  await expect.poll(() => state.switchBody).toEqual({ disabled: [], onboarded: true })
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.locator('[data-test="plugins-switch-restart"]')).toBeVisible()
+
+  await page.getByRole('button', { name: '确认重启' }).click()
+  await expect.poll(() => state.restartCalls).toBe(1)
+  await expect(page.getByText('重启请求已提交，Bot 正在重新启动')).toBeVisible()
   expect(pageErrors).toEqual([])
 })

@@ -41,6 +41,20 @@ type ConversationItem = {
   scope: string
 }
 
+type ConversationAccountFilter = {
+  requested?: string
+  available: boolean
+  reason?: string | null
+  message?: string
+  column?: string
+}
+
+type ConversationAttribution = {
+  available: boolean
+  reason?: string | null
+  message?: string
+}
+
 type ConversationsResponse = {
   available: boolean
   reason: string | null
@@ -48,6 +62,8 @@ type ConversationsResponse = {
   next_before: string | null
   profiles: string[]
   limit: number
+  account_filter?: ConversationAccountFilter
+  attribution?: ConversationAttribution
 }
 
 type UpdateEvent = {
@@ -182,7 +198,13 @@ const convProfiles = ref<string[]>([])
 const convScope = ref('')
 const convProfile = ref('')
 const convKeyword = ref('')
+const convAccount = ref('')
+const convSince = ref('')
+const convUntil = ref('')
 const convAppliedKeyword = ref('')
+const convAppliedAccount = ref('')
+const convAppliedSince = ref('')
+const convAppliedUntil = ref('')
 const convNextBefore = ref<string | null>(null)
 const convExtended = ref(false)
 const convError = ref('')
@@ -283,6 +305,21 @@ const convSummary = computed(() => {
   if (!convData.value) return '尚未读取沟通记录'
   if (convData.value.available === false) return '沟通记录暂不可用'
   return `已加载 ${convItems.value.length} 条记录`
+})
+
+const convAccountNotice = computed(() => {
+  const filter = convData.value?.account_filter
+  if (!filter || filter.available !== false) return ''
+  const message = filter.message || '沟通数据库没有 Bot 账号列，无法按账号筛选。'
+  return filter.reason ? `${message}（${filter.reason}）` : message
+})
+
+const convAttributionNotice = computed(() => {
+  const attribution = convData.value?.attribution
+  if (!attribution || attribution.available !== false) return ''
+  const message =
+    attribution.message || '无法可靠关联助手事件，这里不推断插件或助手归属。'
+  return attribution.reason ? `${message}（${attribution.reason}）` : message
 })
 
 const updateCommits = computed(() => stringList(updateData.value?.commits))
@@ -623,6 +660,9 @@ function conversationPath(before: string | null): string {
   if (convProfile.value) params.set('profile', convProfile.value)
   if (convScope.value) params.set('scope', convScope.value)
   if (convAppliedKeyword.value) params.set('keyword', convAppliedKeyword.value)
+  if (convAppliedAccount.value) params.set('account', convAppliedAccount.value)
+  if (convAppliedSince.value) params.set('since', convAppliedSince.value)
+  if (convAppliedUntil.value) params.set('until', convAppliedUntil.value)
   return `/api/conversations?${params.toString()}`
 }
 
@@ -776,8 +816,23 @@ function changeProfile(value: string) {
   void resetConversations()
 }
 
-function submitKeyword() {
+function submitConversationFilters() {
   convAppliedKeyword.value = convKeyword.value.trim()
+  convAppliedAccount.value = convAccount.value.trim()
+  convAppliedSince.value = convSince.value
+  convAppliedUntil.value = convUntil.value
+  void resetConversations()
+}
+
+function clearConversationFilters() {
+  convKeyword.value = ''
+  convAccount.value = ''
+  convSince.value = ''
+  convUntil.value = ''
+  convAppliedKeyword.value = ''
+  convAppliedAccount.value = ''
+  convAppliedSince.value = ''
+  convAppliedUntil.value = ''
   void resetConversations()
 }
 
@@ -1047,7 +1102,7 @@ onBeforeUnmount(() => {
     >
       <SectionCard
         title="沟通日志"
-        description="只读查询 Bot 记录的消息与回复；支持范围、人格和关键词筛选。"
+        description="只读查询 Bot 记录的消息与回复；支持账号、时间、范围、人格和关键词筛选。"
         icon="◈"
         data-test="logs-conversations"
       >
@@ -1057,7 +1112,7 @@ onBeforeUnmount(() => {
           </AppButton>
         </template>
 
-        <form class="conversation-controls" @submit.prevent="submitKeyword">
+        <form class="conversation-controls" @submit.prevent="submitConversationFilters">
           <div class="field">
             <span>会话范围</span>
             <Listbox
@@ -1077,10 +1132,43 @@ onBeforeUnmount(() => {
             />
           </div>
           <label class="field">
-            <span>关键词</span>
-            <input v-model="convKeyword" type="search" placeholder="搜索消息或回复" />
+            <span>Bot 账号</span>
+            <input
+              v-model="convAccount"
+              type="text"
+              inputmode="numeric"
+              placeholder="按账号筛选"
+              data-test="conv-account"
+            />
           </label>
-          <AppButton type="submit" size="sm" :disabled="convLoading">查询</AppButton>
+          <label class="field">
+            <span>起始时间</span>
+            <input v-model="convSince" type="datetime-local" data-test="conv-since" />
+          </label>
+          <label class="field">
+            <span>结束时间</span>
+            <input v-model="convUntil" type="datetime-local" data-test="conv-until" />
+          </label>
+          <label class="field">
+            <span>关键词</span>
+            <input
+              v-model="convKeyword"
+              type="search"
+              placeholder="搜索消息或回复"
+              data-test="conv-keyword"
+            />
+          </label>
+          <div class="field conversation-actions">
+            <AppButton type="submit" size="sm" :disabled="convLoading">查询</AppButton>
+            <AppButton
+              size="sm"
+              :disabled="convLoading"
+              data-test="conv-clear"
+              @click="clearConversationFilters"
+            >
+              清除筛选
+            </AppButton>
+          </div>
         </form>
 
         <div class="conversation-toolbar">
@@ -1108,6 +1196,20 @@ onBeforeUnmount(() => {
           {{ conversationReason(convData.reason) }}
         </div>
         <template v-else-if="convData">
+          <div
+            v-if="convAccountNotice"
+            class="notice"
+            data-test="conversation-account-notice"
+          >
+            {{ convAccountNotice }}
+          </div>
+          <div
+            v-if="convAttributionNotice"
+            class="notice"
+            data-test="conversation-attribution-notice"
+          >
+            {{ convAttributionNotice }}
+          </div>
           <ul
             v-if="convItems.length"
             class="conversation-list list-reset"
@@ -1222,8 +1324,7 @@ onBeforeUnmount(() => {
               {{ text(updateData.supervisor.error.message) || text(updateData.supervisor.error.code) }}
             </div>
             <p class="text-hint">
-              应用更新与重启已接入 v2 接口；缺少重启能力时按钮会隐藏，仍可前往
-              <a href="/legacy#monitor">旧版更新操作</a>。失败状态会持久化在此。
+              应用更新与重启已接入 v2 接口；缺少重启能力时按钮会隐藏。失败状态会持久化在此。
             </p>
           </div>
 
@@ -1417,8 +1518,15 @@ onBeforeUnmount(() => {
 
 .conversation-controls {
   display: grid;
-  grid-template-columns: minmax(0, 130px) minmax(0, 160px) minmax(0, 1fr) auto;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: var(--gap-grid);
+  align-items: end;
+}
+
+.conversation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: end;
 }
 
@@ -1576,10 +1684,6 @@ onBeforeUnmount(() => {
   .conversation-controls {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
-
-  .conversation-controls .field:nth-child(3) {
-    grid-column: 1 / -1;
-  }
 }
 
 @media (max-width: 800px) {
@@ -1588,12 +1692,8 @@ onBeforeUnmount(() => {
     grid-template-columns: 1fr;
   }
 
-  .conversation-controls .field:nth-child(3) {
-    grid-column: auto;
-  }
-
-  .conversation-controls .btn {
-    justify-self: start;
+  .conversation-actions {
+    justify-content: flex-start;
   }
 }
 </style>

@@ -19,18 +19,7 @@ function add(route) {
 
 for (const group of navigation.groups) {
   for (const item of group.items) {
-    if (item.status === 'legacy') {
-      if (!item.legacyHash) throw new Error(`legacy item without hash: ${item.id}`)
-      add({
-        id: item.route,
-        path: `/legacy${item.legacyHash}`,
-        title: item.label,
-        status: 'legacy',
-        legacyHash: item.legacyHash,
-        nav: 'primary',
-      })
-      continue
-    }
+    if (item.status !== 'v2') throw new Error(`non-v2 navigation item: ${item.id}`)
     const page = pages[item.route]
     if (!page) throw new Error(`navigation item has no page: ${item.route}`)
     add({

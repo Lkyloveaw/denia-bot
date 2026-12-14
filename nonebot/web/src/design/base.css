@@ -289,15 +289,6 @@ a:hover {
   color: var(--nav-icon);
 }
 
-.nav-badge {
-  margin-left: auto;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--surface-active);
-  color: var(--text-8);
-  font-size: var(--fs-10);
-}
-
 .nav-favorite {
   margin-left: auto;
   border: 0;
@@ -1014,24 +1005,6 @@ th {
   font-size: var(--fs-13);
 }
 
-.legacy-banner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 9999;
-  padding: 8px 14px;
-  background: var(--accent);
-  color: #fff;
-  font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  text-align: center;
-}
-
-.legacy-banner a {
-  color: #fff;
-  text-decoration: underline;
-}
-
 @media (max-width: 1024px) {
   .workspace {
     padding: 20px 22px 60px;
@@ -1103,5 +1076,94 @@ th {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+/* Appearance settings ported from the legacy dashboard: density style,
+   sidebar layout and icon colour.  Radius overrides stay inline on <html>. */
+html[data-style='compact'] {
+  --fs-10: 9px;
+  --fs-11: 10px;
+  --fs-12: 11px;
+  --fs-13: 12px;
+  --fs-14: 13px;
+  --fs-15: 14px;
+  --fs-16: 15px;
+  --fs-17: 16px;
+  --fs-18: 16px;
+  --fs-19: 17px;
+  --fs-20: 18px;
+  --fs-29: 26px;
+  --fs-31: 28px;
+  --fs-37: 33px;
+  --r-8: 6px;
+  --r-9: 7px;
+  --r-10: 8px;
+  --r-11: 8px;
+  --r-12: 9px;
+  --r-20: 14px;
+  --radius: 12px;
+  --pad-card: 20px 22px;
+  --pad-workspace: 32px 44px 64px;
+  --control-h: 34px;
+  --nav-pad: 9px 10px;
+  --gap-card: 14px;
+  --gap-grid: 12px 16px;
+}
+
+html[data-style='large'] {
+  --fs-10: 11px;
+  --fs-11: 12px;
+  --fs-12: 13px;
+  --fs-13: 14px;
+  --fs-14: 15px;
+  --fs-15: 16px;
+  --fs-16: 17px;
+  --fs-17: 18px;
+  --fs-18: 20px;
+  --fs-19: 21px;
+  --fs-20: 22px;
+  --fs-29: 31px;
+  --fs-31: 34px;
+  --fs-37: 41px;
+  --r-8: 10px;
+  --r-9: 11px;
+  --r-10: 12px;
+  --r-11: 13px;
+  --r-12: 14px;
+  --r-20: 24px;
+  --radius: 20px;
+  --pad-card: 32px 34px;
+  --pad-workspace: 52px 80px 96px;
+  --control-h: 46px;
+  --nav-pad: 13px 14px;
+  --gap-card: 26px;
+  --gap-grid: 20px 28px;
+}
+
+html[data-icon-color='white'] .nav-icon {
+  color: #fff;
+}
+
+html[data-icon-color='black'] .nav-icon {
+  color: #111;
+}
+
+@media (min-width: 801px) {
+  html[data-sidebar-layout='floating']:not([data-skin='holy']) .sidebar {
+    margin: 12px;
+    height: calc(100vh - 24px);
+    border: 1px solid var(--line);
+    border-radius: var(--r-20);
+    box-shadow: 0 12px 40px var(--shadow-card);
+    overflow: hidden;
+  }
+
+  html[data-sidebar-layout='line']:not([data-skin='holy']) .sidebar {
+    background-color: transparent;
+    border-right: 1px solid var(--line);
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }

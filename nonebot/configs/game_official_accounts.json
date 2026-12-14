@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "accounts": {
+    "ys": [
+      {
+        "source": "bilibili",
+        "uid": "401742377",
+        "name": "原神",
+        "space_url": "https://space.bilibili.com/401742377",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E5%8E%9F%E7%A5%9E"
+      }
+    ],
+    "sr": [
+      {
+        "source": "bilibili",
+        "uid": "1340190821",
+        "name": "崩坏星穹铁道",
+        "space_url": "https://space.bilibili.com/1340190821",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E5%B4%A9%E5%9D%8F%E6%98%9F%E7%A9%B9%E9%93%81%E9%81%93"
+      }
+    ],
+    "zzz": [
+      {
+        "source": "bilibili",
+        "uid": "1636034895",
+        "name": "绝区零",
+        "space_url": "https://space.bilibili.com/1636034895",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E7%BB%9D%E5%8C%BA%E9%9B%B6"
+      }
+    ],
+    "ww": [
+      {
+        "source": "bilibili",
+        "uid": "1955897084",
+        "name": "鸣潮",
+        "space_url": "https://space.bilibili.com/1955897084",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E9%B8%A3%E6%BD%AE"
+      }
+    ],
+    "nte": [
+      {
+        "source": "bilibili",
+        "uid": "3546636978489848",
+        "name": "异环",
+        "space_url": "https://space.bilibili.com/3546636978489848",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E5%BC%82%E7%8E%AF"
+      }
+    ],
+    "ba-cn": [
+      {
+        "source": "bilibili",
+        "uid": "3493265644980448",
+        "name": "蔚蓝档案",
+        "space_url": "https://space.bilibili.com/3493265644980448",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E8%94%9A%E8%93%9D%E6%A1%A3%E6%A1%88"
+      }
+    ],
+    "endfield": [
+      {
+        "source": "bilibili",
+        "uid": "1265652806",
+        "name": "明日方舟终末地",
+        "space_url": "https://space.bilibili.com/1265652806",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E6%98%8E%E6%97%A5%E6%96%B9%E8%88%9F%E7%BB%88%E6%9C%AB%E5%9C%B0"
+      }
+    ],
+    "arknights": [
+      {
+        "source": "bilibili",
+        "uid": "161775300",
+        "name": "明日方舟",
+        "space_url": "https://space.bilibili.com/161775300",
+        "verified_at": "2026-12-14",
+        "evidence_url": "https://search.bilibili.com/upuser?keyword=%E6%98%8E%E6%97%A5%E6%96%B9%E8%88%9F"
+      }
+    ]
+  }
+}

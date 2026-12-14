@@ -6,7 +6,7 @@
 
 ### 新增
 
-- 管理面板 v2 基础（T1）：新增 Vue 3 + Vite + TypeScript SPA（`nonebot/web/`），FastAPI 直接托管构建产物；保留现有 12 套主题、背景上传与圆角，新增 7 组 12 入口、命令面板（⌘K/Ctrl+K）、自绘 Listbox/Combobox/Dialog/Drawer/Toast/Dropzone/ContextMenu、双区概览与 Bot 基本设置 6 页。未迁移页面暂时通过 `/legacy#<hash>` 访问，侧栏标“旧版”。
+- 管理面板 v2 基础（T1）：新增 Vue 3 + Vite + TypeScript SPA（`nonebot/web/`），FastAPI 直接托管构建产物；保留现有 12 套主题、背景上传与圆角，新增 7 组 12 入口、命令面板（⌘K/Ctrl+K）、自绘 Listbox/Combobox/Dialog/Drawer/Toast/Dropzone/ContextMenu、双区概览与 Bot 基本设置 6 页。旧 hash 在启动时归一化到 v2 路由。
 - 管理面板新增只读概览接口 `GET /api/overview`：聚合 Bot 今日（连接、消息、回复、Token、告警）与服务器监控；分区独立降级，数据缺失显示 `—` 而不是伪造 0。
 - 管理面板新增公开元数据接口 `GET /api/meta`：版本、构建 commit/时间与功能开关；不包含密钥。
 - 管理面板 v2 运维可信（T2）：新增 `/status` 运行状态页（Bot/QQ/SnowLuma/RAG/解析缓存、主机资源、重启控制）与 `/logs` 日志页（运行日志 SSE + 轮询回退、只读沟通日志筛选）；新增 `/tools/plugins` 参数页，对 5 个 `.env` 型插件提供 schema、严格校验、版本冲突、0600 备份与原子写入。启用/停用开关仍保留旧版入口。
@@ -30,6 +30,7 @@
 - 管理面板 v2 简报（T5-14）：新增 `/tools/briefings` 页与 `GET/POST /api/briefings/settings`、`/api/briefings/preview`、`/api/briefings/send`，配置早/晚/周简报、静默时段与投递目标，预览为只读，发送需显式单次触发；聊天侧新增 `.简报` 只读预览。
 - 管理面板 v2 告警解释（T5-22）：运行状态页新增告警解释，`GET/POST /api/status/explain` 默认读缓存、手动刷新受 CSRF 与限流保护；模型或日志不可用时降级为原始事件列表，不产生伪造结论。
 - 管理面板导航：新增「提醒」「课表」「简报」二级页，并从「生成」页提供入口；`.help` 新增提醒、课表、简报、搜索分组。
+- 管理面板 v2 收口（T4）：删除 `nonebot/dashboard.html` 与 FastAPI `/legacy` 路由；14 个旧 hash 全部在启动时归一化到对应 v2 页面（订阅五类进入 `/subscriptions` 或 `/subscriptions/game`），`contract.json` 不再包含 `status: legacy` 路由。
 - 管理面板导航：订阅与解析入口从旧版切到 v2，新增「文件与文档」「搜索」二级页，并从「生成」页提供入口。
 - 依赖：`requirements.lock` 新增 `python-docx`、`python-pptx`、`openpyxl`、`XlsxWriter`、`lxml`、`et-xmlfile`，用于文档生成；新增 `pypdf`，用于文本型 PDF 课表导入（缺失时显式降级）。
 - 课表导入：ICS 支持有界展开重复日程，覆盖 `RRULE`（DAILY/WEEKLY/MONTHLY/YEARLY，含 INTERVAL/COUNT/UNTIL 与每周 BYDAY）、`RDATE` 与 `EXDATE`（按开始时刻精确匹配，值类型需与 DTSTART 一致）；每个系列最多 500 次且不超过 DTSTART 后 366 天，触及上限时返回截断警告。实例 `source_id` 由 UID 与开始时刻确定，重新导入同一 ICS 会更新实例并清理该 UID 的过期实例；不支持的规则（如 BYSETPOS、MONTHLY+BYDAY）整条跳过并给出警告，不会误导入为单条日程。

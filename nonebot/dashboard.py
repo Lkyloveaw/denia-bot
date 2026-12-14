@@ -66,6 +66,7 @@ import status_logic as status_logic_mod
 import status_llm as status_llm_mod
 import status_store as status_store_mod
 import system_info
+import content_panel
 import subscription_panel
 import superuser_settings
 import theme_panel
@@ -77,7 +78,6 @@ from bot_monitor import (  # noqa: F401 - 测试仍按旧名引用
 
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / 'web' / 'dist'
-LEGACY_HTML = ROOT / 'dashboard.html'
 AUTH_FILE = ROOT / 'data' / 'dashboard-auth.json'
 _GROUP_ID = re.compile(r'^[0-9]{1,20}$')
 attempts = {}
@@ -670,32 +670,12 @@ async def save_meme_rules(req: Request):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
-LEGACY_BANNER = (
-    '<div style="position:fixed;top:0;left:0;right:0;z-index:9999;padding:8px 14px;'
-    'background:#c66e4e;color:#fff;font:13px/1.5 -apple-system,BlinkMacSystemFont,'
-    '\'Segoe UI\',\'Microsoft YaHei\',sans-serif;text-align:center" role="status">'
-    '旧版页面，功能迁移中。 <a href="/" style="color:#fff;text-decoration:underline">返回新版</a></div>'
-    '<style>body{padding-top:36px!important}</style>'
-)
-
 @app.get('/', response_class=HTMLResponse)
 def index():
     try:
         html = (WEB_DIR / 'index.html').read_text(encoding='utf-8')
     except OSError:
         raise HTTPException(503, '前端尚未构建，请先运行 npm run build')
-    return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
-
-@app.get('/legacy', response_class=HTMLResponse)
-def legacy_index():
-    try:
-        html = LEGACY_HTML.read_text(encoding='utf-8').replace('{{APP_VERSION}}', app_version.VERSION)
-    except OSError:
-        raise HTTPException(503, '旧版页面文件不存在')
-    if '</body>' in html:
-        html = html.replace('</body>', LEGACY_BANNER + '</body>', 1)
-    else:
-        html += LEGACY_BANNER
     return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
 
 @app.get('/api/meta')
@@ -908,7 +888,23 @@ async def overview(req: Request):
         live = await asyncio.to_thread(status_live.panel_snapshot)
     except Exception:
         live = None
-    return overview_service.snapshot(root=ROOT, bot=bot, server=live)
+    llm = None
+    rate = None
+    try:
+        _samples, state = status_stores()
+    except Exception:
+        state = None
+    if state is not None:
+        try:
+            llm = status_llm_mod.LLMQuality(state).summary(days=1)
+        except Exception:
+            llm = None
+        try:
+            samples = state.section('counters_history').get('samples') or []
+            rate = status_logic_mod.message_rate(samples, now=time.time())
+        except Exception:
+            rate = None
+    return overview_service.snapshot(root=ROOT, bot=bot, server=live, llm=llm, rate=rate)
 
 @app.get('/api/media/budget')
 def media_budget_status(req: Request):
@@ -2084,6 +2080,7 @@ theme_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 bilibili_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 embedding_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 subscription_panel.register(app, authorized=authorized, mutate=mutate)
+content_panel.register(app, authorized=authorized)
 file_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 search_panel.register(app, authorized=authorized, mutate=mutate)
 alert_panel.register(app, authorized=authorized, mutate=mutate)

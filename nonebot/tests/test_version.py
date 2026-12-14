@@ -18,19 +18,13 @@ class VersionTest(unittest.TestCase):
 
     def test_dashboard_index_injects_display_version(self):
         # `/` serves the built SPA shell; the display version reaches it via
-        # `/api/meta`.  The legacy page still gets it injected server-side.
+        # `/api/meta`.
         index = dashboard.index()
         self.assertIsInstance(index, HTMLResponse)
         index_body = index.body.decode('utf-8')
         self.assertIn('<div id="app">', index_body)
         self.assertNotIn('{{APP_VERSION}}', index_body)
         self.assertEqual(dashboard.meta()['version'], app_version.VERSION)
-
-        legacy = dashboard.legacy_index()
-        self.assertIsInstance(legacy, HTMLResponse)
-        legacy_body = legacy.body.decode('utf-8')
-        self.assertIn('V0.1.0-RC1', legacy_body)
-        self.assertNotIn('{{APP_VERSION}}', legacy_body)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,6 @@
 """Unified subscription view: real stores, normalization, degradation, no writes."""
 import hashlib
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -9,6 +10,7 @@ import bilibili.store as bili_store
 import disaster_config
 import epic_free_config
 import epic_free_service
+import game_accounts
 import game_event_store
 import subscription_service
 import weather_service
@@ -179,3 +181,63 @@ def test_unknown_values_stay_none(tmp_path):
     assert item['last_delivery'] is None
     assert item['next_due'] is not None
     assert item['failure'] is None
+
+
+def test_game_source_url_requires_one_game_with_one_verified_mapping(tmp_path):
+    root = tmp_path / 'data'
+    store = game_event_store.Store(root / 'game_events.sqlite3')
+    single = store.save_subscription({
+        'bot_id': '1000', 'kind': 'group', 'target_id': '12345',
+        'games': ['ys'],
+    })
+    multiple = store.save_subscription({
+        'bot_id': '1000', 'kind': 'group', 'target_id': '23456',
+        'games': ['ys', 'sr'],
+    })
+    unmapped = store.save_subscription({
+        'bot_id': '1000', 'kind': 'group', 'target_id': '34567',
+        'games': ['ba-global'],
+    })
+
+    items = {
+        item['id']: item
+        for item in subscription_service.snapshot(data_dir=root, now=NOW)['items']
+    }
+
+    assert items[f"game_event:{single['id']}"]['source_url'] == \
+        'https://space.bilibili.com/401742377'
+    assert items[f"game_event:{multiple['id']}"]['source_url'] is None
+    assert items[f"game_event:{unmapped['id']}"]['source_url'] is None
+
+
+def test_ambiguous_verified_mapping_stays_none(tmp_path, monkeypatch):
+    root = tmp_path / 'data'
+    entries = [
+        {
+            'source': 'bilibili', 'uid': '123', 'name': '账号一',
+            'space_url': 'https://space.bilibili.com/123',
+            'verified_at': '2026-12-14',
+            'evidence_url': 'https://search.bilibili.com/upuser?keyword=one',
+        },
+        {
+            'source': 'bilibili', 'uid': '124', 'name': '账号二',
+            'space_url': 'https://space.bilibili.com/124',
+            'verified_at': '2026-12-14',
+            'evidence_url': 'https://search.bilibili.com/upuser?keyword=two',
+        },
+    ]
+    mapping = tmp_path / 'accounts.json'
+    mapping.write_text(json.dumps({
+        'schema_version': 1, 'accounts': {'ys': entries},
+    }), encoding='utf-8')
+    monkeypatch.setattr(game_accounts, 'DEFAULT_PATH', mapping)
+    store = game_event_store.Store(root / 'game_events.sqlite3')
+    sub = store.save_subscription({
+        'bot_id': '1000', 'kind': 'group', 'target_id': '12345',
+        'games': ['ys'],
+    })
+
+    item = subscription_service.snapshot(data_dir=root, now=NOW)['items'][0]
+
+    assert item['id'] == f"game_event:{sub['id']}"
+    assert item['source_url'] is None

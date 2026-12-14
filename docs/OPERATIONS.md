@@ -542,7 +542,7 @@ systemctl is-active qqbot
 journalctl -u qqbot -n 80 --no-pager | grep -i epic
 ```
 
-测试服务器在 2026-10-31 已同步 Epic 相关文件，远程原文件备份为 `*.bak-epic-20261031`；`dashboard.py` / `dashboard.html` / `gate_logic.py` 用定点补丁保留远程已有改动。以后升级时不要整文件覆盖这三个接线文件，先比对再合并。
+测试服务器在 2026-10-31 已同步 Epic 相关文件，远程原文件备份为 `*.bak-epic-20261031`；`dashboard.py` / `gate_logic.py` 用定点补丁保留远程已有改动。以后升级时不要整文件覆盖这些接线文件，先比对再合并；`dashboard.html` 已于 T4 删除。
 
 实跑记录见 `docs/research/epic-free-acceptance.md`：真实接口抓取、760 宽卡片、模拟换期推送、卡片失败回退文本、接口失败跳过/命令回文案、面板增删目标均逐项留痕。
 
@@ -622,8 +622,8 @@ npm run test:e2e            # Playwright 1440/1024/390
 ```
 
 - 新路由使用 hash：`/#/overview`、`/#/bot/persona`；旧 `/#persona` 等启动时归一化。
-- 未迁移页面走 `/legacy#<hash>`；`dashboard.py` 的 `/legacy` 会注入“旧版页面”横幅。
-- 全部迁移完成后设置 `DASHBOARD_V2_CUTOVER=1` 跑契约测试，禁止残留 `status: legacy` 的路由。
+- 全部 14 个旧 hash 在启动时归一化到 v2 路由；`dashboard.html` 与 `/legacy` 路由已删除。
+- 契约测试禁止 `status: legacy` 路由；发布前用 `DASHBOARD_V2_CUTOVER=1` 运行 `test_dashboard_layout.py`。
 - 12 套主题全部保留；每套一个 `nonebot/web/src/design/skins/<id>.css`，必须包含 `[data-skin]` 与 `[data-skin][data-theme="dark"]` 的完整 token。
 - 构建后必须提交 `dist` 与 `contract.json`；CI 用 `git diff --exit-code` 阻断漂移。
 

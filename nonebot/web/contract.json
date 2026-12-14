@@ -50,8 +50,7 @@
           "label": "群话题",
           "icon": "◈",
           "route": "topics",
-          "status": "legacy",
-          "legacyHash": "#group",
+          "status": "v2",
           "keywords": [
             "群话题"
           ]
@@ -192,8 +191,7 @@
           "label": "安全与外观",
           "icon": "⚿",
           "route": "settings",
-          "status": "legacy",
-          "legacyHash": "#account",
+          "status": "v2",
           "keywords": [
             "密码",
             "主题",
@@ -310,11 +308,19 @@
       "nav": "primary"
     },
     {
+      "id": "parsers.settings",
+      "path": "/parsers/settings",
+      "title": "解析器设置",
+      "page": "pages/ParsersSettingsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
       "id": "settings",
-      "path": "/legacy#account",
+      "path": "/settings",
       "title": "安全与外观",
-      "status": "legacy",
-      "legacyHash": "#account",
+      "page": "pages/settings/SettingsPage.vue",
+      "status": "v2",
       "nav": "primary"
     },
     {
@@ -332,6 +338,22 @@
       "page": "pages/SubscriptionsPage.vue",
       "status": "v2",
       "nav": "primary"
+    },
+    {
+      "id": "subscriptions.game",
+      "path": "/subscriptions/game",
+      "title": "游戏活动",
+      "page": "pages/content/GameEventsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "subscriptions.manage",
+      "path": "/subscriptions/manage",
+      "title": "订阅管理",
+      "page": "pages/content/SubscriptionsManagePage.vue",
+      "status": "v2",
+      "nav": "secondary"
     },
     {
       "id": "timeline",
@@ -398,11 +420,19 @@
       "nav": "secondary"
     },
     {
+      "id": "tools.services",
+      "path": "/tools/services",
+      "title": "渲染与知识库",
+      "page": "pages/tools/ServicesPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
       "id": "topics",
-      "path": "/legacy#group",
+      "path": "/topics",
       "title": "群话题",
-      "status": "legacy",
-      "legacyHash": "#group",
+      "page": "pages/dialog/TopicsPage.vue",
+      "status": "v2",
       "nav": "primary"
     }
   ]
