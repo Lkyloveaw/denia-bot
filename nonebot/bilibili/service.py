@@ -27,8 +27,19 @@ class Service:
         # Cleanup awaits can replace REMOTE_RESTRICTED with a timeout/error.
         # The observed flag is sticky; synchronizing it must not await or mask
         # task cancellation. A failed write latches the ordinary storage stop.
+        try:
+            if self.store.refresh_source_stop(self.clock()):
+                # The client's restriction flag is also sticky. Clear it before
+                # the first probe after cooldown, or this sync would pause again.
+                if getattr(self.client,'restricted',False):
+                    self.client.restricted=False
+                log.info('bilibili source cooldown elapsed; resuming')
+        except BiliError:
+            self.store.stopped=True
+            log.error('bilibili source resume failed: STORAGE_FAULT')
+            return
         if getattr(self.client,'restricted',False) and not self.store.source_stopped and not self.store.stopped:
-            try:self.store.record_error(None,'REMOTE_RESTRICTED')
+            try:self.store.record_error(None,'REMOTE_RESTRICTED',now=self.clock())
             except BiliError:
                 self.store.stopped=True
                 log.error('bilibili source pause failed: STORAGE_FAULT')
@@ -56,7 +67,7 @@ class Service:
         except BiliError as exc:
             code=exc.code
             if code=='REMOTE_RESTRICTED' and acquired:
-                try:self.store.record_error(arg if action=='subscribe' else '',code)
+                try:self.store.record_error(arg if action=='subscribe' else '',code,now=self.clock())
                 except BiliError:code='STORAGE_FAULT'
         except Exception:
             # No remote response, credential, keyword, local path or exception repr in logs.
@@ -200,7 +211,7 @@ class Service:
                     self._sync_source_stop()
                     self.store.require()
                     if self.store.source_stopped:return
-                    self.store.record_error(uid,exc.code,sub_id=sub['id'])
+                    self.store.record_error(uid,exc.code,sub_id=sub['id'],now=self.clock())
                     if exc.code in {'REMOTE_RESTRICTED','STORAGE_FAULT'}:return
                 except Exception:
                     self._sync_source_stop()

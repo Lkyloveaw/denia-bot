@@ -575,7 +575,7 @@ journalctl -u qqbot -n 80 --no-pager | grep -i epic
 | 接收目标 | `.env` 的 `BILI_TARGETS`（`bot:group:id` / `bot:private:id` 的 JSON 数组）；只有目标里的会话能新建订阅并收到投递，目标外的历史订阅休眠（不检查也不投递，面板会标出）。面板可增删并原子写回 `.env`，保存后重启机器人；若 `BILI_TARGETS` 来自进程环境则只读。`.b站搜索` / `.b站选` / `.b站订阅列表` 只是会话内即时回复、不产生投递，任何会话都能用 |
 | 面板读取的配置 | `BILI_ENABLED`、`BILI_INTERVAL`、`BILI_TARGETS`、`BILI_STATE_FILE`；先看进程环境，再看 `nonebot/.env` |
 | 状态库 | `state.sqlite3`（`user_version=31`）+ `state.sqlite3.lock`（机器人独占）；随机器人数据一起备份 |
-| 来源暂停 | 命中 B站 403/412/429 时机器人写入 `source_stop`，面板显示「来源已暂停」；确认后把 `BILI_RESUME_SOURCE=true` 重启一次即可恢复 |
+| 来源暂停 | 命中 B站 403/412/429 时机器人写入 `source_stop=1` 和固定截止时间 `source_stop_until`（6 小时）；冷却期内不检查不投递，重复风控报告不延长该期限。到期后下一次轮询自动清除暂停并探测；也可把 `BILI_RESUME_SOURCE=true` 重启一次立即恢复 |
 | 投递口径 | 首次订阅只记录基线、不补发历史；`待发` 含 `pending`/`retry`；`送达未知` 不自动重发 |
 | 卡片头像 | 取动态自带的 UP 头像（只允许 `https://*.hdslb.com`，≤2 MiB，5 秒超时）；下载或解码失败时卡片不带头像，仍然正常推送 |
 | 视频动态封面 | 视频动态额外取 `archive.cover`，在标题下方绘制视频封面（只允许 `.hdslb.com`，≤6 MiB，5 秒超时）；失败时退回纯文字卡片，不影响投递|

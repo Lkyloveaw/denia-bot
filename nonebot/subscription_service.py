@@ -307,10 +307,18 @@ def _bilibili_items(root: Path, now: float) -> list[dict[str, Any]]:
             raise SourceError('B站订阅状态库尚未初始化')
         if version != 31:
             raise SourceError('B站订阅状态库版本不受支持，请同步升级')
-        stop = connection.execute(
-            "SELECT value FROM meta WHERE key='source_stop'"
-        ).fetchone()
-        source_stopped = bool(stop) and str(stop[0]) == '1'
+        meta = {
+            row['key']: row['value']
+            for row in connection.execute(
+                "SELECT key,value FROM meta WHERE key IN ('source_stop','source_stop_until')"
+            )
+        }
+        try:
+            stop_until = float(meta.get('source_stop_until', '0'))
+        except (TypeError, ValueError):
+            stop_until = 0.0
+        source_stopped = (str(meta.get('source_stop', '0')) == '1'
+                          and (stop_until <= 0 or stop_until > now))
         rows = connection.execute(
             'SELECT id,bot,kind,target,uid,name,last_error FROM subscriptions ORDER BY id'
         ).fetchall()
