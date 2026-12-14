@@ -5,6 +5,7 @@
   "assistant": { "page": "pages/AssistantPage.vue", "path": "/assistant", "title": "助手", "nav": "primary" },
   "subscriptions": { "page": "pages/SubscriptionsPage.vue", "path": "/subscriptions", "title": "订阅", "nav": "primary" },
   "parsers": { "page": "pages/ParsersPage.vue", "path": "/parsers", "title": "解析与登录", "nav": "primary" },
+  "parsers.settings": { "page": "pages/ParsersSettingsPage.vue", "path": "/parsers/settings", "title": "解析器设置", "nav": "secondary" },
   "timeline": { "page": "pages/TimelinePage.vue", "path": "/timeline", "title": "时间线", "nav": "primary" },
   "memory": { "page": "pages/dialog/MemoryPage.vue", "path": "/memory", "title": "记忆", "nav": "primary" },
   "memes": { "page": "pages/content/MemesPage.vue", "path": "/memes", "title": "表情包", "nav": "primary" },

@@ -310,6 +310,14 @@
       "nav": "primary"
     },
     {
+      "id": "parsers.settings",
+      "path": "/parsers/settings",
+      "title": "解析器设置",
+      "page": "pages/ParsersSettingsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
       "id": "settings",
       "path": "/legacy#account",
       "title": "安全与外观",
