@@ -5,11 +5,9 @@ minimal CI job.  The old single-file layout contract lives in git history; this
 file is the v2 equivalent.
 """
 import json
-import os
 import re
 from pathlib import Path
 
-import pytest
 
 WEB = Path(__file__).resolve().parents[1] / 'web'
 SRC = WEB / 'src'
@@ -76,10 +74,8 @@ def test_contract_is_consistent_and_pages_exist():
     assert len(routes) == len(data['routes'])
     for route in routes.values():
         assert route['path'].startswith('/')
-        if route.get('page'):
-            assert (SRC / route['page']).is_file(), route
-        else:
-            assert route.get('legacyHash', '').startswith('#'), route
+        assert route.get('page'), route
+        assert (SRC / route['page']).is_file(), route
 
 
 def test_navigation_has_thirteen_ia_primaries():
@@ -92,8 +88,6 @@ def test_navigation_has_thirteen_ia_primaries():
     assert primary['topics']['path'] == '/topics'
     assert primary['settings']['path'] == '/settings'
 
-    legacy = {route_id for route_id, route in primary.items() if route['status'] == 'legacy'}
-    assert legacy == set()
     for route in primary.values():
         assert route['status'] == 'v2', route
         assert route.get('page'), route
@@ -132,9 +126,7 @@ def test_navigation_has_no_orphan_routes_or_empty_groups():
         assert group['items'], group['id']
         for item in group['items']:
             assert item['label'] and item['route'] in routes, item
-            assert item['status'] in {'v2', 'legacy', 'new'}, item
-            if item['status'] == 'legacy':
-                assert item.get('legacyHash', '').startswith('#'), item
+            assert item['status'] == 'v2', item
 
     assert len(nav_route_ids) == len(set(nav_route_ids))
     assert set(nav_route_ids) == set(primary)
@@ -142,14 +134,9 @@ def test_navigation_has_no_orphan_routes_or_empty_groups():
 
     for route in routes.values():
         assert route['title'], route
-        if route['status'] == 'legacy':
-            assert route.get('legacyHash', '').startswith('#'), route
-            assert route['path'] == f"/legacy{route['legacyHash']}", route
-            assert route.get('page') is None, route
-        else:
-            assert route['status'] == 'v2', route
-            assert route.get('page'), route
-            assert route.get('legacyHash') is None, route
+        assert route['status'] == 'v2', route
+        assert route.get('page'), route
+        assert route.get('legacyHash') is None, route
         if route['nav'] == 'secondary' and route['id'] not in NON_NAV_ROUTES:
             assert _primary_parent_for(route['id'], primary), route
 
@@ -201,8 +188,6 @@ def test_navigation_shell_keeps_one_page_header_and_mobile_hook():
     assert 'aria-controls="app-sidebar"' in header
 
 
-def test_cutover_has_no_legacy_when_release_flag_is_set():
-    if not os.environ.get('DASHBOARD_V2_CUTOVER'):
-        pytest.skip('cutover is checked on the release branch')
+def test_cutover_has_no_legacy_routes():
     data = _contract()
     assert [r for r in data['routes'] if r['status'] == 'legacy'] == []

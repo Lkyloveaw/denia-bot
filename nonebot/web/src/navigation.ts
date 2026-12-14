@@ -6,8 +6,7 @@ export type NavItem = {
   label: string
   icon: string
   route: string
-  status: 'v2' | 'legacy' | 'new'
-  legacyHash?: string
+  status: 'v2'
   keywords?: string[]
 }
 
@@ -40,7 +39,6 @@ export function allItems(): NavItem[] {
 }
 
 export function hrefFor(item: NavItem): string {
-  if (item.status === 'legacy' && item.legacyHash) return `/legacy${item.legacyHash}`
   return pages[item.route]?.path ?? '/overview'
 }
 

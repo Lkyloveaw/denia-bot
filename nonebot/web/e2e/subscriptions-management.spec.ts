@@ -258,12 +258,6 @@ async function installMocks(
 
     return fulfillJson(route, {})
   })
-  await page.route('**/legacy*', async (route) => {
-    return route.fulfill({
-      contentType: 'text/html',
-      body: '<!doctype html><html><body><div class="legacy-banner">旧版页面</div></body></html>',
-    })
-  })
   return {
     writes,
     jianTokenConfigured: () => state.disaster.sources.jian.token_configured,

@@ -252,18 +252,6 @@ export const useThemeStore = defineStore('theme', {
             misc,
           }),
         )
-        // /legacy still reads the old key; keep both snapshots in sync until
-        // the remaining legacy hashes are migrated.
-        localStorage.setItem(
-          LEGACY_KEY,
-          JSON.stringify({
-            mode: this.mode,
-            skin: this.theme,
-            style: this.style,
-            background: this.background,
-            misc,
-          }),
-        )
       } catch {
         // localStorage may be unavailable; theme still applies for this page.
       }

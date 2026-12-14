@@ -289,15 +289,6 @@ a:hover {
   color: var(--nav-icon);
 }
 
-.nav-badge {
-  margin-left: auto;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--surface-active);
-  color: var(--text-8);
-  font-size: var(--fs-10);
-}
-
 .nav-favorite {
   margin-left: auto;
   border: 0;
@@ -1012,24 +1003,6 @@ th {
 .auth-error {
   color: var(--danger);
   font-size: var(--fs-13);
-}
-
-.legacy-banner {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 9999;
-  padding: 8px 14px;
-  background: var(--accent);
-  color: #fff;
-  font: 13px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  text-align: center;
-}
-
-.legacy-banner a {
-  color: #fff;
-  text-decoration: underline;
 }
 
 @media (max-width: 1024px) {

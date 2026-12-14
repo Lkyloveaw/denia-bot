@@ -271,10 +271,4 @@ export async function mockApi(page: Page): Promise<void> {
     }
     return route.fulfill({ json: {} })
   })
-  await page.route('**/legacy*', async (route) => {
-    return route.fulfill({
-      contentType: 'text/html',
-      body: '<!doctype html><html><body><div class="legacy-banner">旧版页面</div><main>legacy</main></body></html>',
-    })
-  })
 }

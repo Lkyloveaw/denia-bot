@@ -46,10 +46,6 @@ class EpicFreeDashboardTest(unittest.TestCase):
                 self.assertTrue(epic_config.has_test_request())
                 self.assertIn('epic', client.get('/api/state').json())
 
-    def test_dashboard_html_has_epic_section(self):
-        text = (d.ROOT / 'dashboard.html').read_text(encoding='utf-8')
-        self.assertIn('id="epic"', text)
-        self.assertIn('loadEpic()', text)
 
 
 if __name__ == '__main__':

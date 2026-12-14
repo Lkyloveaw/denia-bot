@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -37,13 +36,6 @@ def test_overview_requires_login():
         assert client.get('/api/overview').status_code == 401
 
 
-def test_legacy_serves_old_dashboard_with_banner(tmp_path):
-    html = tmp_path / 'dashboard.html'
-    html.write_text('<!doctype html><html><body><main>old</main></body></html>', encoding='utf-8')
-    with patch.object(d, 'LEGACY_HTML', html):
-        with TestClient(d.app) as client:
-            response = client.get('/legacy')
-    assert response.status_code == 200
-    assert '<main>old</main>' in response.text
-    assert '旧版页面' in response.text
-    assert 'href="/"' in response.text
+def test_legacy_route_is_removed():
+    with TestClient(d.app) as client:
+        assert client.get('/legacy').status_code == 404

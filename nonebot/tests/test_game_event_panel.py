@@ -216,50 +216,6 @@ def test_overview_exposes_cache_delivery_and_recent_runtime_without_remote_calls
     assert data['deliveries'][0]['detail'] == 'timeout'
 
 
-def test_dynamic_panel_rows_render_external_values_as_literal_text(panel):
-    client, store = panel
-    login(client)
-    label = '<img src=x onerror=alert(1)>'
-    store.save_settings({'aliases': {'sr': label}}, 0)
-    store.save_subscription(subscription())
-    data = client.get('/api/game-events').json()
-    script = r'''
-const fs=require('fs'),vm=require('vm');
-const elements=new Map();
-class Element {
-  constructor(tag='div'){this.tagName=tag;this.children=[];this.value='';this.dataset={};this.style={};this.classList={toggle(){}};this._text=''}
-  set textContent(value){this._text=String(value);this.children=[]}
-  get textContent(){return this._text+this.children.map(c=>typeof c==='string'?c:c.textContent).join('')}
-  set innerHTML(value){throw Error('External row used HTML rendering')}
-  append(...values){this.children.push(...values)}
-  replaceChildren(...values){this._text='';this.children=[...values]}
-  addEventListener(){}
-  setAttribute(name,value){this[name]=value}
-  removeAttribute(name){delete this[name]}
-  querySelector(selector){if(selector==='a'){const link=new Element('a');link.hash='#bot-info';return link}return null}
-  contains(){return false}
-}
-const document={getElementById(id){if(!elements.has(id))elements.set(id,new Element());return elements.get(id)},createElement(tag){return new Element(tag)},createTextNode(text){return String(text)},querySelector(){return new Element('a')},querySelectorAll(){return []},addEventListener(){},removeEventListener(){}};
-const context={document,location:{hash:''},window:{addEventListener(){}},fetch:async()=>({ok:false}),console,URL,URLSearchParams,setTimeout(){return 1},clearTimeout(){},confirm(){return true}};
-vm.createContext(context);
-const html=fs.readFileSync(process.argv[1],'utf8');
-vm.runInContext(html.match(/<script id="appScript">([\s\S]*?)<\/script>/)[1],context);
-context.gameRenderRows(JSON.parse(process.argv[2]));
-context.gameEditSubscription(JSON.parse(process.argv[2]).subscriptions[0]);
-if(!document.getElementById('gameSubBot').disabled||!document.getElementById('gameSubKind').disabled||!document.getElementById('gameSubTarget').disabled)throw Error('Existing subscription identity is editable');
-context.gameEditSubscription();
-if(document.getElementById('gameSubBot').disabled||document.getElementById('gameSubKind').disabled||document.getElementById('gameSubTarget').disabled)throw Error('New subscription identity is locked');
-context.api=async()=>({cached:true,events:[{name:'<svg onload=alert(2)>',description:'<script>alert(3)</script>',tags:[],extra_times:[],url:'https://example.com',cover:''}],total:1,access_allowed:true});
-context.gamePreview().then(()=>console.log(JSON.stringify({text:[...elements.values()].map(e=>e.textContent).join('\n')}))).catch(error=>{console.error(error);process.exitCode=1});
-'''
-    result = subprocess.run(['node', '-e', script, str(Path(dashboard.__file__).with_name('dashboard.html')), json.dumps(data)],
-                            capture_output=True, text=True, encoding='utf-8', timeout=20)
-    assert result.returncode == 0, result.stderr
-    assert label in json.loads(result.stdout)['text']
-    assert '<svg onload=alert(2)>' in json.loads(result.stdout)['text']
-    assert '<script>alert(3)</script>' in json.loads(result.stdout)['text']
-
-
 def test_previous_snapshot_is_opt_in_diagnostic_and_never_current_activity(panel):
     client, store = panel
     login(client)

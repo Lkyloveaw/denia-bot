@@ -110,7 +110,7 @@ describe('theme store appearance persistence', () => {
     setActivePinia(createPinia())
   })
 
-  it('persists the v2 snapshot and dual-writes the legacy key', () => {
+  it('persists the v2 snapshot without the removed legacy key', () => {
     const store = useThemeStore()
     store.load()
     store.setTheme('academia')
@@ -127,13 +127,7 @@ describe('theme store appearance persistence', () => {
       background: { kind: 'preset', preset: 'forest', value: '', scope: 'full' },
       misc: { radius: 18, sidebarLayout: 'line', iconColor: 'black' },
     })
-    const legacy = JSON.parse(localStorage.getItem('qqbot.dashboard.appearance.v1') ?? '{}')
-    expect(legacy).toMatchObject({
-      skin: 'academia',
-      style: 'large',
-      background: { kind: 'preset', preset: 'forest', value: '', scope: 'full' },
-      misc: { radius: 18, sidebarLayout: 'line', iconColor: 'black' },
-    })
+    expect(localStorage.getItem('qqbot.dashboard.appearance.v1')).toBeNull()
 
     const root = document.documentElement
     expect(root.dataset.style).toBe('large')

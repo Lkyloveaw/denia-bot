@@ -78,7 +78,6 @@ from bot_monitor import (  # noqa: F401 - 测试仍按旧名引用
 
 ROOT = Path(__file__).resolve().parent
 WEB_DIR = ROOT / 'web' / 'dist'
-LEGACY_HTML = ROOT / 'dashboard.html'
 AUTH_FILE = ROOT / 'data' / 'dashboard-auth.json'
 _GROUP_ID = re.compile(r'^[0-9]{1,20}$')
 attempts = {}
@@ -671,32 +670,12 @@ async def save_meme_rules(req: Request):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
-LEGACY_BANNER = (
-    '<div style="position:fixed;top:0;left:0;right:0;z-index:9999;padding:8px 14px;'
-    'background:#c66e4e;color:#fff;font:13px/1.5 -apple-system,BlinkMacSystemFont,'
-    '\'Segoe UI\',\'Microsoft YaHei\',sans-serif;text-align:center" role="status">'
-    '旧版页面，功能迁移中。 <a href="/" style="color:#fff;text-decoration:underline">返回新版</a></div>'
-    '<style>body{padding-top:36px!important}</style>'
-)
-
 @app.get('/', response_class=HTMLResponse)
 def index():
     try:
         html = (WEB_DIR / 'index.html').read_text(encoding='utf-8')
     except OSError:
         raise HTTPException(503, '前端尚未构建，请先运行 npm run build')
-    return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
-
-@app.get('/legacy', response_class=HTMLResponse)
-def legacy_index():
-    try:
-        html = LEGACY_HTML.read_text(encoding='utf-8').replace('{{APP_VERSION}}', app_version.VERSION)
-    except OSError:
-        raise HTTPException(503, '旧版页面文件不存在')
-    if '</body>' in html:
-        html = html.replace('</body>', LEGACY_BANNER + '</body>', 1)
-    else:
-        html += LEGACY_BANNER
     return HTMLResponse(html, headers={'Cache-Control': 'no-store'})
 
 @app.get('/api/meta')

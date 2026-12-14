@@ -1324,8 +1324,7 @@ onBeforeUnmount(() => {
               {{ text(updateData.supervisor.error.message) || text(updateData.supervisor.error.code) }}
             </div>
             <p class="text-hint">
-              应用更新与重启已接入 v2 接口；缺少重启能力时按钮会隐藏，仍可前往
-              <a href="/legacy#monitor">旧版更新操作</a>。失败状态会持久化在此。
+              应用更新与重启已接入 v2 接口；缺少重启能力时按钮会隐藏。失败状态会持久化在此。
             </p>
           </div>
 

@@ -9,9 +9,7 @@ import { useThemeStore } from './stores/theme'
 import './style.css'
 
 const legacy = normalizeLegacyHash(window.location.hash)
-if (legacy.kind === 'legacy') {
-  window.location.replace(legacy.href)
-} else if (legacy.kind === 'v2' && window.location.hash !== legacy.hash) {
+if (window.location.hash !== legacy.hash) {
   window.location.hash = legacy.hash
 }
 
