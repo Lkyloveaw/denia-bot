@@ -139,6 +139,61 @@ class ParserCredentialApiTest(unittest.TestCase):
                     client.get('/api/parser').json()['secrets']['xhs.cookies'], True
                 )
 
+    def test_generic_cookie_header_import_saves_and_preserves_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'config.json'
+            raw = 'web_session=raw-session; a1=raw-a1; webId=raw-web-id'
+            with patch.object(parser_settings, 'PATH', config), \
+                 patch.object(d, 'session_store_path', lambda: Path(tmp) / 'sessions.json'):
+                client, headers = self._login(tmp)
+                response = client.post(
+                    '/api/parser/cookies',
+                    json={'platform': 'xhs', 'cookies': raw},
+                    headers=headers,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual(data['platform'], 'xhs')
+                self.assertEqual(data['count'], 3)
+                self.assertTrue(data['secrets']['xhs.cookies'])
+                self.assertTrue(data['file_written'])
+                self.assertNotIn('raw-session', response.text)
+                self.assertNotIn('raw-a1', response.text)
+                self.assertNotIn('raw-web-id', response.text)
+                entries = {
+                    item['__template_key']: item
+                    for item in parser_settings.load()['parsers_template']
+                }
+                self.assertIn('web_session=raw-session', entries['xhs']['cookies'])
+                target = Path(tmp) / 'cookies' / 'xhs_cookies.txt'
+                self.assertTrue(target.exists())
+                content = target.read_text(encoding='utf-8')
+                self.assertIn('\tweb_session\traw-session', content)
+
+                before = entries['xhs']['cookies']
+                cases = [
+                    ('', '请粘贴 Cookie 或导入 cookies.txt'),
+                    ('not-a-cookie', 'Cookie 片段缺少 ='),
+                    ('web_session=' + 'x' * (32 * 1024 + 1), '32 KiB'),
+                ]
+                for raw_bad, expected in cases:
+                    with self.subTest(expected):
+                        bad = client.post(
+                            '/api/parser/cookies',
+                            json={'platform': 'xhs', 'cookies': raw_bad},
+                            headers=headers,
+                        )
+                        self.assertEqual(bad.status_code, 400, bad.text)
+                        self.assertIn(expected, bad.json()['detail'])
+                        current = {
+                            item['__template_key']: item
+                            for item in parser_settings.load()['parsers_template']
+                        }['xhs']['cookies']
+                        self.assertEqual(before, current)
+                self.assertTrue(
+                    client.get('/api/parser').json()['secrets']['xhs.cookies']
+                )
+
     def test_bilibili_netscape_import_writes_cookie_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / 'config.json'

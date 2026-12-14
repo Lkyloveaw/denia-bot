@@ -41,7 +41,7 @@ Denia Bot 面向希望自行管理机器人的 QQ 群管理员和个人部署者
 | 平台 | 扫码 | Cookie | OAuth |
 | --- | --- | --- | --- |
 | B 站 | 面板二维码；私聊 `.blogin`（仅超级管理员） | 面板粘贴 Cookie / 导入 `cookies.txt` | 不适用；继续扫码/Cookie |
-| 小红书 | 面板二维码（无头浏览器） | 导入 `cookies.txt` | 未接入 |
+| 小红书 | 面板二维码（无头浏览器） | 面板粘贴 Cookie / 导入 `cookies.txt` | 未接入 |
 | 抖音 | — | 导入 `cookies.txt` | 未接入 |
 | 快手 | — | 导入 `cookies.txt` | 未接入 |
 | QQ 空间 | — | 导入 `cookies.txt`；也可使用 SnowLuma 登录态 | 未接入 |
