@@ -34,6 +34,33 @@ Denia Bot 面向希望自行管理机器人的 QQ 群管理员和个人部署者
 
 默认命令前缀为 `.`，发送 `.help` 查看当前加载插件的命令。群聊查询通常需要 @ 机器人；各功能的权限、会话范围和配置以帮助菜单及对应文档为准。未知命令和无权限命令按静默策略处理。
 
+## 解析器登录方式
+
+链接解析默认使用 Cookie 登录态；扫码只用于已接入的面板/机器人流程。认证优先级为 **扫码 > Cookie > OAuth（仅限已接入官方 API 数据路径的平台）**。OAuth token 不能替代 Cookie：当前解析器消费的是 Cookie 文件或请求头；B 站官方 OAuth 面向企业开放平台，需要企业资质、备案 ICP 与审核，返回开放 API token 而非网页 `SESSDATA`，因此 B 站不接 OAuth。
+
+| 平台 | 扫码 | Cookie | OAuth |
+| --- | --- | --- | --- |
+| B 站 | 面板二维码；私聊 `.blogin`（仅超级管理员） | 面板粘贴 Cookie / 导入 `cookies.txt` | 不适用；继续扫码/Cookie |
+| 小红书 | 面板二维码（无头浏览器） | 导入 `cookies.txt` | 未接入 |
+| 抖音 | — | 导入 `cookies.txt` | 未接入 |
+| 快手 | — | 导入 `cookies.txt` | 未接入 |
+| QQ 空间 | — | 导入 `cookies.txt`；也可使用 SnowLuma 登录态 | 未接入 |
+| 微信视频号 | — | 导入 `cookies.txt` | 未接入 |
+| 微博 | — | 导入 `cookies.txt` | 未接入 |
+| 小黑盒 | — | 导入 `cookies.txt` | 未接入 |
+| 知乎 | — | 导入 `cookies.txt` | 未接入 |
+| TikTok | — | 导入 `cookies.txt` | 未接入 |
+| YouTube | — | 导入 `cookies.txt` | 未接入；未来仅可作为独立官方 API 能力 |
+| Instagram | — | 导入 `cookies.txt` | 未接入 |
+| Twitter / X | — | 导入 `cookies.txt` | 未接入 |
+| A 站 | — | 导入 `cookies.txt` | 未接入 |
+| 网易云 | — | 导入 `cookies.txt` | 未接入 |
+| NGA | — | 导入 `cookies.txt` | 未接入 |
+| CPP 无差别同人站 | — | 导入 `cookies.txt` | 未接入 |
+| Metube | — | — | 无需登录；使用上游服务配置 |
+
+`cookies.txt` 必须是浏览器导出的 Netscape 格式，最大 32 KiB；面板按域名识别平台，识别不明确时需手动选择。扫码或 Cookie 写入后解析器会按文件 mtime 热加载，无需重启机器人。未配置登录态时，平台仍可能解析公开内容，但会员/高画质/受限内容可能不可用。
+
 ## 架构
 
 ```text
