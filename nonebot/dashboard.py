@@ -66,6 +66,7 @@ import status_logic as status_logic_mod
 import status_llm as status_llm_mod
 import status_store as status_store_mod
 import system_info
+import content_panel
 import subscription_panel
 import superuser_settings
 import theme_panel
@@ -2084,6 +2085,7 @@ theme_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 bilibili_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 embedding_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 subscription_panel.register(app, authorized=authorized, mutate=mutate)
+content_panel.register(app, authorized=authorized)
 file_panel.register(app, authorized=authorized, mutate=mutate, root=ROOT)
 search_panel.register(app, authorized=authorized, mutate=mutate)
 alert_panel.register(app, authorized=authorized, mutate=mutate)
