@@ -1,1 +1,0 @@
-import{C as e,D as t,G as n,N as r,j as i,w as a}from"./index-CwbNaMQZ.js";var o={class:`empty`},s={key:0},c={key:1,class:`text-hint`},l=t({__name:`EmptyState`,props:{title:{},description:{}},setup(t){return(l,u)=>(i(),a(`div`,o,[t.title?(i(),a(`strong`,s,n(t.title),1)):e(``,!0),t.description?(i(),a(`p`,c,n(t.description),1)):e(``,!0),r(l.$slots,`default`)]))}});export{l as t};

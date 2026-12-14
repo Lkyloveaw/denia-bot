@@ -643,6 +643,9 @@ onBeforeUnmount(() => {
         data-test="status-services"
       >
         <template #actions>
+          <router-link class="btn sm" to="/tools/services" data-test="status-services-link">
+            渲染与知识库
+          </router-link>
           <AppButton size="sm" :disabled="botLoading" aria-label="刷新服务状态" @click="loadBot">
             {{ botLoading ? '刷新中…' : '刷新' }}
           </AppButton>
