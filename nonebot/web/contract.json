@@ -334,6 +334,14 @@
       "nav": "primary"
     },
     {
+      "id": "subscriptions.game",
+      "path": "/subscriptions/game",
+      "title": "游戏活动",
+      "page": "pages/content/GameEventsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
       "id": "timeline",
       "path": "/timeline",
       "title": "时间线",
