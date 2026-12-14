@@ -94,8 +94,8 @@ test('password form validates locally, shows server detail and redirects to logi
 
   status = 200
   await submit.click()
-  await expect(page).toHaveURL(/\/#\/login$/)
   await expect(page.getByText('密码已修改，请使用新密码登录')).toBeVisible()
+  await expect(page).toHaveURL(/\/#\/login$/)
   await expect(page.locator('h1')).toHaveText('欢迎回来')
   expect(posts).toHaveLength(2)
 })

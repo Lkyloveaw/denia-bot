@@ -1,0 +1,439 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "id": "workspace",
+      "label": "工作台",
+      "items": [
+        {
+          "id": "overview",
+          "label": "概览",
+          "icon": "▦",
+          "route": "overview",
+          "status": "v2",
+          "keywords": [
+            "首页",
+            "概览",
+            "状态"
+          ]
+        },
+        {
+          "id": "assistant",
+          "label": "助手",
+          "icon": "✳",
+          "route": "assistant",
+          "status": "v2",
+          "keywords": [
+            "任务",
+            "队列",
+            "暖场"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dialog",
+      "label": "对话",
+      "items": [
+        {
+          "id": "dialog-memory",
+          "label": "记忆",
+          "icon": "◈",
+          "route": "memory",
+          "status": "v2",
+          "keywords": [
+            "记忆"
+          ]
+        },
+        {
+          "id": "dialog-topics",
+          "label": "群话题",
+          "icon": "◈",
+          "route": "topics",
+          "status": "v2",
+          "keywords": [
+            "群话题"
+          ]
+        },
+        {
+          "id": "bot",
+          "label": "Bot 设置",
+          "icon": "⚙",
+          "route": "bot.info",
+          "status": "v2",
+          "keywords": [
+            "人格",
+            "模型",
+            "主人",
+            "超级管理员",
+            "Token"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "content",
+      "label": "内容",
+      "items": [
+        {
+          "id": "subscriptions",
+          "label": "订阅",
+          "icon": "☼",
+          "route": "subscriptions",
+          "status": "v2",
+          "keywords": [
+            "天气",
+            "B站",
+            "游戏",
+            "Epic",
+            "灾害"
+          ]
+        },
+        {
+          "id": "timeline",
+          "label": "时间线",
+          "icon": "≡",
+          "route": "timeline",
+          "status": "v2",
+          "keywords": [
+            "内容",
+            "时间线"
+          ]
+        },
+        {
+          "id": "memes",
+          "label": "表情包",
+          "icon": "☺",
+          "route": "memes",
+          "status": "v2",
+          "keywords": [
+            "贴纸",
+            "表情"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "label": "工具",
+      "items": [
+        {
+          "id": "tools",
+          "label": "工具与插件",
+          "icon": "✧",
+          "route": "tools.generate",
+          "status": "v2",
+          "keywords": [
+            "生成",
+            "文件",
+            "插件",
+            "提醒",
+            "搜索"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "services",
+      "label": "服务",
+      "items": [
+        {
+          "id": "parsers",
+          "label": "解析与登录",
+          "icon": "↗",
+          "route": "parsers",
+          "status": "v2",
+          "keywords": [
+            "链接",
+            "Cookie",
+            "扫码",
+            "代理"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ops",
+      "label": "运维",
+      "items": [
+        {
+          "id": "status",
+          "label": "运行状态",
+          "icon": "◧",
+          "route": "status",
+          "status": "v2",
+          "keywords": [
+            "服务器",
+            "监控",
+            "进程"
+          ]
+        },
+        {
+          "id": "logs",
+          "label": "日志与更新",
+          "icon": "≡",
+          "route": "logs",
+          "status": "v2",
+          "keywords": [
+            "日志",
+            "更新",
+            "重启"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "system",
+      "label": "系统",
+      "items": [
+        {
+          "id": "settings",
+          "label": "安全与外观",
+          "icon": "⚿",
+          "route": "settings",
+          "status": "v2",
+          "keywords": [
+            "密码",
+            "主题",
+            "外观",
+            "背景"
+          ]
+        }
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "id": "assistant",
+      "path": "/assistant",
+      "title": "助手",
+      "page": "pages/AssistantPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "bot.info",
+      "path": "/bot/info",
+      "title": "Bot 基本信息",
+      "page": "pages/bot/BotInfoPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "bot.master",
+      "path": "/bot/master",
+      "title": "主人识别",
+      "page": "pages/bot/MasterPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.model",
+      "path": "/bot/model",
+      "title": "模型设置",
+      "page": "pages/bot/ModelPrefPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.persona",
+      "path": "/bot/persona",
+      "title": "人格模板",
+      "page": "pages/bot/PersonaPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.superusers",
+      "path": "/bot/superusers",
+      "title": "超级管理员",
+      "page": "pages/bot/SuperusersPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "bot.tokens",
+      "path": "/bot/tokens",
+      "title": "Token 消耗",
+      "page": "pages/bot/TokensPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "dev.gallery",
+      "path": "/dev/components",
+      "title": "组件 gallery",
+      "page": "pages/dev/ComponentGallery.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "logs",
+      "path": "/logs",
+      "title": "日志与更新",
+      "page": "pages/ops/LogsPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "memes",
+      "path": "/memes",
+      "title": "表情包",
+      "page": "pages/content/MemesPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "memory",
+      "path": "/memory",
+      "title": "记忆",
+      "page": "pages/dialog/MemoryPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "overview",
+      "path": "/overview",
+      "title": "概览",
+      "page": "pages/overview/OverviewPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "parsers",
+      "path": "/parsers",
+      "title": "解析与登录",
+      "page": "pages/ParsersPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "parsers.settings",
+      "path": "/parsers/settings",
+      "title": "解析器设置",
+      "page": "pages/ParsersSettingsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "settings",
+      "path": "/settings",
+      "title": "安全与外观",
+      "page": "pages/settings/SettingsPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "status",
+      "path": "/status",
+      "title": "运行状态",
+      "page": "pages/ops/StatusPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "subscriptions",
+      "path": "/subscriptions",
+      "title": "订阅",
+      "page": "pages/SubscriptionsPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "subscriptions.game",
+      "path": "/subscriptions/game",
+      "title": "游戏活动",
+      "page": "pages/content/GameEventsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "subscriptions.manage",
+      "path": "/subscriptions/manage",
+      "title": "订阅管理",
+      "page": "pages/content/SubscriptionsManagePage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "timeline",
+      "path": "/timeline",
+      "title": "时间线",
+      "page": "pages/TimelinePage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "tools.briefings",
+      "path": "/tools/briefings",
+      "title": "简报",
+      "page": "pages/tools/BriefingsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.files",
+      "path": "/tools/files",
+      "title": "文件与文档",
+      "page": "pages/tools/FilesPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.generate",
+      "path": "/tools/generate",
+      "title": "生成",
+      "page": "pages/tools/GeneratePage.vue",
+      "status": "v2",
+      "nav": "primary"
+    },
+    {
+      "id": "tools.plugins",
+      "path": "/tools/plugins",
+      "title": "插件管理",
+      "page": "pages/tools/PluginsPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.reminders",
+      "path": "/tools/reminders",
+      "title": "提醒",
+      "page": "pages/tools/RemindersPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.schedule",
+      "path": "/tools/schedule",
+      "title": "课表",
+      "page": "pages/tools/SchedulePage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.search",
+      "path": "/tools/search",
+      "title": "搜索",
+      "page": "pages/tools/SearchPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "tools.services",
+      "path": "/tools/services",
+      "title": "渲染与知识库",
+      "page": "pages/tools/ServicesPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
+      "id": "topics",
+      "path": "/topics",
+      "title": "群话题",
+      "page": "pages/dialog/TopicsPage.vue",
+      "status": "v2",
+      "nav": "primary"
+    }
+  ]
+}

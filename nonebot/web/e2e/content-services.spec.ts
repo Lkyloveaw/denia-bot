@@ -34,6 +34,7 @@ function collectPageErrors(page: Page): string[] {
 test('sidebar marks subscriptions and parsers as v2 routes', async ({ page }) => {
   await mockApis(page)
   await page.goto('/#/overview')
+  await expect(page.locator('h1')).toHaveText('概览')
 
   const subscriptions = page.locator('[data-route=subscriptions] a.nav-link')
   await expect(subscriptions).toHaveAttribute('href', '#/subscriptions')
