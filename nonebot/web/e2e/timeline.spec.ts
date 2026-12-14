@@ -114,6 +114,7 @@ test('renders items, applies filters, and paginates without duplicates', async (
     id: 'game-2',
     title: '游戏活动二',
     raw_id: 'evt-2',
+    url: 'https://example.com/game-event/evt-2',
     starts_at: '2026-12-01T10:00:00+08:00',
     ends_at: '2026-12-02T23:59:00+08:00',
     sort_at: '2026-12-01T10:00:00+08:00',
@@ -166,6 +167,7 @@ test('renders items, applies filters, and paginates without duplicates', async (
     'href',
     'https://space.bilibili.com/1',
   )
+  await expect(bili.locator('[data-test=timeline-source-unavailable]')).toHaveCount(0)
 
   const article = bili.locator('[data-test=timeline-link]')
   await expect(article).toHaveAttribute('href', 'https://www.bilibili.com/opus/1')
@@ -180,8 +182,12 @@ test('renders items, applies filters, and paginates without duplicates', async (
   await expect(event.locator('[data-test=timeline-time]')).not.toContainText('发布')
   await expect(event.locator('[data-test=timeline-session]')).toHaveCount(2)
   await expect(event.locator('[data-test=timeline-delivery]')).toContainText('待投递')
+  await expect(event.locator('[data-test=timeline-account-link]')).toHaveAttribute(
+    'href',
+    'https://example.com/game-account',
+  )
   await expect(event.locator('[data-test=timeline-source-unavailable]')).toHaveText(
-    '来源不可用',
+    '原文不可用',
   )
   await expect(event.locator('[data-test=timeline-link]')).toHaveCount(0)
 
@@ -217,6 +223,18 @@ test('renders items, applies filters, and paginates without duplicates', async (
   await page.locator('[data-test=timeline-more]').click()
   await expect.poll(() => requests.length).toBeGreaterThan(beforeMore)
   await expect(page.locator('[data-test=timeline-item]')).toHaveCount(4)
+
+  const loadedEvent = page.locator('[data-test=timeline-item]').nth(3)
+  await expect(loadedEvent.locator('[data-test=timeline-title]')).toContainText('游戏活动二')
+  await expect(loadedEvent.locator('[data-test=timeline-account-link]')).toHaveAttribute(
+    'href',
+    'https://example.com/game-account',
+  )
+  await expect(loadedEvent.locator('[data-test=timeline-link]')).toHaveAttribute(
+    'href',
+    'https://example.com/game-event/evt-2',
+  )
+  await expect(loadedEvent.locator('[data-test=timeline-source-unavailable]')).toHaveCount(0)
 
   const more = requests[requests.length - 1]
   expect(more.searchParams.get('cursor')).toBe('cursor-2')

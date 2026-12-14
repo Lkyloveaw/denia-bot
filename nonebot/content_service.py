@@ -418,7 +418,9 @@ def _game_items(
                 continue
             mapped = accounts.get(game_id) or []
             mapped_url = mapped[0]['space_url'] if len(mapped) == 1 else None
-            url = _safe_url(event.get('url')) or mapped_url
+            # The verified mapping only supplies the account homepage; a URL on
+            # the event itself is the sole possible original-content link.
+            url = _safe_url(event.get('url'))
             session_list = sorted(sessions.get(game_id, ()))
             record = records.get(raw_id)
             if record is not None:

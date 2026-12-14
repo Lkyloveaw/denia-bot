@@ -434,7 +434,7 @@ onBeforeUnmount(() => {
             class="source-unavailable"
             data-test="timeline-source-unavailable"
           >
-            来源不可用
+            {{ safeUrl(item.account_url) ? '原文不可用' : '来源不可用' }}
           </p>
           <p v-if="item.excerpt" class="timeline-excerpt" data-test="timeline-excerpt">
             {{ item.excerpt }}

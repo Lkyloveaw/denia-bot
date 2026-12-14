@@ -181,7 +181,7 @@ def test_game_event_across_two_sessions_is_one_item(tmp_path):
     assert item['account_url'] == 'https://space.bilibili.com/1340190821'
 
 
-def test_verified_mapping_marks_official_and_supplies_event_url(tmp_path):
+def test_verified_mapping_marks_official_without_inventing_event_url(tmp_path):
     root = tmp_path / 'data'
     scope = ('1000', 'group', '12345')
     seed_bilibili(
@@ -207,7 +207,7 @@ def test_verified_mapping_marks_official_and_supplies_event_url(tmp_path):
     event = next(item for item in items if item['source'] == 'game_event')
     assert event['official'] is True
     assert event['account_url'] == 'https://space.bilibili.com/401742377'
-    assert event['url'] == 'https://space.bilibili.com/401742377'
+    assert event['url'] is None
 
 
 def test_filters_cursor_pagination_has_no_duplicates_or_gaps(tmp_path):
@@ -375,6 +375,23 @@ def test_unsafe_event_url_is_rejected_without_mapping(tmp_path):
         [snapshot('ba-global', [game_event_logic.event_record(
             'ba-global', '国际服活动', NOW, NOW + 100, identity='global-1',
             url='javascript:alert(1)',
+        )])],
+    )
+
+    item = content_service.timeline(data_dir=root, now=NOW)['items'][0]
+    assert item['url'] is None
+    assert item['account_url'] is None
+    assert item['official'] is False
+
+
+def test_event_without_url_or_mapping_has_no_source_or_account_link(tmp_path):
+    root = tmp_path / 'data'
+    seed_game_events(
+        root,
+        [{'bot_id': '1000', 'kind': 'group', 'target_id': '12345',
+          'games': ['ba-global']}],
+        [snapshot('ba-global', [game_event_logic.event_record(
+            'ba-global', '国际服活动', NOW, NOW + 100, identity='global-2',
         )])],
     )
 
