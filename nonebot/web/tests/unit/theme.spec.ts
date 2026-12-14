@@ -22,10 +22,11 @@ const skins = [
   'scandi',
   'liquid',
   'academia',
+  'winui',
 ] as const
 
 describe('theme contract', () => {
-  it('has all 12 skins with required tokens in light and dark', () => {
+  it('has all 13 skins with required tokens in light and dark', () => {
     const required = JSON.parse(readFileSync('src/design/theme-contract.json', 'utf8')) as string[]
     expect(SKINS.map((skin) => skin.id)).toEqual([...skins])
     for (const skin of skins) {

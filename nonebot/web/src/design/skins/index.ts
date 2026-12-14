@@ -11,6 +11,7 @@ export const SKINS = [
   { id: 'scandi', label: '北欧极简' },
   { id: 'liquid', label: '液态玻璃' },
   { id: 'academia', label: '暗黑学院' },
+  { id: 'winui', label: 'WinUI 云母' },
 ] as const
 
 export type ThemeId = (typeof SKINS)[number]['id']
