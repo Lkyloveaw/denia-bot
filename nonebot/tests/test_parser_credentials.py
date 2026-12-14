@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import media_parser.core.cookie as cookie_module
 import parser_credentials
 import parser_settings
 from media_parser.core.cookie import CookieJar
@@ -269,6 +270,8 @@ class NetscapeCookieFileTest(unittest.TestCase):
         ):
             result = parser_credentials.save_platform_cookies('xhs', raw)
             self.assertEqual(result['count'], 2)
+            self.assertEqual(result['earliest_expiry'], far)
+            self.assertIn(time.strftime('%Y-%m-%d', time.localtime(far)), result['message'])
             self.assertTrue(result['secrets']['xhs.cookies'])
             self.assertNotIn('secret-xhs', result['message'])
 
@@ -349,6 +352,208 @@ class NetscapeCookieFileTest(unittest.TestCase):
             BaseParser.refresh_cookies(parser)
             self.assertEqual(parser.headers['cookie'], 'web_session=new')
             self.assertEqual(parser.ios_headers['cookie'], 'web_session=new')
+
+
+class CookieReceiptTest(unittest.TestCase):
+    @staticmethod
+    def _row(expires: int, name: str = 'SESSDATA', value: str = 'sess-value'):
+        from media_parser.core.cookie import NetscapeCookie
+
+        return NetscapeCookie(
+            domain='.bilibili.com',
+            include_subdomains=True,
+            path='/',
+            secure=True,
+            expires=expires,
+            name=name,
+            value=value,
+        )
+
+    def test_receipt_counts_session_cookies_without_expiry(self):
+        self.assertEqual(parser_credentials.cookie_receipt([]), (0, None))
+        self.assertEqual(
+            parser_credentials.cookie_receipt(
+                [self._row(0, 'SESSDATA'), self._row(0, 'bili_jct')]
+            ),
+            (2, None),
+        )
+
+    def test_receipt_reports_earliest_non_zero_expiry(self):
+        far = int(time.time()) + 86400
+        later = far + 86400
+        self.assertEqual(
+            parser_credentials.cookie_receipt(
+                [self._row(later, 'SESSDATA'), self._row(far, 'bili_jct')]
+            ),
+            (2, far),
+        )
+
+
+class BilibiliReceiptTest(unittest.TestCase):
+    @staticmethod
+    def _netscape_file(first_expiry: int, second_expiry: int) -> str:
+        return (
+            '# Netscape HTTP Cookie File\n'
+            f'#HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t{first_expiry}\tSESSDATA\tsess-value\n'
+            f'.bilibili.com\tTRUE\t/\tFALSE\t{second_expiry}\tbili_jct\tjct-value\n'
+            '.bilibili.com\tTRUE\t/\tFALSE\t0\tDedeUserID\t123456\n'
+        )
+
+    def test_netscape_import_reports_count_and_earliest(self):
+        far = int(time.time()) + 86400
+        later = far + 86400
+        raw = self._netscape_file(far, later)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            parser_settings, 'PATH', Path(tmp) / 'config.json'
+        ), patch.object(parser_credentials, 'write_bilibili_credential'):
+            result = parser_credentials.save_bilibili_cookies(
+                parser_credentials.parse_cookie_input(raw),
+                rows=parser_credentials.parse_bilibili_cookie_rows(raw),
+            )
+        self.assertEqual(result['platform'], 'bilibili')
+        self.assertEqual(result['count'], 3)
+        self.assertEqual(result['earliest_expiry'], far)
+        expected_date = time.strftime('%Y-%m-%d', time.localtime(far))
+        self.assertEqual(
+            result['message'],
+            f'B 站 Cookie 已导入（3 条，最早到期 {expected_date}）',
+        )
+        self.assertTrue(result['cookie_file_written'])
+        self.assertTrue(result['credential_written'])
+        self.assertNotIn('sess-value', result['message'])
+        self.assertNotIn('jct-value', result['message'])
+
+    def test_header_import_counts_rows_without_expiry(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            parser_settings, 'PATH', Path(tmp) / 'config.json'
+        ), patch.object(parser_credentials, 'write_bilibili_credential'):
+            result = parser_credentials.save_bilibili_cookies(
+                {'SESSDATA': 'sess', 'bili_jct': 'jct'}
+            )
+        self.assertEqual(result['count'], 2)
+        self.assertIsNone(result['earliest_expiry'])
+        self.assertEqual(result['message'], 'B 站 Cookie 已导入（2 条）')
+        self.assertNotIn('最早到期', result['message'])
+
+    def test_partial_file_failure_keeps_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            parser_settings, 'PATH', Path(tmp) / 'config.json'
+        ), patch.object(
+            parser_credentials, 'write_bilibili_credential'
+        ), patch.object(
+            parser_credentials,
+            'write_platform_cookie_file',
+            side_effect=OSError('disk'),
+        ):
+            result = parser_credentials.save_bilibili_cookies(
+                {'SESSDATA': 'sess', 'bili_jct': 'jct'}
+            )
+        self.assertFalse(result['cookie_file_written'])
+        self.assertTrue(result['credential_written'])
+        self.assertEqual(result['count'], 2)
+        self.assertIsNone(result['earliest_expiry'])
+        self.assertIn('Cookie 文件写入失败', result['message'])
+
+    def test_credential_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            parser_settings, 'PATH', Path(tmp) / 'config.json'
+        ), patch.object(
+            parser_credentials,
+            'write_bilibili_credential',
+            side_effect=RuntimeError('boom'),
+        ):
+            result = parser_credentials.save_bilibili_cookies(
+                {'SESSDATA': 'sess', 'bili_jct': 'jct'}
+            )
+        self.assertFalse(result['credential_written'])
+        self.assertTrue(result['cookie_file_written'])
+        self.assertEqual(result['count'], 2)
+        self.assertIn('登录态文件写入失败', result['message'])
+
+    def test_generic_partial_file_failure_keeps_receipt(self):
+        far = int(time.time()) + 86400
+        raw = (
+            '# Netscape HTTP Cookie File\n'
+            f'.xiaohongshu.com\tTRUE\t/\tFALSE\t{far}\tweb_session\tsecret-xhs\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            parser_settings, 'PATH', Path(tmp) / 'config.json'
+        ), patch.object(
+            parser_credentials,
+            'write_platform_cookie_file',
+            side_effect=OSError('disk'),
+        ):
+            result = parser_credentials.save_platform_cookies('xhs', raw)
+        self.assertFalse(result['file_written'])
+        self.assertEqual(result['count'], 1)
+        self.assertEqual(result['earliest_expiry'], far)
+        self.assertIn('Cookie 文件写入失败', result['message'])
+        self.assertNotIn('secret-xhs', result['message'])
+
+    def test_invalid_input_preserves_old_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            parser_settings, 'PATH', Path(tmp) / 'config.json'
+        ):
+            parser_credentials.save_platform_config(
+                'bilibili', 'SESSDATA=old; bili_jct=old-jct'
+            )
+            before = {
+                item['__template_key']: item
+                for item in parser_settings.load()['parsers_template']
+            }['bilibili']['cookies']
+            raw = (
+                '# Netscape HTTP Cookie File\n'
+                '.example.com\tTRUE\t/\tFALSE\t0\tweb_session\tnope\n'
+            )
+            with self.assertRaises(ValueError):
+                parser_credentials.save_platform_cookies('xhs', raw)
+            after = {
+                item['__template_key']: item
+                for item in parser_settings.load()['parsers_template']
+            }['bilibili']['cookies']
+            self.assertEqual(before, after)
+            self.assertIn('SESSDATA=old', after)
+
+
+class CookieLogSecurityTest(unittest.TestCase):
+    def test_cookie_values_are_not_logged(self):
+        secret = 'super-secret-cookie-value'
+        with tempfile.TemporaryDirectory() as tmp:
+            jar = CookieJar(
+                SimpleNamespace(cookie_dir=Path(tmp)),
+                SimpleNamespace(name='bilibili', cookies=''),
+                'bilibili.com',
+            )
+            with patch.object(cookie_module.logger, 'debug') as debug:
+                jar.update_from_response([f'SESSDATA={secret}; Path=/; Secure'])
+        output = '\n'.join(
+            ' '.join(str(part) for part in call.args)
+            for call in debug.call_args_list
+        )
+        self.assertNotIn(secret, output)
+        self.assertIn('SESSDATA', output)
+        self.assertIn('domain=', output)
+
+    def test_log_masker_hides_cookie_shapes(self):
+        from log_viewer import mask_secrets
+
+        lines = (
+            'Cookie 更新: SESSDATA (domain=.bilibili.com, path=/) '
+            'old_value=secret-old new_value=secret-new secure=True expires=0',
+            '当前 cookies_str: SESSDATA=secret-header; bili_jct=secret-jct',
+            'Cookie 新增: SESSDATA (domain=.bilibili.com, path=/) '
+            'value=secret-value secure=True expires=0',
+        )
+        for line, secret in zip(
+            lines,
+            ('secret-old', 'secret-header', 'secret-value'),
+            strict=True,
+        ):
+            with self.subTest(line=line):
+                masked = mask_secrets(line)
+                self.assertNotIn(secret, masked)
+                self.assertNotIn('secret-new', masked)
+                self.assertNotIn('secret-jct', masked)
 
 
 if __name__ == '__main__':

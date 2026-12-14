@@ -26,6 +26,7 @@ from ..data import (
 )
 from ..download import Downloader
 from ..exception import ParseException, RedirectException
+from ..proxy import select_proxy
 
 T = TypeVar("T", bound="BaseParser")
 HandlerFunc = Callable[[T, Match[str]], Coroutine[Any, Any, ParseResult]]
@@ -82,9 +83,14 @@ class BaseParser:
             parser_cfg: ParserItem = getattr(
                 self.cfg.parser, self.__class__.platform.name
             )
-            return self.cfg.proxy if parser_cfg.use_proxy else None
         except AttributeError:
             return None
+        return select_proxy(
+            enabled=getattr(parser_cfg, "enable", True) is True,
+            use_proxy=getattr(parser_cfg, "use_proxy", False),
+            platform_proxy=getattr(parser_cfg, "proxy", None),
+            general_proxy=getattr(self.cfg, "proxy", None),
+        ).url
 
     def __init_subclass__(cls, **kwargs):
         """自动注册子类到 _registry"""

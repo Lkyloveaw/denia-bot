@@ -279,9 +279,49 @@ test('search page returns results and opens provenance', async ({ page }) => {
   expect(pageErrors).toEqual([])
 })
 
-test('parsers page renders platform credentials and proxy rules', async ({ page }) => {
+test('parsers page renders platform proxies and disabled OAuth', async ({ page }) => {
   const pageErrors = collectPageErrors(page)
-  await mockApis(page, async (route, path) => {
+  let savedProxyBody: Record<string, unknown> | null = null
+  const proxyPayload = {
+    version: 'v1',
+    supported: { general_proxy: true, platform_proxy: true },
+    platform_proxy: { supported: true },
+    effective_priority: ['platform_proxy', 'general_proxy', 'direct'],
+    rules: [
+      {
+        priority: 1,
+        source: 'platform_proxy',
+        supported: true,
+        detail: '平台独立代理优先',
+      },
+      {
+        priority: 2,
+        source: 'general_proxy',
+        supported: true,
+        detail: '回退通用代理',
+      },
+      {
+        priority: 3,
+        source: 'direct',
+        supported: true,
+        detail: '兜底直连',
+      },
+    ],
+    general: { configured: true, valid: true, scheme: 'http', masked: 'http://***' },
+    platforms: {
+      bilibili: {
+        use_proxy: false,
+        proxy_configured: true,
+        proxy_valid: true,
+        proxy_masked: 'http://***',
+        effective: 'direct',
+        effective_priority: 3,
+        source: 'direct',
+        reason: '平台未启用代理，直连',
+      },
+    },
+  }
+  await mockApis(page, async (route, path, method) => {
     if (path === '/api/parser') {
       await route.fulfill({
         json: {
@@ -291,17 +331,17 @@ test('parsers page renders platform credentials and proxy rules', async ({ page 
               templates: {
                 bilibili: {
                   name: 'Bilibili解析器',
-                  items: { cookies: {}, use_proxy: {} },
+                  items: { cookies: {}, use_proxy: {}, proxy: {} },
                 },
                 xhs: { name: '小红书解析器', items: { cookies: {} } },
               },
             },
           },
           platforms: {
-            bilibili: { enable: true, use_proxy: false },
+            bilibili: { enable: true, use_proxy: false, proxy: '' },
             xhs: { enable: false },
           },
-          secrets: { 'bilibili.cookies': true },
+          secrets: { 'bilibili.cookies': true, 'bilibili.proxy': true },
           summary: { enabled: 1, total: 2 },
         },
       })
@@ -319,30 +359,13 @@ test('parsers page renders platform credentials and proxy rules', async ({ page 
       })
       return true
     }
+    if (path === '/api/parser/proxy' && method === 'POST') {
+      savedProxyBody = route.request().postDataJSON() as Record<string, unknown>
+      await route.fulfill({ json: { ok: true, version: 'v1', proxy: proxyPayload } })
+      return true
+    }
     if (path === '/api/parser/proxy') {
-      await route.fulfill({
-        json: {
-          version: 'v1',
-          general: {
-            configured: true,
-            valid: true,
-            scheme: 'http',
-            masked: 'http://127.0.0.1:7890',
-          },
-          platform_proxy: { supported: false, reason: '平台代理由解析器配置控制' },
-          rules: [
-            {
-              priority: 1,
-              source: 'general',
-              supported: true,
-              detail: '通用代理优先',
-            },
-          ],
-          platforms: {
-            bilibili: { use_proxy: false, effective: 'direct', reason: '' },
-          },
-        },
-      })
+      await route.fulfill({ json: proxyPayload })
       return true
     }
     return false
@@ -362,6 +385,33 @@ test('parsers page renders platform credentials and proxy rules', async ({ page 
   await expect(page.locator('[data-test=parser-credential-status]')).toContainText(
     '平台未启用',
   )
+
   await expect(page.locator('[data-test=parser-proxy-general]')).toBeVisible()
+  await expect(page.locator('[data-test=parser-proxy-rule-platform_proxy]')).toContainText(
+    '平台独立代理',
+  )
+  await expect(
+    page.locator('[data-test=parser-proxy-platform-masked-bilibili]'),
+  ).toContainText('http://***')
+  await expect(
+    page.locator('[data-test=parser-proxy-platform-url-bilibili]'),
+  ).toHaveAttribute('type', 'password')
+
+  await page
+    .locator('[data-test=parser-proxy-platform-url-bilibili]')
+    .fill('http://platform-proxy.internal:8080')
+  await page.locator('[data-test=parser-proxy-save]').click()
+  await expect.poll(() => savedProxyBody).not.toBeNull()
+  expect(savedProxyBody).toEqual({
+    version: 'v1',
+    platform_proxy: { bilibili: { proxy: 'http://platform-proxy.internal:8080' } },
+  })
+  await expect(page.locator('body')).not.toContainText('platform-proxy.internal')
+  await expect(page.locator('body')).not.toContainText('http://127.0.0.1:7890')
+
+  await expect(page.locator('[data-test=parser-oauth-status]')).toContainText(
+    '未配置 OAuth 登录',
+  )
+  await expect(page.locator('[data-test=parser-oauth-disabled]')).toBeDisabled()
   expect(pageErrors).toEqual([])
 })

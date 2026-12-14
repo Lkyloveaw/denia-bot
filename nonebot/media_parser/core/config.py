@@ -176,6 +176,7 @@ class ParserItem(ConfigNode):
     __template_key: str
     enable: bool
     use_proxy: bool
+    proxy: str | None
     cookies: str | None
     show_body_text: bool | None
     use_original_image: bool | None

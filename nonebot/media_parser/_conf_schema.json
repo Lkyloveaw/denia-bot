@@ -154,6 +154,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填",
@@ -228,6 +234,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填",
@@ -249,6 +261,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填",
@@ -269,6 +287,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "qzone_credential_source": {
                         "description": "QQ空间登录态来源",
@@ -333,6 +357,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "腾讯元宝 Cookie",
                         "hint": "解析视频号视频必填：登录 yuanbao.tencent.com 后复制其 Cookie 粘贴于此（借元宝登录态换取视频直链）",
@@ -353,6 +383,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "cookies": {
                         "description": "Cookies",
@@ -375,6 +411,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填, 小红书部分链接解析有水印, 填充Cookies可去除水印",
@@ -395,6 +437,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "cookies": {
                         "description": "Cookies",
@@ -446,6 +494,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "必填! 否则无法解析知乎内容",
@@ -466,6 +520,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": true
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "cookies": {
                         "description": "Cookies",
@@ -488,6 +548,12 @@
                         "type": "bool",
                         "default": true
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "必填! 同时注意油管Cookie有效期较短",
@@ -508,6 +574,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": true
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "cookies": {
                         "description": "Cookies",
@@ -530,6 +602,12 @@
                         "type": "bool",
                         "default": true
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填",
@@ -550,6 +628,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "cookies": {
                         "description": "Cookies",
@@ -572,6 +656,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填",
@@ -593,6 +683,12 @@
                         "type": "bool",
                         "default": false
                     },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
+                    },
                     "cookies": {
                         "description": "Cookies",
                         "hint": "选填",
@@ -613,6 +709,12 @@
                         "description": "使用代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "cookies": {
                         "description": "Cookies",
@@ -648,6 +750,12 @@
                         "hint": "仅对获取视频元信息（标题/封面等）生效，访问 Metube API 不走代理",
                         "type": "bool",
                         "default": false
+                    },
+                    "proxy": {
+                        "description": "平台独立代理",
+                        "hint": "选填：该平台专用代理地址，优先于通用代理；留空时回退通用代理。支持 http / https，未安装 aiohttp-socks 时不支持 SOCKS。",
+                        "type": "string",
+                        "default": ""
                     },
                     "metube_url": {
                         "description": "Metube 服务地址",

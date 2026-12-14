@@ -119,6 +119,16 @@ def _platform_domains(platform: str) -> tuple[str, ...]:
     return domains
 
 
+def cookie_receipt(rows: list[NetscapeCookie]) -> tuple[int, int | None]:
+    """Return ``(count, earliest_expiry)`` for an imported cookie set.
+
+    Session cookies (``expires == 0``) are counted but do not contribute an
+    expiry; if every row is session-only the earliest expiry is ``None``.
+    """
+    expirations = sorted(row.expires for row in rows if row.expires)
+    return len(rows), (expirations[0] if expirations else None)
+
+
 def _domain_matches(domain: str, base: str) -> bool:
     value = domain.strip().lower().lstrip('.')
     root = base.strip().lower().lstrip('.')
@@ -360,12 +370,16 @@ def save_bilibili_cookies(
 ) -> dict:
     """Paste/JSON/Netscape import: save config, cookie file, then login state."""
     public = save_bilibili_config(cookies)
-    message = 'B 站 Cookie 已导入'
     if rows is None:
         rows = _rows_from_cookie_mapping(
             {name: cookies[name] for name in BILI_KEYS if cookies.get(name)},
             'bilibili',
         )
+    count, earliest = cookie_receipt(rows)
+    message = f'{_platform_label("bilibili")} Cookie 已导入（{count} 条'
+    if earliest:
+        message += f'，最早到期 {time.strftime("%Y-%m-%d", time.localtime(earliest))}'
+    message += '）'
     cookie_file_written = True
     try:
         write_platform_cookie_file('bilibili', rows)
@@ -380,8 +394,11 @@ def save_bilibili_cookies(
         message += f'；登录态文件写入失败：{e}'
     return {
         'ok': True,
+        'platform': 'bilibili',
         'version': public['version'],
         'secrets': public['secrets'],
+        'count': count,
+        'earliest_expiry': earliest,
         'cookie_file_written': cookie_file_written,
         'credential_written': credential_written,
         'message': message,
@@ -482,9 +499,8 @@ def save_platform_cookies(platform: str, raw: str) -> dict:
     public = save_platform_config(platform, header)
 
     label = _platform_label(platform)
-    expirations = sorted(row.expires for row in rows if row.expires)
-    earliest = expirations[0] if expirations else None
-    message = f'{label} Cookie 已导入（{len(rows)} 条'
+    count, earliest = cookie_receipt(rows)
+    message = f'{label} Cookie 已导入（{count} 条'
     if earliest:
         message += f'，最早到期 {time.strftime("%Y-%m-%d", time.localtime(earliest))}'
     message += '）'
@@ -501,7 +517,7 @@ def save_platform_cookies(platform: str, raw: str) -> dict:
         'platform': platform,
         'version': public['version'],
         'secrets': public['secrets'],
-        'count': len(rows),
+        'count': count,
         'earliest_expiry': earliest,
         'file_written': file_written,
         'message': message,

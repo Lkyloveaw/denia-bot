@@ -9,13 +9,15 @@ Nothing here rewrites those flows:
   is used; cookies that match no known platform are reported as ``unknown``
   instead of guessing.
 * ``GET/POST /api/parser/proxy`` exposes the proxy priority model the parser
-  actually implements: an optional per-platform ``use_proxy`` switch plus one
-  shared ``proxy`` URL. The parser has no per-platform proxy URL field, so
-  that higher-priority rule is reported as explicitly unsupported.
+  actually implements: an optional per-platform proxy URL, an optional
+  per-platform ``use_proxy`` switch, and one shared general proxy URL.  The
+  shared selector in ``media_parser.core.proxy`` picks the winner so the panel
+  and the bot can never disagree.
 * ``GET /api/parser/oauth`` documents that no OAuth provider is configured in
   this repository. It never starts a fake OAuth flow.
 
-Responses never contain cookie values, tokens, or the proxy URL itself.
+Responses never contain cookie values, tokens, or proxy URLs themselves; the
+panel only returns scheme-level masks such as ``http://***``.
 """
 
 from __future__ import annotations
@@ -23,7 +25,6 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from importlib.util import find_spec
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
@@ -31,15 +32,9 @@ from fastapi import HTTPException, Request
 import parser_credentials
 import parser_settings
 from media_parser.core.cookie import is_netscape_cookie_file, parse_netscape_cookie_line
+from media_parser.core.proxy import mask_proxy_url, select_proxy, validate_proxy_url
 
 MAX_DETECT_BYTES = parser_credentials.MAX_INPUT  # 32 KiB, same limit as cookie import
-MAX_PROXY_URL = 2048
-PROXY_SCHEMES = ('http', 'https')
-_SOCKS_SCHEMES = ('socks4', 'socks4a', 'socks5', 'socks5h')
-_PLATFORM_PROXY_REASON = (
-    '解析器只有通用 proxy 地址与各平台 use_proxy 开关，'
-    '不支持平台独立代理地址；该优先级按不可用处理'
-)
 _OAUTH_REASON = '未配置 OAuth provider；当前仅支持扫码登录与 cookies.txt 导入'
 _FALLBACK_LABELS = {
     'acfun': 'A 站',
@@ -162,68 +157,25 @@ def detect_platform(text: str) -> dict:
     return result
 
 
-def _socks_available() -> bool:
-    """aiohttp needs aiohttp-socks before socks5:// proxy URLs work."""
+def _stored_text(value) -> str:
+    return value.strip() if isinstance(value, str) else ''
+
+
+def _proxy_validity(raw: str) -> bool | None:
+    if not raw:
+        return None
     try:
-        return find_spec('aiohttp_socks') is not None
-    except (ImportError, ValueError):
+        validate_proxy_url(raw)
+    except ValueError:
         return False
-
-
-def _validate_proxy_url(raw) -> str:
-    if not isinstance(raw, str):
-        raise ValueError('代理地址必须是字符串')
-    text = raw.strip()
-    if not text:
-        raise ValueError('代理地址不能为空')
-    if len(text) > MAX_PROXY_URL:
-        raise ValueError('代理地址过长')
-    if any(ord(ch) < 0x20 or ch.isspace() for ch in text):
-        raise ValueError('代理地址不能包含空白或控制字符')
-    if '\\' in text:
-        raise ValueError('代理地址格式无效')
-    try:
-        parts = urlsplit(text)
-    except ValueError as exc:
-        raise ValueError('代理地址格式无效') from exc
-    scheme = parts.scheme.lower()
-    if scheme in _SOCKS_SCHEMES:
-        if not _socks_available():
-            raise ValueError('当前部署未安装 SOCKS 代理支持，仅支持 http / https 代理')
-    elif scheme not in PROXY_SCHEMES:
-        raise ValueError('代理地址仅支持 http / https 协议')
-    if not parts.hostname:
-        raise ValueError('代理地址缺少主机名')
-    try:
-        port = parts.port
-    except ValueError as exc:
-        raise ValueError('代理地址端口无效') from exc
-    if port is not None and not 1 <= port <= 65535:
-        raise ValueError('代理地址端口须在 1-65535 之间')
-    if parts.query or parts.fragment:
-        raise ValueError('代理地址不能包含查询参数或片段')
-    if parts.path not in ('', '/'):
-        raise ValueError('代理地址不能包含路径')
-    return text
-
-
-def _masked_proxy(proxy: str, valid: bool) -> str:
-    if not proxy or not valid:
-        return ''
-    return f'{urlsplit(proxy).scheme.lower()}://***'
+    return True
 
 
 def proxy_model() -> dict:
-    """Return the explicit proxy priority model without echoing the URL."""
+    """Return the proxy priority model without echoing any raw URL."""
     data = parser_settings.load()
-    raw_proxy = data.get('proxy')
-    proxy = raw_proxy.strip() if isinstance(raw_proxy, str) else ''
-    valid = True
-    if proxy:
-        try:
-            _validate_proxy_url(proxy)
-        except ValueError:
-            valid = False
+    proxy = _stored_text(data.get('proxy'))
+    general_valid = _proxy_validity(proxy)
 
     definitions = parser_settings.schema()
     templates = definitions.get('parsers_template', {}).get('templates', {})
@@ -233,57 +185,74 @@ def proxy_model() -> dict:
         if isinstance(entry, dict)
     }
     platforms = {}
+    any_platform_proxy = False
+    platform_proxy_invalid = False
     for name, spec in templates.items():
         if 'use_proxy' not in (spec.get('items') or {}):
             continue
-        use_proxy = bool((entries.get(name) or {}).get('use_proxy'))
-        if not use_proxy:
-            effective, reason = 'direct', '平台未启用代理，直连'
-        elif not proxy:
-            effective, reason = 'direct', '平台已启用代理，但未配置通用代理地址，解析器将直连'
-        elif not valid:
-            effective, reason = 'proxy', '通用代理地址格式无效，使用代理的请求可能失败'
-        else:
-            effective, reason = 'proxy', '使用通用代理'
+        entry = entries.get(name) or {}
+        use_proxy = entry.get('use_proxy') is True
+        platform_proxy = _stored_text(entry.get('proxy'))
+        platform_valid = _proxy_validity(platform_proxy)
+        if platform_proxy:
+            any_platform_proxy = True
+            if platform_valid is False:
+                platform_proxy_invalid = True
+        selection = select_proxy(
+            enabled=entry.get('enable') is True,
+            use_proxy=use_proxy,
+            platform_proxy=platform_proxy,
+            general_proxy=proxy,
+        )
         platforms[name] = {
             'use_proxy': use_proxy,
-            'effective': effective,
-            'effective_priority': 2 if effective == 'proxy' else 3,
-            'reason': reason,
+            'proxy_configured': bool(platform_proxy),
+            'proxy_valid': platform_valid,
+            'proxy_masked': mask_proxy_url(platform_proxy),
+            'effective': selection.effective,
+            'effective_priority': selection.priority,
+            'source': selection.source,
+            'reason': selection.reason,
         }
 
     return {
         'version': parser_settings.version(data),
-        'supported': {'general_proxy': True, 'platform_proxy': False},
-        'platform_proxy': {'supported': False, 'reason': _PLATFORM_PROXY_REASON},
+        'supported': {'general_proxy': True, 'platform_proxy': True},
+        'platform_proxy': {'supported': True},
         'effective_priority': ['platform_proxy', 'general_proxy', 'direct'],
         'rules': [
             {
                 'priority': 1,
                 'source': 'platform_proxy',
-                'supported': False,
-                'detail': _PLATFORM_PROXY_REASON,
+                'supported': True,
+                'configured': any_platform_proxy,
+                'valid': (
+                    False
+                    if platform_proxy_invalid
+                    else (True if any_platform_proxy else None)
+                ),
+                'detail': '平台独立代理已配置且 use_proxy 开启时优先使用',
             },
             {
                 'priority': 2,
                 'source': 'general_proxy',
                 'supported': True,
                 'configured': bool(proxy),
-                'valid': valid if proxy else None,
-                'detail': '平台 use_proxy 开启且通用代理已配置时使用通用代理',
+                'valid': general_valid,
+                'detail': '平台独立代理未配置或无效时使用通用代理',
             },
             {
                 'priority': 3,
                 'source': 'direct',
                 'supported': True,
-                'detail': '未启用平台代理或未配置通用代理时直连',
+                'detail': '未启用平台代理、代理地址无效或未配置代理时直连',
             },
         ],
         'general': {
             'configured': bool(proxy),
-            'valid': valid if proxy else None,
-            'scheme': urlsplit(proxy).scheme.lower() if proxy and valid else '',
-            'masked': _masked_proxy(proxy, valid),
+            'valid': general_valid,
+            'scheme': urlsplit(proxy).scheme.lower() if proxy and general_valid else '',
+            'masked': mask_proxy_url(proxy),
         },
         'platforms': platforms,
     }
@@ -344,9 +313,7 @@ def register(app, *, authorized, mutate):
             raise HTTPException(400, '请求格式无效')
         if not isinstance(body, dict):
             raise HTTPException(400, '请求格式无效')
-        if 'platform_proxy' in body:
-            raise HTTPException(400, _PLATFORM_PROXY_REASON)
-        unknown = set(body) - {'version', 'proxy', 'clear_proxy', 'use_proxy'}
+        unknown = set(body) - {'version', 'proxy', 'clear_proxy', 'use_proxy', 'platform_proxy'}
         if unknown:
             raise HTTPException(400, '未知的代理设置')
 
@@ -365,38 +332,78 @@ def register(app, *, authorized, mutate):
         general = {}
         if proxy:
             try:
-                general['proxy'] = _validate_proxy_url(proxy)
+                general['proxy'] = validate_proxy_url(proxy)
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
 
+        try:
+            templates = (
+                parser_settings.schema()
+                .get('parsers_template', {})
+                .get('templates', {})
+            )
+        except (OSError, ValueError, KeyError):
+            raise HTTPException(503, '解析器配置无法读取')
+
         platforms = {}
+        cleared = ['proxy'] if clear else []
+
+        def platform_items(name) -> dict:
+            return (templates.get(name) or {}).get('items') or {}
+
         use_proxy = body.get('use_proxy')
         if use_proxy is not None:
             if not isinstance(use_proxy, dict):
                 raise HTTPException(400, '平台代理设置格式无效')
-            try:
-                templates = (
-                    parser_settings.schema()
-                    .get('parsers_template', {})
-                    .get('templates', {})
-                )
-            except (OSError, ValueError, KeyError):
-                raise HTTPException(503, '解析器配置无法读取')
             for name, value in use_proxy.items():
-                items = (templates.get(name) or {}).get('items') or {}
-                if not isinstance(name, str) or 'use_proxy' not in items:
+                if not isinstance(name, str) or 'use_proxy' not in platform_items(name):
                     raise HTTPException(400, '该平台不支持代理开关')
                 if type(value) is not bool:
                     raise HTTPException(400, '平台代理开关必须是布尔值')
-                platforms[name] = {'use_proxy': value}
-        if not general and not platforms and not clear:
+                platforms.setdefault(name, {})['use_proxy'] = value
+
+        platform_proxy = body.get('platform_proxy')
+        if platform_proxy is not None:
+            if not isinstance(platform_proxy, dict):
+                raise HTTPException(400, '平台独立代理设置格式无效')
+            for name, value in platform_proxy.items():
+                if not isinstance(name, str) or name not in templates:
+                    raise HTTPException(400, '该平台不支持平台独立代理')
+                if 'proxy' not in platform_items(name):
+                    raise HTTPException(400, '该平台不支持平台独立代理')
+                if not isinstance(value, dict):
+                    raise HTTPException(400, '平台独立代理设置格式无效')
+                fields = set(value)
+                if fields - {'proxy', 'clear'}:
+                    raise HTTPException(400, '未知的平台代理设置')
+                clear_platform = value.get('clear', False)
+                if type(clear_platform) is not bool:
+                    raise HTTPException(400, '清除平台代理开关无效')
+                raw = value.get('proxy')
+                if raw is not None and not isinstance(raw, str):
+                    raise HTTPException(400, '代理地址必须是字符串')
+                raw = raw.strip() if isinstance(raw, str) else ''
+                if clear_platform and raw:
+                    raise HTTPException(400, '不能同时填写平台代理地址和清除平台代理')
+                if raw:
+                    try:
+                        url = validate_proxy_url(raw)
+                    except ValueError as exc:
+                        raise HTTPException(400, str(exc)) from exc
+                    platforms.setdefault(name, {})['proxy'] = url
+                elif clear_platform:
+                    cleared.append(f'{name}.proxy')
+                else:
+                    raise HTTPException(400, '没有可保存的平台代理修改')
+
+        if not general and not platforms and not cleared:
             raise HTTPException(400, '没有可保存的代理修改')
 
         payload = {
             'version': version,
             'general': general,
             'platforms': platforms,
-            'clear_secrets': ['proxy'] if clear else [],
+            'clear_secrets': list(dict.fromkeys(cleared)),
         }
         try:
             saved = parser_settings.save(payload)
