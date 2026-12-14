@@ -1,28 +1,164 @@
 {
-  "overview": { "page": "pages/overview/OverviewPage.vue", "path": "/overview", "title": "概览", "nav": "primary" },
-  "status": {"page":"pages/ops/StatusPage.vue","path":"/status","title":"运行状态","nav":"primary"},
-  "logs": {"page":"pages/ops/LogsPage.vue","path":"/logs","title":"日志与更新","nav":"primary"},
-  "assistant": { "page": "pages/AssistantPage.vue", "path": "/assistant", "title": "助手", "nav": "primary" },
-  "subscriptions": { "page": "pages/SubscriptionsPage.vue", "path": "/subscriptions", "title": "订阅", "nav": "primary" },
-  "parsers": { "page": "pages/ParsersPage.vue", "path": "/parsers", "title": "解析与登录", "nav": "primary" },
-  "timeline": { "page": "pages/TimelinePage.vue", "path": "/timeline", "title": "时间线", "nav": "primary" },
-  "memory": { "page": "pages/dialog/MemoryPage.vue", "path": "/memory", "title": "记忆", "nav": "primary" },
-  "topics": { "page": "pages/dialog/TopicsPage.vue", "path": "/topics", "title": "群话题", "nav": "primary" },
-  "memes": { "page": "pages/content/MemesPage.vue", "path": "/memes", "title": "表情包", "nav": "primary" },
-  "bot.info": { "page": "pages/bot/BotInfoPage.vue", "path": "/bot/info", "title": "Bot 基本信息", "nav": "primary" },
-  "bot.persona": { "page": "pages/bot/PersonaPage.vue", "path": "/bot/persona", "title": "人格模板", "nav": "secondary" },
-  "bot.model": { "page": "pages/bot/ModelPrefPage.vue", "path": "/bot/model", "title": "模型设置", "nav": "secondary" },
-  "bot.master": { "page": "pages/bot/MasterPage.vue", "path": "/bot/master", "title": "主人识别", "nav": "secondary" },
-  "bot.superusers": { "page": "pages/bot/SuperusersPage.vue", "path": "/bot/superusers", "title": "超级管理员", "nav": "secondary" },
-  "bot.tokens": { "page": "pages/bot/TokensPage.vue", "path": "/bot/tokens", "title": "Token 消耗", "nav": "secondary" },
-  "tools.generate": { "page": "pages/tools/GeneratePage.vue", "path": "/tools/generate", "title": "生成", "nav": "primary" },
-  "tools.files": { "page": "pages/tools/FilesPage.vue", "path": "/tools/files", "title": "文件与文档", "nav": "secondary" },
-  "tools.search": { "page": "pages/tools/SearchPage.vue", "path": "/tools/search", "title": "搜索", "nav": "secondary" },
-  "tools.reminders": { "page": "pages/tools/RemindersPage.vue", "path": "/tools/reminders", "title": "提醒", "nav": "secondary" },
-  "tools.schedule": { "page": "pages/tools/SchedulePage.vue", "path": "/tools/schedule", "title": "课表", "nav": "secondary" },
-  "tools.briefings": { "page": "pages/tools/BriefingsPage.vue", "path": "/tools/briefings", "title": "简报", "nav": "secondary" },
-  "tools.plugins": {"page":"pages/tools/PluginsPage.vue","path":"/tools/plugins","title":"插件管理","nav":"secondary"},
-  "tools.services": {"page":"pages/tools/ServicesPage.vue","path":"/tools/services","title":"渲染与知识库","nav":"secondary"},
-  "dev.gallery": { "page": "pages/dev/ComponentGallery.vue", "path": "/dev/components", "title": "组件 gallery", "nav": "secondary" },
-  "settings": { "page": "pages/settings/SettingsPage.vue", "path": "/settings", "title": "安全与外观", "nav": "primary" }
+  "overview": {
+    "page": "pages/overview/OverviewPage.vue",
+    "path": "/overview",
+    "title": "概览",
+    "nav": "primary"
+  },
+  "status": {
+    "page": "pages/ops/StatusPage.vue",
+    "path": "/status",
+    "title": "运行状态",
+    "nav": "primary"
+  },
+  "logs": {
+    "page": "pages/ops/LogsPage.vue",
+    "path": "/logs",
+    "title": "日志与更新",
+    "nav": "primary"
+  },
+  "assistant": {
+    "page": "pages/AssistantPage.vue",
+    "path": "/assistant",
+    "title": "助手",
+    "nav": "primary"
+  },
+  "subscriptions": {
+    "page": "pages/SubscriptionsPage.vue",
+    "path": "/subscriptions",
+    "title": "订阅",
+    "nav": "primary"
+  },
+  "subscriptions.manage": {
+    "page": "pages/content/SubscriptionsManagePage.vue",
+    "path": "/subscriptions/manage",
+    "title": "订阅管理",
+    "nav": "secondary"
+  },
+  "parsers": {
+    "page": "pages/ParsersPage.vue",
+    "path": "/parsers",
+    "title": "解析与登录",
+    "nav": "primary"
+  },
+  "timeline": {
+    "page": "pages/TimelinePage.vue",
+    "path": "/timeline",
+    "title": "时间线",
+    "nav": "primary"
+  },
+  "memory": {
+    "page": "pages/dialog/MemoryPage.vue",
+    "path": "/memory",
+    "title": "记忆",
+    "nav": "primary"
+  },
+  "topics": {
+    "page": "pages/dialog/TopicsPage.vue",
+    "path": "/topics",
+    "title": "群话题",
+    "nav": "primary"
+  },
+  "memes": {
+    "page": "pages/content/MemesPage.vue",
+    "path": "/memes",
+    "title": "表情包",
+    "nav": "primary"
+  },
+  "bot.info": {
+    "page": "pages/bot/BotInfoPage.vue",
+    "path": "/bot/info",
+    "title": "Bot 基本信息",
+    "nav": "primary"
+  },
+  "bot.persona": {
+    "page": "pages/bot/PersonaPage.vue",
+    "path": "/bot/persona",
+    "title": "人格模板",
+    "nav": "secondary"
+  },
+  "bot.model": {
+    "page": "pages/bot/ModelPrefPage.vue",
+    "path": "/bot/model",
+    "title": "模型设置",
+    "nav": "secondary"
+  },
+  "bot.master": {
+    "page": "pages/bot/MasterPage.vue",
+    "path": "/bot/master",
+    "title": "主人识别",
+    "nav": "secondary"
+  },
+  "bot.superusers": {
+    "page": "pages/bot/SuperusersPage.vue",
+    "path": "/bot/superusers",
+    "title": "超级管理员",
+    "nav": "secondary"
+  },
+  "bot.tokens": {
+    "page": "pages/bot/TokensPage.vue",
+    "path": "/bot/tokens",
+    "title": "Token 消耗",
+    "nav": "secondary"
+  },
+  "tools.generate": {
+    "page": "pages/tools/GeneratePage.vue",
+    "path": "/tools/generate",
+    "title": "生成",
+    "nav": "primary"
+  },
+  "tools.files": {
+    "page": "pages/tools/FilesPage.vue",
+    "path": "/tools/files",
+    "title": "文件与文档",
+    "nav": "secondary"
+  },
+  "tools.search": {
+    "page": "pages/tools/SearchPage.vue",
+    "path": "/tools/search",
+    "title": "搜索",
+    "nav": "secondary"
+  },
+  "tools.reminders": {
+    "page": "pages/tools/RemindersPage.vue",
+    "path": "/tools/reminders",
+    "title": "提醒",
+    "nav": "secondary"
+  },
+  "tools.schedule": {
+    "page": "pages/tools/SchedulePage.vue",
+    "path": "/tools/schedule",
+    "title": "课表",
+    "nav": "secondary"
+  },
+  "tools.briefings": {
+    "page": "pages/tools/BriefingsPage.vue",
+    "path": "/tools/briefings",
+    "title": "简报",
+    "nav": "secondary"
+  },
+  "tools.plugins": {
+    "page": "pages/tools/PluginsPage.vue",
+    "path": "/tools/plugins",
+    "title": "插件管理",
+    "nav": "secondary"
+  },
+  "tools.services": {
+    "page": "pages/tools/ServicesPage.vue",
+    "path": "/tools/services",
+    "title": "渲染与知识库",
+    "nav": "secondary"
+  },
+  "dev.gallery": {
+    "page": "pages/dev/ComponentGallery.vue",
+    "path": "/dev/components",
+    "title": "组件 gallery",
+    "nav": "secondary"
+  },
+  "settings": {
+    "page": "pages/settings/SettingsPage.vue",
+    "path": "/settings",
+    "title": "安全与外观",
+    "nav": "primary"
+  }
 }
