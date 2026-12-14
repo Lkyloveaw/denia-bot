@@ -37,6 +37,20 @@ type MemesResponse = {
 
 type MetadataResponse = { images?: unknown }
 
+type ImportResult = {
+  imported: number
+  skipped: number
+  failed: number
+  categories: number
+  errors: string[]
+  more: boolean
+}
+
+type AutoTagResult = {
+  updated: number
+  categories: number
+}
+
 const EMOTIONS = ['开心', '平静', '无语', '生气', '惊讶', '委屈']
 const MAX_UPLOAD = 20 * 1024 * 1024
 const api = useApi()
@@ -55,6 +69,13 @@ const batchTags = ref('')
 const batchWeight = ref<string | number>('')
 const batchBusy = ref(false)
 const uploadBusy = ref(false)
+const importBusy = ref(false)
+const importReceipt = ref('')
+const importError = ref('')
+const importErrors = ref<string[]>([])
+const autoTagBusy = ref(false)
+const autoTagReceipt = ref('')
+const autoTagError = ref('')
 const dragging = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 
@@ -96,6 +117,9 @@ const canApplyBatch = computed(
 )
 const totalImages = computed(() =>
   categories.value.reduce((sum, category) => sum + category.images.length, 0),
+)
+const bulkBusy = computed(
+  () => importBusy.value || autoTagBusy.value || uploadBusy.value || batchBusy.value,
 )
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -145,6 +169,17 @@ function parseRules(value: unknown): MemeRules {
 
 function errorText(exc: unknown, fallback: string): string {
   return exc instanceof Error && exc.message ? exc.message : fallback
+}
+
+function readCount(value: unknown): number {
+  const number = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0
+}
+
+function readTexts(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+    : []
 }
 
 function replaceCategory(next: MemeCategory): void {
@@ -257,6 +292,69 @@ async function applyBatch(): Promise<void> {
     toast.push(errorText(exc, '批量保存失败'), 'error')
   } finally {
     batchBusy.value = false
+  }
+}
+
+async function importTree(): Promise<void> {
+  if (bulkBusy.value) return
+  importBusy.value = true
+  importReceipt.value = ''
+  importError.value = ''
+  importErrors.value = []
+  try {
+    const data = await api.post<Partial<ImportResult> & { errors?: unknown }>('/api/memes/import', {})
+    const imported = readCount(data.imported)
+    const skipped = readCount(data.skipped)
+    const failed = readCount(data.failed)
+    const categoryCount = readCount(data.categories)
+    const errors = readTexts(data.errors)
+    importErrors.value = errors
+    const parts = [
+      `导入 ${imported} 张`,
+      `跳过重复 ${skipped} 张`,
+      `新建 ${categoryCount} 个分类`,
+    ]
+    if (failed) {
+      parts.push(
+        `失败 ${failed} 条${errors.length && failed > errors.length ? `（显示前 ${errors.length} 条）` : ''}`,
+      )
+    }
+    if (data.more === true) parts.push('已达到单次新增上限，可再次导入继续')
+    importReceipt.value = parts.join('；')
+    toast.push(imported ? `已导入 ${imported} 张表情包` : '没有可导入的新图片', imported ? 'success' : 'info')
+    await load()
+  } catch (exc) {
+    const message = errorText(exc, '未知错误')
+    importError.value = `导入失败：${message}`
+    toast.push(importError.value, 'error')
+  } finally {
+    importBusy.value = false
+  }
+}
+
+async function autoTag(category?: MemeCategory): Promise<void> {
+  if (bulkBusy.value) return
+  autoTagBusy.value = true
+  autoTagReceipt.value = ''
+  autoTagError.value = ''
+  try {
+    const data = await api.post<Partial<AutoTagResult>>(
+      '/api/memes/auto-tag',
+      category ? { category: category.id } : {},
+    )
+    const updated = readCount(data.updated)
+    const categoryCount = readCount(data.categories)
+    autoTagReceipt.value = `已重新标注 ${updated} 张，覆盖 ${categoryCount} 个分类${
+      category ? `（${category.name}）` : ''
+    }`
+    toast.push(autoTagReceipt.value, 'success')
+    await load()
+  } catch (exc) {
+    const message = errorText(exc, '未知错误')
+    autoTagError.value = `标注失败：${message}`
+    toast.push(autoTagError.value, 'error')
+  } finally {
+    autoTagBusy.value = false
   }
 }
 
@@ -478,6 +576,46 @@ onMounted(async () => {
         <AppButton size="sm" @click="openRules">会话规则</AppButton>
       </template>
 
+      <div class="bulk-tools">
+        <div class="bulk-actions">
+          <AppButton
+            size="sm"
+            variant="primary"
+            data-test="meme-import"
+            :disabled="bulkBusy || loading"
+            @click="importTree"
+          >
+            {{ importBusy ? '扫描中…' : '一键导入全部表情包' }}
+          </AppButton>
+          <AppButton
+            size="sm"
+            data-test="meme-auto-tag"
+            :disabled="bulkBusy || loading"
+            @click="autoTag()"
+          >
+            {{ autoTagBusy ? '标注中…' : '重新自动标注' }}
+          </AppButton>
+          <span class="text-hint">
+            扫描 nonebot/data/stickers：按文件夹建分类并自动生成标签与权重；重复图片会跳过。
+          </span>
+        </div>
+        <p v-if="importReceipt" class="notice" data-test="meme-import-receipt" role="status">
+          {{ importReceipt }}
+        </p>
+        <p v-if="importError" class="notice error" data-test="meme-import-error" role="alert">
+          {{ importError }}
+        </p>
+        <ul v-if="importErrors.length" class="bulk-errors" data-test="meme-import-errors">
+          <li v-for="(item, index) in importErrors" :key="index">{{ item }}</li>
+        </ul>
+        <p v-if="autoTagReceipt" class="notice" data-test="meme-auto-tag-receipt" role="status">
+          {{ autoTagReceipt }}
+        </p>
+        <p v-if="autoTagError" class="notice error" data-test="meme-auto-tag-error" role="alert">
+          {{ autoTagError }}
+        </p>
+      </div>
+
       <div class="meme-layout">
         <aside class="sets" aria-label="表情包套">
           <p v-if="loading" class="hint">加载中…</p>
@@ -504,6 +642,14 @@ onMounted(async () => {
                 <p class="hint">{{ selected.description || '未填写适用场景' }}</p>
               </div>
               <div class="library-actions">
+                <AppButton
+                  size="sm"
+                  data-test="meme-auto-tag-category"
+                  :disabled="bulkBusy || loading"
+                  @click="autoTag(selected)"
+                >
+                  {{ autoTagBusy ? '标注中…' : '自动标注' }}
+                </AppButton>
                 <AppButton size="sm" @click="openCategory(selected)">编辑套</AppButton>
                 <AppButton size="sm" variant="danger" @click="removeCategory(selected)">
                   删除套
@@ -525,7 +671,7 @@ onMounted(async () => {
                 type="button"
                 class="dropzone"
                 :class="{ dragging }"
-                :disabled="uploadBusy"
+                :disabled="uploadBusy || bulkBusy"
                 data-test="meme-upload"
                 @click="pickFiles"
                 @dragover.prevent="dragging = true"
@@ -566,7 +712,7 @@ onMounted(async () => {
               </div>
               <input v-model="batchTags" type="text" placeholder="标签，如 角色:守岸人, 情绪:开心" aria-label="批量标签" />
               <input v-model="batchWeight" type="number" min="0.1" max="5" step="0.1" placeholder="权重 0.1–5" aria-label="批量权重" />
-              <AppButton variant="primary" :disabled="!canApplyBatch || batchBusy" @click="applyBatch">
+              <AppButton variant="primary" :disabled="!canApplyBatch || batchBusy || bulkBusy" @click="applyBatch">
                 {{ batchBusy ? '保存中…' : '应用到所选' }}
               </AppButton>
             </div>
@@ -651,6 +797,27 @@ onMounted(async () => {
 .meme-page {
   display: grid;
   gap: 16px;
+}
+.bulk-tools {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+}
+.bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.bulk-actions .text-hint {
+  flex: 1 1 260px;
+}
+.bulk-errors {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--bad);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 .meme-layout {
   display: grid;

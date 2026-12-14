@@ -40,3 +40,41 @@ def test_dashboard_rejects_invalid_images(tmp_path):
             headers = {'Origin': 'http://testserver', 'X-CSRF-Token': login.json()['csrf']}
             category = client.post('/api/memes/category', json={'name': '开心'}, headers=headers).json()['id']
             assert client.post('/api/memes/image?category=' + category, content=b'bad', headers=headers).status_code == 400
+
+
+def test_dashboard_meme_import_and_auto_tag(tmp_path):
+    imported = {
+        'imported': 2,
+        'skipped': 1,
+        'failed': 0,
+        'categories': 1,
+        'errors': [],
+        'more': False,
+    }
+    tagged_all = {'updated': 3, 'categories': 2}
+    tagged_one = {'updated': 1, 'categories': 1}
+    with patch.object(d, 'AUTH_FILE', tmp_path / 'auth'), patch.object(d, 'meme_library', meme_logic.Library(tmp_path / 'library')), patch.object(d, 'session_store_path', return_value=tmp_path / 'sessions'):
+        d.set_password('a-strong-test-password')
+        with TestClient(d.app) as client:
+            login = client.post('/api/login', json={'password': 'a-strong-test-password'})
+            headers = {'Origin': 'http://testserver', 'X-CSRF-Token': login.json()['csrf']}
+            assert client.post('/api/memes/import', json={}).status_code == 403
+            assert client.post('/api/memes/auto-tag', json={}).status_code == 403
+            with patch.object(d.meme_catalog, 'import_tree', return_value=imported) as import_tree:
+                response = client.post('/api/memes/import', json={}, headers=headers)
+                assert response.status_code == 200
+                assert response.json() == imported
+                import_tree.assert_called_once_with(d.meme_library)
+            with patch.object(
+                d.meme_catalog, 'auto_tag_library', side_effect=[tagged_all, tagged_one]
+            ) as auto_tag:
+                response = client.post('/api/memes/auto-tag', json={}, headers=headers)
+                assert response.status_code == 200
+                assert response.json() == tagged_all
+                response = client.post(
+                    '/api/memes/auto-tag', json={'category': 'aaaaaaaaaaaa'}, headers=headers
+                )
+                assert response.status_code == 200
+                assert response.json() == tagged_one
+                assert auto_tag.call_args_list[0].args == (d.meme_library, None)
+                assert auto_tag.call_args_list[1].args == (d.meme_library, 'aaaaaaaaaaaa')
