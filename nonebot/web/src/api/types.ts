@@ -52,6 +52,39 @@ export type OverviewResponse = {
   errors: string[]
 }
 
+export type TimelineSource = 'bilibili' | 'game_event'
+
+export type TimelineItem = {
+  id: string
+  source: TimelineSource
+  kind: string
+  raw_id: string
+  account_id: string | number | null
+  account_name: string | null
+  account_url: string | null
+  title: string | null
+  excerpt: string | null
+  url: string | null
+  published_at: string | number | null
+  starts_at: string | number | null
+  ends_at: string | number | null
+  sort_at: string | number | null
+  sessions: string[]
+  delivery_status: string | null
+  official: boolean
+  game_id: string | number | null
+}
+
+export type TimelineSourceError = { source: string; reason: string }
+
+export type TimelineResponse = {
+  items: TimelineItem[]
+  next_cursor: string | null
+  has_more: boolean
+  generated_at: string | number | null
+  errors: TimelineSourceError[]
+}
+
 export type BotNameResponse = { name: string; source: string }
 export type TokenSummary = {
   totals: { today: number; week: number; month: number; all?: number }
