@@ -823,9 +823,14 @@ onBeforeUnmount(() => {
         icon="↗"
       >
         <template #actions>
-          <AppButton size="sm" :disabled="loading" data-test="parser-reload" @click="reloadAll">
-            刷新
-          </AppButton>
+          <div class="head-actions">
+            <router-link class="btn sm" to="/parsers/settings" data-test="parser-settings-link">
+              完整设置
+            </router-link>
+            <AppButton size="sm" :disabled="loading" data-test="parser-reload" @click="reloadAll">
+              刷新
+            </AppButton>
+          </div>
         </template>
 
         <div class="tabs" role="tablist" aria-label="解析平台">
@@ -1191,6 +1196,13 @@ onBeforeUnmount(() => {
 .parsers-page {
   display: grid;
   gap: var(--gap-grid);
+}
+
+.head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .platform-panel {

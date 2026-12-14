@@ -47,6 +47,12 @@
     "title": "解析与登录",
     "nav": "primary"
   },
+  "parsers.settings": {
+    "page": "pages/ParsersSettingsPage.vue",
+    "path": "/parsers/settings",
+    "title": "解析器设置",
+    "nav": "secondary"
+  },
   "timeline": {
     "page": "pages/TimelinePage.vue",
     "path": "/timeline",
