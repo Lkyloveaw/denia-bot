@@ -10,8 +10,15 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import time
 
 from .model import BiliError, Item, Scope
+
+
+# A restricted source stays paused for this long, then one scan probes it again.
+# The deadline is fixed when the pause starts; later restriction reports must
+# not extend it, otherwise a few bad responses would keep the source offline.
+SOURCE_COOLDOWN_SECONDS = 6 * 60 * 60
 
 
 SCAN_SCHEMA = """CREATE TABLE scans(
@@ -22,6 +29,7 @@ SCAN_SCHEMA = """CREATE TABLE scans(
 SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 INSERT INTO meta VALUES('source_stop','0');
+INSERT INTO meta VALUES('source_stop_until','0');
 CREATE TABLE subscriptions(
  id INTEGER PRIMARY KEY AUTOINCREMENT,bot TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,
  uid TEXT NOT NULL,name TEXT NOT NULL,baseline REAL NOT NULL,last_check REAL NOT NULL DEFAULT 0,
@@ -92,7 +100,18 @@ class Store:
                 raise sqlite3.DatabaseError('integrity failure')
             with self.transaction():
                 self.db.execute("UPDATE deliveries SET status='unknown',payload=NULL,note='RESTART_UNKNOWN' WHERE status='sending'")
+                self.db.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('source_stop_until','0')")
             self.source_stopped = self.db.execute("SELECT value FROM meta WHERE key='source_stop'").fetchone()[0]=='1'
+            try:
+                self.source_stop_until = float(self.db.execute("SELECT value FROM meta WHERE key='source_stop_until'").fetchone()[0])
+            except (TypeError, ValueError):
+                self.source_stop_until = 0.0
+            # State written by older versions has no deadline. Give it one full
+            # cooldown from this startup instead of leaving it paused forever.
+            if self.source_stopped and self.source_stop_until <= 0:
+                self.source_stop_until = time.time() + SOURCE_COOLDOWN_SECONDS
+                with self.transaction():
+                    self.db.execute("UPDATE meta SET value=? WHERE key='source_stop_until'", (str(self.source_stop_until),))
         except (OSError,sqlite3.Error,TypeError,BiliError) as exc:
             self.close()
             raise BiliError('STORAGE_FAULT') from exc
@@ -189,18 +208,40 @@ class Store:
             self.db.execute('INSERT INTO deliveries(sub_id,dynamic_id,pub_ts,payload,status) VALUES(?,?,?,?,?)',
                 (sub['id'],value.id,value.ts,payload,status))
 
-    def record_error(self,uid,code,*,sub_id=None):
+    def record_error(self,uid,code,*,sub_id=None,now=None):
+        now=time.time() if now is None else now
+        started=False
+        until=None
         with self.transaction():
             self.db.execute('UPDATE subscriptions SET last_error=?,gap=CASE WHEN ?=\'SCAN_GAP\' THEN 1 ELSE gap END WHERE (? IS NULL OR uid=?) AND (? IS NULL OR id=?)',
                 (code,code,uid,uid,sub_id,sub_id))
-            if code=='REMOTE_RESTRICTED':
+            if code=='REMOTE_RESTRICTED' and not self.source_stopped:
+                # First restriction report owns the deadline. Reports already
+                # inside the cooldown update subscriber errors but never extend it.
+                until=now+SOURCE_COOLDOWN_SECONDS
                 self.db.execute("UPDATE meta SET value='1' WHERE key='source_stop'")
-        if code=='REMOTE_RESTRICTED':self.source_stopped=True
+                self.db.execute("UPDATE meta SET value=? WHERE key='source_stop_until'",(str(until),))
+                started=True
+        if started:
+            self.source_stopped=True
+            self.source_stop_until=until
 
     def resume_source(self):
         with self.transaction():
             self.db.execute("UPDATE meta SET value='0' WHERE key='source_stop'")
+            self.db.execute("UPDATE meta SET value='0' WHERE key='source_stop_until'")
         self.source_stopped=False
+        self.source_stop_until=0.0
+
+    def refresh_source_stop(self,now=None):
+        """Clear an expired pause. Returns True only when this call resumed it."""
+        if not self.source_stopped:
+            return False
+        now=time.time() if now is None else now
+        if self.source_stop_until>0 and now>=self.source_stop_until:
+            self.resume_source()
+            return True
+        return False
 
     def claim(self,scope,now,interval):
         with self.transaction():

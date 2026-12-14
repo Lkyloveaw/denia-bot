@@ -241,3 +241,22 @@ def test_ambiguous_verified_mapping_stays_none(tmp_path, monkeypatch):
 
     assert item['id'] == f"game_event:{sub['id']}"
     assert item['source_url'] is None
+
+
+def test_bilibili_source_pause_expires_on_its_fixed_deadline(tmp_path):
+    root = tmp_path / 'data'
+    state = root / 'bilibili_dynamic' / 'state.sqlite3'
+    store = bili_store.Store(state)
+    try:
+        store.add(bili_store.Scope('1000', 'group', '12345'), '42', '某UP主', 0.0, [])
+        store.record_error(None, 'REMOTE_RESTRICTED', now=NOW)
+    finally:
+        store.close()
+
+    paused = subscription_service.snapshot(
+        data_dir=root, now=NOW + bili_store.SOURCE_COOLDOWN_SECONDS - 1)
+    resumed = subscription_service.snapshot(
+        data_dir=root, now=NOW + bili_store.SOURCE_COOLDOWN_SECONDS + 1)
+
+    assert paused['items'][0]['enabled'] is False
+    assert resumed['items'][0]['enabled'] is True

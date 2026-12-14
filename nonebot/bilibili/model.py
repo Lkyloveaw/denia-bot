@@ -153,7 +153,7 @@ ERRORS = {
     'DISABLED':'B站动态订阅尚未启用。',
     'TARGET_DISABLED':'当前 bot/会话未在接收目标配置中。',
     'BUSY':'正在检查或处理其它请求，请稍后再试。',
-    'REMOTE_RESTRICTED':'B站访问受限，来源已暂停；请主人检查后按文档恢复。',
+    'REMOTE_RESTRICTED':'B站访问受限，来源已暂停 6 小时；冷却结束后自动探测，也可请主人按文档手动恢复。',
     'REMOTE_AUTH_REQUIRED':'B站登录态缺失、无效或要求验证；请主人检查解析插件的 .blogin 登录，订阅不会自动回退匿名。',
     'REMOTE_HTTP':'B站请求失败，请稍后重试。',
     'REMOTE_SCHEMA':'B站返回格式异常，请主人检查。',

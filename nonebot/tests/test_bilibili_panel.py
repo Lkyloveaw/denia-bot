@@ -28,13 +28,16 @@ CREATE TABLE deliveries(
 """
 
 
-def make_state(root, subs=(), deliveries=(), *, stop=False, version=31):
+def make_state(root, subs=(), deliveries=(), *, stop=False, until=None, version=31):
     path = Path(root) / 'data' / 'bilibili_dynamic' / 'state.sqlite3'
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
     try:
         db.executescript(SCHEMA)
         db.execute("UPDATE meta SET value=? WHERE key='source_stop'", ('1' if stop else '0',))
+        if until is not None:
+            db.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('source_stop_until',?)",
+                       (str(until),))
         for sub in subs:
             db.execute('INSERT INTO subscriptions(bot,kind,target,uid,name,baseline,last_check,last_error,gap) '
                        'VALUES(?,?,?,?,?,?,?,?,?)',
@@ -101,6 +104,16 @@ def test_view_groups_subscriptions_by_session(tmp_path, clean_env):
     assert group['subscriptions'][1]['gap'] is True
     assert private['subscriptions'][0]['error'] == 'B站访问受限，来源已暂停'
     assert private['deliveries']['sent'] == 1
+
+
+def test_view_reports_active_cooldown_as_paused(tmp_path, clean_env):
+    make_state(tmp_path, [sub('1')], stop=True, until=time.time() + 3600)
+    assert bilibili_panel.view(tmp_path)['source_stopped'] is True
+
+
+def test_view_treats_expired_cooldown_as_resumed(tmp_path, clean_env):
+    make_state(tmp_path, [sub('1')], stop=True, until=time.time() - 1)
+    assert bilibili_panel.view(tmp_path)['source_stopped'] is False
 
 
 def test_view_treats_names_as_plain_text(tmp_path, clean_env):

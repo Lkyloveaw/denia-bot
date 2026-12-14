@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
 import unicodedata
 from pathlib import Path
 
@@ -228,8 +229,14 @@ def _read(path):
         if version != SCHEMA_VERSION:
             raise HTTPException(503, f'订阅状态库版本 {version} 与面板不一致（面板支持 {SCHEMA_VERSION}），请同步升级。')
         db.execute('BEGIN')
-        stop = db.execute("SELECT value FROM meta WHERE key='source_stop'").fetchone()
-        source_stopped = bool(stop) and str(stop[0]) == '1'
+        meta = {row[0]: row[1] for row in db.execute(
+            "SELECT key,value FROM meta WHERE key IN ('source_stop','source_stop_until')")}
+        try:
+            stop_until = float(meta.get('source_stop_until', '0'))
+        except (TypeError, ValueError):
+            stop_until = 0.0
+        source_stopped = (str(meta.get('source_stop', '0')) == '1'
+                          and (stop_until <= 0 or stop_until > time.time()))
         subs = [dict(row) for row in db.execute(
             'SELECT id,bot,kind,target,uid,name,baseline,last_check,last_error,gap '
             'FROM subscriptions ORDER BY bot,kind,target,id')]

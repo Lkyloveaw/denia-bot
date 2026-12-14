@@ -1,11 +1,13 @@
 """接收目标只约束投递与新建订阅；搜索/选择/列表在任何会话都能用。"""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bilibili.model import Page, Scope
 from bilibili.service import Service
+from bilibili.store import SOURCE_COOLDOWN_SECONDS, Store as RealStore
 
 TARGET = ('1', 'private', '2')
 GROUP = Scope('1', 'group', '123456789')
@@ -14,6 +16,7 @@ GROUP = Scope('1', 'group', '123456789')
 class Store:
     stopped = False
     source_stopped = False
+    source_stop_until = 0.0
 
     def __init__(self):
         self.rows = []
@@ -21,6 +24,12 @@ class Store:
         self.added = []
 
     def require(self): pass
+
+    def refresh_source_stop(self, now=None): return False
+
+    def record_error(self, uid, code, *, sub_id=None, now=None):
+        if code == 'REMOTE_RESTRICTED':
+            self.source_stopped = True
 
     def subscriptions(self, scope=None):
         if scope is None:
@@ -117,6 +126,30 @@ class DeliveryGateTest(unittest.IsolatedAsyncioTestCase):
         await runtime.tick()
         self.assertEqual(client.fetched, [])
         self.assertEqual(store.claimed, [])
+
+
+class CooldownResumeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_expired_cooldown_clears_client_restriction_and_scans(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = RealStore(Path(folder) / 'state.sqlite3')
+            try:
+                scope = Scope(*TARGET)
+                store.add(scope, '476092297', '某UP主', 0, ())
+                store.record_error(None, 'REMOTE_RESTRICTED', now=100.0)
+                until = 100.0 + SOURCE_COOLDOWN_SECONDS
+                self.assertEqual(store.source_stop_until, until)
+
+                client = Client()
+                client.restricted = True
+                runtime = Service(store, client, Sender(), clock=lambda: until + 1)
+
+                await runtime.tick()
+
+                self.assertFalse(store.source_stopped)
+                self.assertFalse(client.restricted)
+                self.assertEqual(client.fetched, ['476092297'])
+            finally:
+                store.close()
 
 
 if __name__ == '__main__':
