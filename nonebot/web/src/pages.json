@@ -35,6 +35,12 @@
     "title": "订阅管理",
     "nav": "secondary"
   },
+  "subscriptions.game": {
+    "page": "pages/content/GameEventsPage.vue",
+    "path": "/subscriptions/game",
+    "title": "游戏活动",
+    "nav": "secondary"
+  },
   "parsers": {
     "page": "pages/ParsersPage.vue",
     "path": "/parsers",
