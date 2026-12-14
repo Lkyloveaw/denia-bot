@@ -10,6 +10,10 @@ type Zone = 'today' | 'server'
 const ERROR_LABELS: Record<string, string> = {
   db_unavailable: '消息数据库不可用',
   token_unavailable: 'Token 账本不可用',
+  tasks_unavailable: '助手任务库不可用',
+  subscriptions_unavailable: '订阅数据不可用',
+  subscriptions_partial: '部分订阅源不可用',
+  alerts_unavailable: '告警库不可用',
   monitor_unavailable: 'Bot 监控不可用',
   status_disabled: '状态采样已关闭',
 }
@@ -18,6 +22,14 @@ const ERROR_DETAILS: Record<string, string> = {
     'MuiceBot 消息库缺失、不可读或表结构不匹配，今日消息与回复保持为 —，不会用 0 或历史数据填充。',
   token_unavailable:
     'Token 账本缺失或损坏，Token 用量保持为 —；消息、回复与服务器监控不受影响。',
+  tasks_unavailable:
+    '助手任务库缺失或损坏，待处理与运行中任务保持为 —，其他统计不受影响。',
+  subscriptions_unavailable:
+    '订阅数据源全部读取失败，订阅到期数保持为 —，不会用 0 填充。',
+  subscriptions_partial:
+    '部分订阅源读取失败，订阅到期数只统计可读取的来源。',
+  alerts_unavailable:
+    '状态卡告警库缺失或损坏，近 24 小时告警数保持为 —，不会用 0 填充。',
   monitor_unavailable:
     '无法读取 Bot 进程状态，连接与运行时长显示为未知；今日统计与服务器监控不受影响。',
   status_disabled:
@@ -113,6 +125,47 @@ const detailsState = computed(() => {
   if (stale.value) return '显示上次成功数据，可能已过期'
   return '当前分区不可用，其他分区不受影响'
 })
+const sourceErrors = computed(() => new Set(data.value?.errors ?? []))
+const taskHint = computed(() => {
+  if (data.value?.today.tasks_pending != null || data.value?.today.tasks_running != null) {
+    return '助手队列'
+  }
+  return sourceErrors.value.has('tasks_unavailable') ? '任务库不可用' : '暂无数据'
+})
+const subscriptionHint = computed(() => {
+  if (sourceErrors.value.has('subscriptions_partial')) return '部分订阅源不可用'
+  if (data.value?.today.subscriptions_due != null) return '未来 24 小时'
+  return sourceErrors.value.has('subscriptions_unavailable') ? '订阅源不可用' : '暂无数据'
+})
+const alertHint = computed(() => {
+  if (data.value?.today.alerts != null) return '最近 24 小时'
+  return sourceErrors.value.has('alerts_unavailable') ? '告警库不可用' : '暂无数据'
+})
+const llm = computed(() => data.value?.server.llm ?? null)
+const rate = computed(() => data.value?.server.rate ?? null)
+const p95Label = computed(() => {
+  const value = llm.value
+  return value && value.ok > 0 && value.p95_ms != null
+    ? `${Math.round(value.p95_ms)} ms`
+    : '—'
+})
+const p95Hint = computed(() => {
+  const value = llm.value
+  if (!value || value.total <= 0 || value.ok <= 0 || value.p95_ms == null) return '暂无样本'
+  const average = value.avg_ms == null ? '—' : `${Math.round(value.avg_ms)} ms`
+  return `平均 ${average} · 近 24 小时 ${value.total} 次`
+})
+const rateLabel = computed(() => {
+  const value = rate.value
+  return value ? `${value.total_per_min.toFixed(1)} 条/分` : '—'
+})
+const rateHint = computed(() => {
+  const value = rate.value
+  if (!value) return '等两次采样'
+  const recv = value.recv_per_min == null ? '—' : value.recv_per_min.toFixed(1)
+  const sent = value.sent_per_min == null ? '—' : value.sent_per_min.toFixed(1)
+  return `收 ${recv} / 发 ${sent} 条/分`
+})
 
 function openDetails(zone: Zone) {
   detailsZone.value = zone
@@ -172,9 +225,10 @@ onBeforeUnmount(() => {
         <div class="kpi"><span>今日消息</span><b>{{ number(data?.today.messages) }}</b><small>接收</small></div>
         <div class="kpi"><span>今日回复</span><b>{{ number(data?.today.replies) }}</b><small>模型回复</small></div>
         <div class="kpi"><span>今日 Token</span><b>{{ number(data?.today.tokens) }}</b><small>模型用量</small></div>
-        <div class="kpi"><span>待处理任务</span><b>{{ number(data?.today.tasks_pending) }}</b><small>助手队列</small></div>
-        <div class="kpi"><span>订阅到期</span><b>{{ number(data?.today.subscriptions_due) }}</b><small>近期提醒</small></div>
-        <div class="kpi"><span>告警</span><b>{{ number(data?.today.alerts) }}</b><small>最近 24 小时</small></div>
+        <div class="kpi" data-test="kpi-tasks-pending"><span>待处理任务</span><b>{{ number(data?.today.tasks_pending) }}</b><small>{{ taskHint }}</small></div>
+        <div class="kpi" data-test="kpi-tasks-running"><span>运行中任务</span><b>{{ number(data?.today.tasks_running) }}</b><small>{{ taskHint }}</small></div>
+        <div class="kpi" data-test="kpi-subscriptions-due"><span>订阅到期</span><b>{{ number(data?.today.subscriptions_due) }}</b><small>{{ subscriptionHint }}</small></div>
+        <div class="kpi" data-test="kpi-alerts"><span>告警</span><b>{{ number(data?.today.alerts) }}</b><small>{{ alertHint }}</small></div>
       </div>
     </section>
 
@@ -217,6 +271,16 @@ onBeforeUnmount(() => {
         <div class="metric"><span>负载</span><strong>{{ data.server.load || '—' }}</strong></div>
         <div class="metric"><span>温度</span><strong>{{ data.server.temp ?? '—' }}°C</strong></div>
         <div class="metric"><span>运行时长</span><strong>{{ uptime(data.server.uptime) }}</strong></div>
+        <div class="metric" data-test="server-p95">
+          <span>模型延迟 P95</span>
+          <strong>{{ p95Label }}</strong>
+          <small>{{ p95Hint }}</small>
+        </div>
+        <div class="metric" data-test="server-rate">
+          <span>消息速率</span>
+          <strong>{{ rateLabel }}</strong>
+          <small>{{ rateHint }}</small>
+        </div>
       </div>
     </section>
 

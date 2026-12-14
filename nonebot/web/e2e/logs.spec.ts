@@ -141,3 +141,102 @@ test('logs page renders runtime, conversation and update tabs without page error
   expect(overflow).toBeLessThanOrEqual(0)
   expect(pageErrors).toEqual([])
 })
+
+test('conversation filters send account and time range, paginate with them, and clear', async ({
+  page,
+}) => {
+  const conversationRequests: URL[] = []
+  const filteredConversations = {
+    ...conversations,
+    account_filter: {
+      requested: '10001',
+      available: false,
+      reason: 'account_not_recorded',
+      message: '沟通数据库没有 Bot 账号列，无法按账号筛选；结果未做归属推断。',
+    },
+    attribution: {
+      available: false,
+      reason: 'attribution_not_recorded',
+      message:
+        'muicebot_msg 没有插件归属列，assistant_events 位于独立的 assistant.sqlite3；跨库无法可靠关联，因此这里不推断插件或助手归属。',
+    },
+  }
+
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    if (path === '/api/session') {
+      return route.fulfill({ json: { csrf: 'csrf-token', must_change: false } })
+    }
+    if (path === '/api/meta') {
+      return route.fulfill({
+        json: {
+          version: 'test',
+          package_version: 'test',
+          build: { commit: 'test', built_at: '2026-12-10T00:00:00Z' },
+          features: {},
+        },
+      })
+    }
+    if (path === '/api/bot-name') {
+      return route.fulfill({ json: { name: '达妮娅', source: 'default' } })
+    }
+    if (path === '/api/logs/stream') {
+      return route.fulfill({
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream',
+          'cache-control': 'no-store',
+        },
+        body: 'event: line\ndata: {"line":"2026-12-10 10:00:02 [INFO] stream line"}\n\n',
+      })
+    }
+    if (path === '/api/logs') return route.fulfill({ json: logs })
+    if (path === '/api/conversations') {
+      conversationRequests.push(url)
+      return route.fulfill({ json: filteredConversations })
+    }
+    if (path === '/api/update') return route.fulfill({ json: update })
+    return route.fulfill({ json: {} })
+  })
+
+  await page.goto('/#/logs')
+  await page.getByRole('tab', { name: '沟通日志' }).click()
+  await expect(page.locator('[data-test="conversation-row"]')).toHaveCount(1)
+  await expect(page.locator('[data-test="conversation-account-notice"]')).toContainText(
+    'account_not_recorded',
+  )
+  await expect(page.locator('[data-test="conversation-attribution-notice"]')).toContainText(
+    '不推断',
+  )
+
+  await page.locator('[data-test="conv-account"]').fill('10001')
+  await page.locator('[data-test="conv-since"]').fill('2026-12-10T09:00')
+  await page.locator('[data-test="conv-until"]').fill('2026-12-10T11:00')
+  await page.locator('[data-test="conv-keyword"]').fill('早上好')
+  await page.getByRole('button', { name: '查询', exact: true }).click()
+
+  await expect.poll(() => conversationRequests.at(-1)?.searchParams.get('account')).toBe('10001')
+  const applied = conversationRequests.at(-1)!
+  expect(applied.searchParams.get('since')).toBe('2026-12-10T09:00')
+  expect(applied.searchParams.get('until')).toBe('2026-12-10T11:00')
+  expect(applied.searchParams.get('keyword')).toBe('早上好')
+  await expect(page.getByRole('button', { name: '查询', exact: true })).toBeEnabled()
+
+  await page.getByRole('button', { name: '加载更早' }).click()
+  await expect.poll(() => conversationRequests.at(-1)?.searchParams.has('before')).toBe(true)
+  const paged = conversationRequests.at(-1)!
+  expect(paged.searchParams.get('account')).toBe('10001')
+  expect(paged.searchParams.get('since')).toBe('2026-12-10T09:00')
+
+  await page.locator('[data-test="conv-clear"]').click()
+  await expect.poll(() => conversationRequests.at(-1)?.searchParams.has('account')).toBe(false)
+  await expect(page.locator('[data-test="conv-account"]')).toHaveValue('')
+  await expect(page.locator('[data-test="conv-since"]')).toHaveValue('')
+  await expect(page.locator('[data-test="conv-until"]')).toHaveValue('')
+  await expect(page.locator('[data-test="conv-keyword"]')).toHaveValue('')
+  const cleared = conversationRequests.at(-1)!
+  expect(cleared.searchParams.has('since')).toBe(false)
+  expect(cleared.searchParams.has('until')).toBe(false)
+  expect(cleared.searchParams.has('keyword')).toBe(false)
+})

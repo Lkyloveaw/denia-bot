@@ -909,7 +909,23 @@ async def overview(req: Request):
         live = await asyncio.to_thread(status_live.panel_snapshot)
     except Exception:
         live = None
-    return overview_service.snapshot(root=ROOT, bot=bot, server=live)
+    llm = None
+    rate = None
+    try:
+        _samples, state = status_stores()
+    except Exception:
+        state = None
+    if state is not None:
+        try:
+            llm = status_llm_mod.LLMQuality(state).summary(days=1)
+        except Exception:
+            llm = None
+        try:
+            samples = state.section('counters_history').get('samples') or []
+            rate = status_logic_mod.message_rate(samples, now=time.time())
+        except Exception:
+            rate = None
+    return overview_service.snapshot(root=ROOT, bot=bot, server=live, llm=llm, rate=rate)
 
 @app.get('/api/media/budget')
 def media_budget_status(req: Request):

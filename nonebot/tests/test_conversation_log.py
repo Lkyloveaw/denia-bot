@@ -62,6 +62,11 @@ def test_missing_database_degrades(tmp_path):
         'next_before': None,
         'profiles': [],
         'limit': 50,
+        'attribution': {
+            'available': False,
+            'reason': conversation_log.ATTRIBUTION_REASON,
+            'message': conversation_log.ATTRIBUTION_MESSAGE,
+        },
     }
 
 
@@ -368,3 +373,115 @@ def test_missing_db_still_degrades_with_time_filters(tmp_path):
     assert data['available'] is False
     assert data['reason'] == 'db_unavailable'
     assert data['items'] == []
+
+
+def test_attribution_is_always_unavailable_without_inference(tmp_path):
+    path = _database(
+        tmp_path,
+        [
+            {
+                'id': 1,
+                'time': '2026.12.10 10:00:00',
+                'groupid': '555',
+                'message': '普通消息',
+                'respond': '普通回复',
+            }
+        ],
+    )
+    data = conversation_log.query(path=path, account='10001')
+    attribution = data['attribution']
+    assert attribution['available'] is False
+    assert attribution['reason'] == conversation_log.ATTRIBUTION_REASON
+    assert '不推断' in attribution['message']
+    assert 'assistant_events' in attribution['message']
+
+    missing = conversation_log.query(path=tmp_path / 'missing' / 'db.sqlite3')
+    assert missing['attribution'] == attribution
+    assert set(data['items'][0]) == {
+        'id',
+        'time',
+        'userid',
+        'groupid',
+        'message',
+        'respond',
+        'profile',
+        'scope',
+    }
+
+
+def test_combined_filters_and_filtered_pagination(tmp_path):
+    path = _database(
+        tmp_path,
+        [
+            {
+                'id': 1,
+                'time': '2026.12.10 10:00:00',
+                'groupid': '555',
+                'profile': 'alice',
+                'message': 'alpha 项目',
+                'respond': 'ok',
+            },
+            {
+                'id': 2,
+                'time': '2026.12.10 11:00:00',
+                'groupid': '555',
+                'profile': 'alice',
+                'message': 'alpha 项目',
+                'respond': 'ok',
+            },
+            {
+                'id': 3,
+                'time': '2026.12.10 11:30:00',
+                'groupid': '-1',
+                'profile': 'alice',
+                'message': 'alpha 项目',
+                'respond': 'ok',
+            },
+            {
+                'id': 4,
+                'time': '2026.12.10 12:00:00',
+                'groupid': '555',
+                'profile': 'bob',
+                'message': 'alpha 项目',
+                'respond': 'ok',
+            },
+            {
+                'id': 5,
+                'time': '2026.12.10 13:00:00',
+                'groupid': '555',
+                'profile': 'alice',
+                'message': 'alpha 项目',
+                'respond': 'ok',
+            },
+            {
+                'id': 6,
+                'time': '2026.12.10 12:30:00',
+                'groupid': '555',
+                'profile': 'alice',
+                'message': 'alpha 交付',
+                'respond': 'ok',
+            },
+        ],
+    )
+    filters = {
+        'path': path,
+        'scope': 'group',
+        'profile': 'alice',
+        'keyword': 'alpha',
+        'since': '2026-12-10T10:30:00',
+        'until': '2026-12-10T14:00:00',
+        'account': '10001',
+        'limit': 1,
+    }
+    first = conversation_log.query(**filters)
+    assert [item['id'] for item in first['items']] == [5]
+    assert first['account_filter']['available'] is False
+    assert first['account_filter']['reason'] == conversation_log.ACCOUNT_UNAVAILABLE_REASON
+    assert first['attribution']['available'] is False
+
+    second = conversation_log.query(**filters, before=first['next_before'])
+    assert [item['id'] for item in second['items']] == [6]
+
+    third = conversation_log.query(**filters, before=second['next_before'])
+    assert [item['id'] for item in third['items']] == [2]
+    assert third['next_before'].endswith('|2')

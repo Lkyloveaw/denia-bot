@@ -20,6 +20,22 @@ export type SectionState = {
   error?: string | null
 }
 
+export type OverviewLlm = {
+  ok: number
+  total: number
+  fail: number
+  p95_ms: number | null
+  avg_ms: number | null
+}
+
+export type OverviewRate = {
+  total_per_min: number
+  recv_per_min: number | null
+  sent_per_min: number | null
+  window_seconds: number | null
+  samples: number | null
+}
+
 export type OverviewResponse = {
   generated_at: number
   cache_ttl?: number
@@ -48,6 +64,8 @@ export type OverviewResponse = {
     load?: string | null
     uptime?: number | null
     temp?: number | null
+    llm?: OverviewLlm | null
+    rate?: OverviewRate | null
   }
   errors: string[]
 }
