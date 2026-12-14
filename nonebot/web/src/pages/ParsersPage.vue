@@ -69,7 +69,12 @@ type ProxyRule = {
 
 type ProxyPlatform = {
   useProxy: boolean
+  proxyConfigured: boolean
+  proxyValid: boolean | null
+  proxyMasked: string
   effective: 'proxy' | 'direct'
+  effectivePriority: number
+  source: string
   reason: string
 }
 
@@ -77,7 +82,6 @@ type ProxyModel = {
   version: string
   general: { configured: boolean; valid: boolean | null; scheme: string; masked: string }
   platformProxySupported: boolean
-  platformProxyReason: string
   rules: ProxyRule[]
   platforms: Record<string, ProxyPlatform>
 }
@@ -118,6 +122,8 @@ const proxySaving = ref(false)
 const proxyUrl = ref('')
 const clearProxy = ref(false)
 const proxyDraft = ref<Record<string, boolean>>({})
+const platformProxyUrlDraft = ref<Record<string, string>>({})
+const platformProxyClearDraft = ref<Record<string, boolean>>({})
 
 const biliImage = ref('')
 const biliStatus = ref('')
@@ -234,7 +240,13 @@ function parseProxyModel(value: unknown): ProxyModel {
     if (!isRecord(raw)) continue
     platforms[key] = {
       useProxy: raw.use_proxy === true,
+      proxyConfigured: raw.proxy_configured === true,
+      proxyValid: typeof raw.proxy_valid === 'boolean' ? raw.proxy_valid : null,
+      proxyMasked: textOf(raw.proxy_masked),
       effective: raw.effective === 'proxy' ? 'proxy' : 'direct',
+      effectivePriority:
+        typeof raw.effective_priority === 'number' ? raw.effective_priority : 3,
+      source: textOf(raw.source, raw.effective === 'proxy' ? 'general_proxy' : 'direct'),
       reason: textOf(raw.reason),
     }
   }
@@ -249,6 +261,7 @@ function parseProxyModel(value: unknown): ProxyModel {
         }))
     : []
   const platformProxy = isRecord(value.platform_proxy) ? value.platform_proxy : {}
+  const supported = isRecord(value.supported) ? value.supported : {}
   return {
     version: textOf(value.version),
     general: {
@@ -257,8 +270,8 @@ function parseProxyModel(value: unknown): ProxyModel {
       scheme: textOf(general.scheme),
       masked: textOf(general.masked),
     },
-    platformProxySupported: platformProxy.supported === true,
-    platformProxyReason: textOf(platformProxy.reason),
+    platformProxySupported:
+      platformProxy.supported === true || supported.platform_proxy === true,
     rules,
     platforms,
   }
@@ -394,8 +407,16 @@ async function loadOAuth(): Promise<void> {
 function applyProxyModel(model: ProxyModel): void {
   proxy.value = model
   const draft: Record<string, boolean> = {}
-  for (const [key, entry] of Object.entries(model.platforms)) draft[key] = entry.useProxy
+  const urlDraft: Record<string, string> = {}
+  const clearDraft: Record<string, boolean> = {}
+  for (const [key, entry] of Object.entries(model.platforms)) {
+    draft[key] = entry.useProxy
+    urlDraft[key] = ''
+    clearDraft[key] = false
+  }
   proxyDraft.value = draft
+  platformProxyUrlDraft.value = urlDraft
+  platformProxyClearDraft.value = clearDraft
 }
 
 async function loadProxy(): Promise<void> {
@@ -733,6 +754,19 @@ function setProxyDraft(key: string, value: boolean): void {
   proxyDraft.value = { ...proxyDraft.value, [key]: value }
 }
 
+function setProxyPlatformUrl(key: string, event: Event): void {
+  const value = event.target instanceof HTMLInputElement ? event.target.value : ''
+  platformProxyUrlDraft.value = { ...platformProxyUrlDraft.value, [key]: value }
+}
+
+function setProxyPlatformClear(key: string, value: boolean): void {
+  platformProxyClearDraft.value = { ...platformProxyClearDraft.value, [key]: value }
+}
+
+function proxyPlatformLabel(key: string): string {
+  return config.value?.templates[key]?.label ?? key
+}
+
 function setClearProxy(value: boolean): void {
   clearProxy.value = value
 }
@@ -752,11 +786,28 @@ async function saveProxy(): Promise<void> {
     const draft = proxyDraft.value[key] === true
     if (draft !== entry.useProxy) useProxy[key] = draft
   }
+  const platformProxy: Record<string, { proxy?: string; clear?: boolean }> = {}
+  for (const key of Object.keys(model.platforms)) {
+    const url = (platformProxyUrlDraft.value[key] ?? '').trim()
+    const clear = platformProxyClearDraft.value[key] === true
+    if (clear && url) {
+      proxyError.value = `${proxyPlatformLabel(key)}：不能同时填写平台代理地址和清除平台代理`
+      return
+    }
+    if (url) platformProxy[key] = { proxy: url }
+    else if (clear) platformProxy[key] = { clear: true }
+  }
   const body: Record<string, unknown> = { version: model.version }
   if (url) body.proxy = url
   if (clearProxy.value) body.clear_proxy = true
   if (Object.keys(useProxy).length) body.use_proxy = useProxy
-  if (!url && !clearProxy.value && !Object.keys(useProxy).length) {
+  if (Object.keys(platformProxy).length) body.platform_proxy = platformProxy
+  if (
+    !url &&
+    !clearProxy.value &&
+    !Object.keys(useProxy).length &&
+    !Object.keys(platformProxy).length
+  ) {
     proxyMessage.value = '没有需要保存的代理修改'
     return
   }
@@ -868,7 +919,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <p class="text-hint">
-            面板不会回显 Cookie、Token 或代理地址；导入后需重启机器人生效。
+            面板不会回显 Cookie、Token 或代理地址。cookies.txt 与 B 站登录态文件写入后自动热加载，无需重启；代理、平台启用开关与小红书扫码结果保存后需重启机器人。
             {{ activePlatform.hasCookies ? '' : '该平台不支持 Cookie 导入。' }}
           </p>
         </div>
@@ -889,7 +940,7 @@ onBeforeUnmount(() => {
               @files="onCookieFiles"
               @reject="onDropReject"
             />
-            <p class="text-hint">仅支持 Netscape cookies.txt，最大 32 KiB；文件值不会在页面回显。</p>
+            <p class="text-hint">仅支持 Netscape cookies.txt，最大 32 KiB；文件值不会在页面回显，写入后机器人自动热加载，无需重启。</p>
           </div>
           <div class="import-target">
             <p class="field-label">导入目标平台</p>
@@ -1048,7 +1099,7 @@ onBeforeUnmount(() => {
 
       <SectionCard
         title="代理优先级"
-        description="解析器只有一个通用代理地址和各平台 use_proxy 开关；平台独立代理不受支持。"
+        description="优先级：平台独立代理 → 通用代理 → 直连；无论哪一级，地址格式无效时都会回退到下一级，地址只写不读（只显示掩码）。"
         icon="⇄"
       >
         <template #actions>
@@ -1121,7 +1172,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <h3>各平台使用代理</h3>
+          <h3>各平台代理</h3>
           <ul class="proxy-platforms">
             <li
               v-for="row in proxyPlatformRows"
@@ -1131,15 +1182,60 @@ onBeforeUnmount(() => {
               <div class="proxy-platform-text">
                 <strong>{{ row.label }}</strong>
                 <span class="text-hint">
-                  {{ row.effective === 'proxy' ? '当前使用通用代理' : '当前直连' }} · {{ row.reason }}
+                  {{
+                    row.effective === 'proxy'
+                      ? row.source === 'platform_proxy'
+                        ? '当前使用平台独立代理'
+                        : '当前使用通用代理'
+                      : '当前直连'
+                  }}
+                  · {{ row.reason }}
+                </span>
+                <span
+                  class="badge"
+                  :class="row.proxyConfigured ? (row.proxyValid === false ? 'warn' : 'ok') : ''"
+                  :data-test="`parser-proxy-platform-masked-${row.key}`"
+                >
+                  {{
+                    row.proxyConfigured
+                      ? row.proxyValid === false
+                        ? '平台代理地址无效'
+                        : `平台代理 ${row.proxyMasked}`
+                      : '平台代理未配置'
+                  }}
                 </span>
               </div>
-              <AppSwitch
-                :model-value="proxyDraft[row.key] === true"
-                :label="`${row.label} 使用代理`"
-                :data-test="`parser-proxy-toggle-${row.key}`"
-                @update:model-value="(value) => setProxyDraft(row.key, value)"
-              />
+              <div class="proxy-platform-controls">
+                <AppField
+                  :id="`parserProxyPlatform-${row.key}`"
+                  label="平台独立代理"
+                  hint="只写不读；留空保持不变，清除请用右侧开关。"
+                >
+                  <input
+                    :id="`parserProxyPlatform-${row.key}`"
+                    :value="platformProxyUrlDraft[row.key] ?? ''"
+                    type="password"
+                    autocomplete="new-password"
+                    placeholder="http://127.0.0.1:7890"
+                    :data-test="`parser-proxy-platform-url-${row.key}`"
+                    @input="setProxyPlatformUrl(row.key, $event)"
+                  />
+                </AppField>
+                <div class="proxy-platform-actions">
+                  <AppSwitch
+                    :model-value="platformProxyClearDraft[row.key] === true"
+                    label="清除平台独立代理"
+                    :data-test="`parser-proxy-platform-clear-${row.key}`"
+                    @update:model-value="(value) => setProxyPlatformClear(row.key, value)"
+                  />
+                  <AppSwitch
+                    :model-value="proxyDraft[row.key] === true"
+                    :label="`${row.label} 使用代理`"
+                    :data-test="`parser-proxy-toggle-${row.key}`"
+                    @update:model-value="(value) => setProxyDraft(row.key, value)"
+                  />
+                </div>
+              </div>
             </li>
           </ul>
 
@@ -1404,6 +1500,24 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 2px;
   min-width: 0;
+}
+
+.proxy-platform-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.proxy-platform-controls .field {
+  min-width: 240px;
+}
+
+.proxy-platform-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
 }
 
 .oauth-status {

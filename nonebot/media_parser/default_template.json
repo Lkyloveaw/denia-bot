@@ -3,6 +3,7 @@
     "__template_key": "bilibili",
     "enable": true,
     "use_proxy": false,
+    "proxy": "",
     "cookies": "",
     "video_codecs": "AVC",
     "video_quality": "_720P",
@@ -12,30 +13,35 @@
     "__template_key": "douyin",
     "enable": true,
     "use_proxy": false,
+    "proxy": "",
     "cookies": ""
   },
   {
     "__template_key": "kuaishou",
     "enable": true,
     "use_proxy": false,
+    "proxy": "",
     "cookies": ""
   },
   {
     "__template_key": "weibo",
     "enable": true,
     "use_proxy": false,
+    "proxy": "",
     "cookies": ""
   },
   {
     "__template_key": "xhs",
     "enable": true,
     "use_proxy": false,
+    "proxy": "",
     "cookies": ""
   },
   {
     "__template_key": "jmcomic",
     "enable": true,
     "use_proxy": false,
+    "proxy": "",
     "image_send_mode": "pdf",
     "nsfw": "blur",
     "max_page": 50
@@ -44,6 +50,7 @@
     "__template_key": "xiaoheihe",
     "enable": true,
     "use_proxy": false,
+    "proxy": "",
     "cookies": "",
     "show_body_text": true,
     "use_original_image": true,

@@ -23,7 +23,7 @@ def schema():
     data = json.loads(SCHEMA_PATH.read_text(encoding='utf-8'))
     data['whitelist']['hint'] = '每行填写 group:群号 或 private:QQ号；留空表示不限制。'
     data['blacklist']['hint'] = '每行填写 group:群号 或 private:QQ号；黑名单会话不解析链接。'
-    data['proxy']['hint'] = '输入新的代理地址以替换现有地址；留空保持现有配置，勾选清除可恢复直连。'
+    data['proxy']['hint'] = '如 http://127.0.0.1:7890，留空则直连。各平台的独立代理优先于该地址；平台未配置独立代理时回退到此地址。'
     data['media_tools_paths'] = {'type': 'list', 'description': 'FFmpeg 工具目录', 'hint': '每行一个目录，按顺序查找 ffmpeg 和 ffprobe'}
     data['snowluma_container_cache'] = {'type': 'bool', 'description': 'SnowLuma 容器共享缓存', 'hint': 'SnowLuma 容器将本项目 snowluma 目录挂载为 /app/data 时启用，供容器读取解析出的媒体文件。'}
     return data
@@ -46,7 +46,7 @@ def public():
     secrets = {'proxy': bool(data.get('proxy'))}
     data['proxy'] = ''
     for name, entry in platforms.items():
-        for key in SECRET_FIELDS - {'proxy'}:
+        for key in SECRET_FIELDS:
             if key in entry:
                 secrets[f'{name}.{key}'] = bool(entry[key])
                 entry[key] = ''
