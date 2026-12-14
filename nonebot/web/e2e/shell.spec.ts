@@ -67,6 +67,7 @@ test('overview failed zones open an accessible details drawer', async ({ page })
           replies: null,
           tokens: null,
           tasks_pending: null,
+          tasks_running: null,
           subscriptions_due: null,
           alerts: null,
         },

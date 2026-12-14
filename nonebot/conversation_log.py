@@ -25,8 +25,12 @@ import private_env
 DEFAULT_PATH = Path(__file__).resolve().parent / 'data' / 'db.sqlite3'
 PACKAGE_ROOT = Path(__file__).resolve().parent
 MAX_LIMIT = 200
-ASSISTANT_ATTRIBUTION_REASON = 'assistant_events_in_separate_db'
+ATTRIBUTION_REASON = 'attribution_not_recorded'
 ACCOUNT_UNAVAILABLE_REASON = 'account_not_recorded'
+ATTRIBUTION_MESSAGE = (
+    'muicebot_msg 没有插件归属列，assistant_events 位于独立的 assistant.sqlite3；'
+    '跨库无法可靠关联，因此这里不推断插件或助手归属。'
+)
 
 _TABLE = 'muicebot_msg'
 _REQUIRED_COLUMNS = frozenset({'id', 'time', 'userid', 'groupid', 'message', 'respond', 'profile'})
@@ -215,6 +219,11 @@ def query(
         'next_before': None,
         'profiles': profiles,
         'limit': limit,
+        'attribution': {
+            'available': False,
+            'reason': ATTRIBUTION_REASON,
+            'message': ATTRIBUTION_MESSAGE,
+        },
     }
     if reason is not None:
         return result

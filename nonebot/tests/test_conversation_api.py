@@ -110,5 +110,38 @@ class ConversationApiTest(unittest.TestCase):
         )
         self.assertEqual(len(data['items']), 2)
 
+    def test_combined_account_time_profile_scope_keyword_and_attribution(self):
+        response = self.client.get(
+            '/api/conversations'
+            '?account=999'
+            '&since=2026-12-10T10:30:00'
+            '&until=2026-12-10T11:30:00'
+            '&profile=work'
+            '&scope=group'
+            '&keyword=token',
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertTrue(data['available'])
+        self.assertEqual([item['id'] for item in data['items']], [2])
+        self.assertFalse(data['account_filter']['available'])
+        self.assertEqual(
+            data['account_filter']['reason'],
+            conversation_log.ACCOUNT_UNAVAILABLE_REASON,
+        )
+        self.assertFalse(data['attribution']['available'])
+        self.assertEqual(
+            data['attribution']['reason'],
+            conversation_log.ATTRIBUTION_REASON,
+        )
+        self.assertIn('不推断', data['attribution']['message'])
+        self.assertEqual(
+            set(data['items'][0]),
+            {'id', 'time', 'userid', 'groupid', 'message', 'respond', 'profile', 'scope'},
+        )
+        self.assertNotIn('supersecret', data['items'][0]['message'])
+
+
 if __name__ == '__main__':
     unittest.main()
