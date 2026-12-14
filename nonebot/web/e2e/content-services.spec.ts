@@ -83,6 +83,17 @@ test('subscriptions page groups items and degrades the summary', async ({ page }
               title: 'UP 主动态',
               source_url: 'https://space.bilibili.com/1',
             },
+            {
+              id: '1700000000002-cccccccccccc',
+              kind: 'game_event',
+              scope: 'group:123456',
+              enabled: true,
+              next_due: '2026-12-13T08:00:00+08:00',
+              last_delivery: null,
+              failure: null,
+              title: '游戏活动推送',
+              source_url: 'https://example.com/game-events',
+            },
           ],
           errors: [{ kind: 'disaster', reason: '灾害配置暂不可用' }],
           generated_at: '2026-12-11T12:00:00+08:00',
@@ -122,8 +133,11 @@ test('subscriptions page groups items and degrades the summary', async ({ page }
   await page.goto('/#/subscriptions')
   await expect(page.locator('h1')).toHaveText('订阅')
   await expect(page.locator('[data-test=subscriptions-page]')).toBeVisible()
-  await expect(page.locator('[data-test=subscriptions-item]')).toHaveCount(2)
+  await expect(page.locator('[data-test=subscriptions-item]')).toHaveCount(3)
   await expect(page.locator('[data-test=subscriptions-degraded]')).toContainText('灾害预警')
+  const gameSource = page.locator('[data-test=subscriptions-source]').last()
+  await expect(gameSource).toHaveAttribute('href', 'https://example.com/game-events')
+  await expect(gameSource).toHaveAttribute('rel', /noopener/)
   await expect(page.locator('[data-test=subscriptions-summary-bullets]')).toContainText('要点一')
   await expect(page.locator('[data-test=subscriptions-fallback]')).toContainText('模型不可用')
   expect(pageErrors).toEqual([])

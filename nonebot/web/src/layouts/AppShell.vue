@@ -68,7 +68,7 @@ const descriptions: Record<string, string> = {
   status: 'Bot 与 QQ 连接、主机资源和重启控制。',
   logs: '运行日志、沟通日志与更新状态。',
   assistant: '任务输入、队列、执行轨迹与结果将在助手 v3 交付。',
-  timeline: '统一内容时间线将在内容与服务阶段交付。',
+  timeline: '统一查看 B 站动态与游戏活动，按来源、账号、会话和时间筛选。',
   memes: '按套管理表情包，批量调整权重与情绪标签。',
   memory: '按用户查看记忆，调整类型、范围与置信度。',
   topics: '按群查看近期关键词与发言统计，并控制是否开启。',

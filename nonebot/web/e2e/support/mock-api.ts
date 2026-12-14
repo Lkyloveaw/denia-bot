@@ -144,6 +144,17 @@ export async function mockApi(page: Page): Promise<void> {
       return route.fulfill({ json: memeAutoTagFixture })
     }
     if (path === '/api/overview') return route.fulfill({ json: overview })
+    if (path === '/api/timeline') {
+      return route.fulfill({
+        json: {
+          items: [],
+          next_cursor: null,
+          has_more: false,
+          generated_at: '2026-12-14T00:00:00Z',
+          errors: [],
+        },
+      })
+    }
     if (path === '/api/bot-name') {
       return route.fulfill({ json: { name: '达妮娅', source: 'default' } })
     }
