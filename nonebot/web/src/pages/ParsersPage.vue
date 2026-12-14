@@ -130,6 +130,10 @@ const biliStatus = ref('')
 const biliError = ref('')
 const biliBusy = ref(false)
 const biliPolling = ref(false)
+const biliPasteText = ref('')
+const biliPasteBusy = ref(false)
+const biliPasteError = ref('')
+const biliPasteStatus = ref('')
 let biliTimer: number | null = null
 let biliUrl = ''
 
@@ -332,6 +336,10 @@ const xhsQrSrc = computed(() =>
 
 const xhsActive = computed(() =>
   xhsPhase.value === 'waiting' || xhsPhase.value === 'scanned' || xhsPhase.value === 'ready',
+)
+
+const canImportBiliPaste = computed(
+  () => biliPasteText.value.trim() !== '' && !biliPasteBusy.value,
 )
 
 const XHS_PHASE_LABELS: Record<XhsPhase, string> = {
@@ -597,6 +605,39 @@ async function pollBiliQr(): Promise<void> {
     stopBiliPolling()
   } finally {
     biliPolling.value = false
+  }
+}
+
+async function importBiliPaste(): Promise<void> {
+  if (!canImportBiliPaste.value) return
+  const text = biliPasteText.value
+  biliPasteError.value = ''
+  biliPasteStatus.value = ''
+  if (
+    text.length > MAX_COOKIE_BYTES ||
+    new TextEncoder().encode(text).length > MAX_COOKIE_BYTES
+  ) {
+    biliPasteError.value = '粘贴内容超过 32 KiB，请只粘贴目标站点的 Cookie 或 JSON'
+    return
+  }
+  biliPasteBusy.value = true
+  try {
+    const result = await api.post<unknown>('/api/parser/bilibili/cookies', { cookies: text })
+    const message = isRecord(result) ? textOf(result.message) : ''
+    const credentialWritten = !isRecord(result) || result.credential_written !== false
+    biliPasteStatus.value = credentialWritten
+      ? `${message || 'B 站 Cookie 已导入'}；登录态已热加载，无需重启机器人。`
+      : `${message || 'B 站 Cookie 已导入'}；登录态文件写入失败，请检查后重试。`
+    toast.push('B 站 Cookie 已导入', 'success')
+    biliPasteText.value = ''
+    await loadParser(true)
+    if (loadError.value) {
+      biliPasteStatus.value = `${biliPasteStatus.value} 列表刷新失败：${loadError.value}`
+    }
+  } catch (exc) {
+    biliPasteError.value = errorText(exc, 'B 站 Cookie 导入失败')
+  } finally {
+    biliPasteBusy.value = false
   }
 }
 
@@ -1019,7 +1060,7 @@ onBeforeUnmount(() => {
 
       <SectionCard
         title="Bilibili 扫码登录"
-        description="扫码成功后写入登录态；失败时仍可使用 Cookie 导入。"
+        description="扫码成功后写入登录态；也可在下方粘贴 Cookie / JSON 导入，成功后自动热加载，无需重启。"
         icon="▤"
       >
         <div class="qr-grid">
@@ -1050,6 +1091,56 @@ onBeforeUnmount(() => {
             />
             <p v-else class="empty">尚未生成二维码</p>
           </div>
+        </div>
+
+        <div class="bili-paste" data-test="parser-bili-paste">
+          <h3>粘贴导入 Cookie / JSON</h3>
+          <p class="text-hint">
+            支持 <code>SESSDATA=…; bili_jct=…; DedeUserID=…</code> 形式的 Cookie、JSON 对象，以及浏览器导出的
+            name/value JSON 数组。与扫码共用登录态写入；成功后自动热加载，无需重启机器人。
+          </p>
+          <AppField
+            id="parserBiliPaste"
+            label="Cookie 或 JSON"
+            hint="只提交、不回显；最大 32 KiB。"
+          >
+            <textarea
+              id="parserBiliPaste"
+              v-model="biliPasteText"
+              rows="4"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="SESSDATA=...; bili_jct=...; DedeUserID=..."
+              data-test="parser-bili-paste-input"
+            />
+          </AppField>
+          <div class="form-actions">
+            <AppButton
+              variant="primary"
+              :disabled="!canImportBiliPaste"
+              data-test="parser-bili-paste-import"
+              @click="importBiliPaste"
+            >
+              {{ biliPasteBusy ? '导入中…' : '粘贴导入' }}
+            </AppButton>
+            <span class="hint">也可直接粘贴 JSON 对象或数组。</span>
+          </div>
+          <p
+            v-if="biliPasteError"
+            class="notice error"
+            role="alert"
+            data-test="parser-bili-paste-error"
+          >
+            {{ biliPasteError }}
+          </p>
+          <p
+            v-if="biliPasteStatus"
+            class="notice"
+            role="status"
+            data-test="parser-bili-paste-status"
+          >
+            {{ biliPasteStatus }}
+          </p>
         </div>
       </SectionCard>
 
@@ -1412,6 +1503,31 @@ onBeforeUnmount(() => {
   grid-template-columns: minmax(0, 1fr) 180px;
   gap: var(--gap-grid);
   align-items: start;
+}
+
+.bili-paste {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-faint);
+}
+
+.bili-paste h3 {
+  margin: 0;
+}
+
+.bili-paste p {
+  margin: 0;
+}
+
+.bili-paste code {
+  padding: 1px 5px;
+  border-radius: var(--r-8);
+  background: var(--surface-2);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-12);
+  overflow-wrap: anywhere;
 }
 
 .qr-actions {

@@ -416,3 +416,172 @@ test('parsers page renders platform proxies and disabled OAuth', async ({ page }
   await expect(page.locator('[data-test=parser-oauth-disabled]')).toBeDisabled()
   expect(pageErrors).toEqual([])
 })
+
+test('parsers page imports Bilibili credentials by paste', async ({ page }) => {
+  const pageErrors = collectPageErrors(page)
+  let cookieConfigured = false
+  let parserLoads = 0
+  const importBodies: Array<Record<string, unknown>> = []
+  const cookieHeader = 'SESSDATA=header-sess; bili_jct=header-jct; DedeUserID=123456'
+  const jsonObject = '{"SESSDATA":"json-sess","bili_jct":"json-jct","DedeUserID":"654321"}'
+  const jsonArray =
+    '[{"name":"SESSDATA","value":"array-sess"},' +
+    '{"name":"bili_jct","value":"array-jct"},' +
+    '{"name":"DedeUserID","value":"123456"}]'
+  const oversized = 'x'.repeat(32 * 1024 + 1)
+
+  const parserPayload = () => ({
+    version: 'v1',
+    schema: {
+      parsers_template: {
+        templates: {
+          bilibili: {
+            name: 'Bilibili解析器',
+            items: { cookies: {}, use_proxy: {}, proxy: {} },
+          },
+        },
+      },
+    },
+    platforms: { bilibili: { enable: true, use_proxy: false, proxy: '' } },
+    secrets: { 'bilibili.cookies': cookieConfigured, 'bilibili.proxy': false },
+    summary: { enabled: 1, total: 1 },
+  })
+  const successPayload = {
+    ok: true,
+    platform: 'bilibili',
+    secrets: { 'bilibili.cookies': true },
+    count: 3,
+    cookie_file_written: true,
+    credential_written: true,
+    message: 'B 站 Cookie 已导入（3 条）',
+  }
+
+  await mockApis(page, async (route, path, method) => {
+    if (path === '/api/parser' && method === 'GET') {
+      parserLoads += 1
+      await route.fulfill({ json: parserPayload() })
+      return true
+    }
+    if (path === '/api/parser/oauth') {
+      await route.fulfill({
+        json: {
+          supported: false,
+          configured: false,
+          providers: [],
+          methods: ['qrcode', 'cookies'],
+          reason: '未配置 OAuth 登录',
+        },
+      })
+      return true
+    }
+    if (path === '/api/parser/proxy') {
+      await route.fulfill({ json: {} })
+      return true
+    }
+    if (path === '/api/parser/bilibili/cookies' && method === 'POST') {
+      const body = route.request().postDataJSON() as Record<string, unknown>
+      importBodies.push(body)
+      const raw = typeof body.cookies === 'string' ? body.cookies : ''
+      if (raw === cookieHeader || raw === jsonObject || raw === jsonArray) {
+        cookieConfigured = true
+        await route.fulfill({ json: successPayload })
+        return true
+      }
+      if (raw === '{not json') {
+        await route.fulfill({ status: 400, json: { detail: 'JSON 格式无效' } })
+        return true
+      }
+      if (raw === '{"SESSDATA":"only-sess"}') {
+        await route.fulfill({
+          status: 400,
+          json: { detail: '缺少 Cookie 字段：bili_jct' },
+        })
+        return true
+      }
+      await route.fulfill({ status: 400, json: { detail: '测试未识别的 Cookie 内容' } })
+      return true
+    }
+    return false
+  })
+
+  await page.goto('/#/parsers')
+  await expect(page.locator('h1')).toHaveText('解析与登录')
+  await expect(page.locator('[data-test=parser-bili-paste]')).toBeVisible()
+  await expect(page.locator('[data-test=parser-bili-paste]')).toContainText(
+    '粘贴导入 Cookie / JSON',
+  )
+  await expect(page.locator('[data-test=parser-bili-qr-start]')).toBeVisible()
+  await expect(page.locator('[data-test=parser-dropzone]')).toBeVisible()
+  const input = page.locator('[data-test=parser-bili-paste-input]')
+  const importButton = page.locator('[data-test=parser-bili-paste-import]')
+  const status = page.locator('[data-test=parser-bili-paste-status]')
+  const error = page.locator('[data-test=parser-bili-paste-error]')
+  const credentialStatus = page.locator('[data-test=parser-credential-status]')
+
+  await expect(importButton).toBeDisabled()
+  await expect(credentialStatus).toContainText('Cookie 未配置')
+
+  await input.fill(oversized)
+  await expect(importButton).toBeEnabled()
+  await importButton.click()
+  await expect(error).toContainText('32 KiB')
+  await expect(input).toHaveValue(oversized)
+  expect(importBodies).toHaveLength(0)
+
+  await input.fill(cookieHeader)
+  await importButton.click()
+  await expect(status).toContainText('B 站 Cookie 已导入（3 条）')
+  await expect(status).toContainText('热加载')
+  await expect(status).toContainText('无需重启')
+  await expect(input).toHaveValue('')
+  await expect(credentialStatus).toContainText('Cookie 已配置')
+  await expect.poll(() => parserLoads).toBe(2)
+  expect(importBodies[0]).toEqual({ cookies: cookieHeader })
+  await expect(status).not.toContainText('header-sess')
+  await expect(page.locator('body')).not.toContainText('header-sess')
+
+  const loadsAfterSuccess = parserLoads
+  await input.fill('{not json')
+  await importButton.click()
+  await expect(error).toHaveText('JSON 格式无效')
+  await expect(input).toHaveValue('{not json')
+  await expect(credentialStatus).toContainText('Cookie 已配置')
+  expect(parserLoads).toBe(loadsAfterSuccess)
+
+  const missingField = '{"SESSDATA":"only-sess"}'
+  await input.fill(missingField)
+  await importButton.click()
+  await expect(error).toHaveText('缺少 Cookie 字段：bili_jct')
+  await expect(input).toHaveValue(missingField)
+  await expect(error).not.toContainText('only-sess')
+  await expect(credentialStatus).toContainText('Cookie 已配置')
+  expect(parserLoads).toBe(loadsAfterSuccess)
+
+  await input.fill(jsonObject)
+  await importButton.click()
+  await expect(status).toContainText('B 站 Cookie 已导入（3 条）')
+  await expect(status).toContainText('热加载')
+  await expect(input).toHaveValue('')
+  await expect(credentialStatus).toContainText('Cookie 已配置')
+  await expect.poll(() => parserLoads).toBe(3)
+  await expect(error).toHaveCount(0)
+  await expect(page.locator('body')).not.toContainText('json-sess')
+
+  await input.fill(jsonArray)
+  await importButton.click()
+  await expect(status).toContainText('B 站 Cookie 已导入（3 条）')
+  await expect(status).toContainText('热加载')
+  await expect(status).toContainText('无需重启')
+  await expect(input).toHaveValue('')
+  await expect(credentialStatus).toContainText('Cookie 已配置')
+  await expect.poll(() => parserLoads).toBe(4)
+  expect(importBodies).toEqual([
+    { cookies: cookieHeader },
+    { cookies: '{not json' },
+    { cookies: missingField },
+    { cookies: jsonObject },
+    { cookies: jsonArray },
+  ])
+  await expect(page.locator('body')).not.toContainText('array-sess')
+  expect(pageErrors).toEqual([])
+})
