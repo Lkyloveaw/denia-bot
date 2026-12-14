@@ -21,7 +21,8 @@
 
 from __future__ import annotations
 
-import os
+import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
 
@@ -89,6 +90,133 @@ SCHEMA = {
         'reload': 'restart',
     },
 }
+
+
+#: 每张图片在 JSON 请求体里除 base64 本体外的 data-URI/内容块开销。
+DATA_URI_OVERHEAD = len('{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,"}}')
+#: 请求体自身的 JSON 包裹、role/content 字段等固定开销的保守估计。
+REQUEST_ENVELOPE_BYTES = 512
+
+
+@dataclass
+class ImageBatchPlan:
+    """按请求体上限切好的连续批次。
+
+    `batches` 里是原资源列表的下标，顺序与输入一致；`oversized` 是单张
+    「自身编码体积 + 请求基础体积」就超过上限、连单独发一次都不值得的下标。
+    """
+
+    batches: List[List[int]]
+    oversized: List[int]
+
+
+def encoded_size(path) -> int:
+    """base64 编码后的字符数：每 3 字节原始数据约 4 个字符。
+
+    只算编码本体，不含 `data:image/...;base64,` 与 JSON 内容块开销；
+    后者由 `DATA_URI_OVERHEAD` / `estimate_base_bytes` 补上。
+    """
+    if isinstance(path, (bytes, bytearray, memoryview)):
+        raw = len(path)
+    else:
+        try:
+            raw = Path(path).stat().st_size
+        except (OSError, TypeError, ValueError):
+            return 0
+    return 4 * ((raw + 2) // 3)
+
+
+def _json_bytes(value: object) -> int:
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    except (TypeError, ValueError):
+        encoded = str(value)
+    return len(encoded.encode('utf-8'))
+
+
+def estimate_base_bytes(
+    prompt: str = '',
+    system: Optional[str] = None,
+    history: Iterable[object] = (),
+    tools: object = None,
+) -> int:
+    """估算不含图片本体时，一次模型请求序列化后的字节数。
+
+    OpenAI provider 会把 prompt/system/history/tools 连同图片内容块一起
+    `json` 序列化；图片之外的部分（含 JSON 转义与固定包裹）也要占请求体额度，
+    不能只把 base64 大小加起来。历史媒体在此之前已被剥离，不计入。
+    """
+    rows = [
+        {
+            'message': getattr(item, 'message', '') or '',
+            'respond': getattr(item, 'respond', '') or '',
+        }
+        for item in (history or ())
+    ]
+    payload = {
+        'prompt': prompt or '',
+        'system': system or '',
+        'history': rows,
+        'tools': tools if tools is not None else [],
+    }
+    return _json_bytes(payload) + REQUEST_ENVELOPE_BYTES
+
+
+def plan_image_batches(
+    sizes: Sequence[int],
+    budget: int,
+    base_bytes: int = 0,
+) -> ImageBatchPlan:
+    """按顺序把图片切成连续批次，尽量让每批不超过 `budget`。
+
+    每批实际体积是 `base_bytes + 本批图片体积之和`。`budget <= 0` 表示不限制，
+    全部放进一批；单张图片自身就超过上限时记入 `oversized`，不单独发请求，
+    避免明知 413 还打一次上游。输入不会被修改。
+    """
+    values = [max(0, int(size or 0)) for size in sizes]
+    base = max(0, int(base_bytes or 0))
+    try:
+        cap = int(budget)
+    except (TypeError, ValueError):
+        cap = 0
+    if not values:
+        return ImageBatchPlan([], [])
+    if cap <= 0:
+        return ImageBatchPlan([list(range(len(values)))], [])
+
+    batches: List[List[int]] = []
+    oversized: List[int] = []
+    current: List[int] = []
+    current_bytes = base
+    for index, size in enumerate(values):
+        if base + size > cap:
+            oversized.append(index)
+            continue
+        if current and current_bytes + size > cap:
+            batches.append(current)
+            current = []
+            current_bytes = base
+        current.append(index)
+        current_bytes += size
+    if current:
+        batches.append(current)
+    return ImageBatchPlan(batches, oversized)
+
+
+def failed_images_note(indices: Iterable[int]) -> str:
+    """把失败下标（0 基）写成 1 基、唯一、升序的可见说明；没有失败时返回空串。"""
+    numbers = set()
+    for index in indices:
+        try:
+            value = int(index)
+        except (TypeError, ValueError):
+            continue
+        if value >= 0:
+            numbers.add(value + 1)
+    if not numbers:
+        return ''
+    joined = '、'.join(str(number) for number in sorted(numbers))
+    return f'（第 {joined} 张图片未能发送，已省略）'
 
 
 def is_image(resource: object) -> bool:

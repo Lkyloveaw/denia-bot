@@ -200,6 +200,67 @@ def t_cleanup_images_counts_deleted():
         assert not a.exists() and not b.exists() and outside.exists()
 
 
+# ---------------------------------------------------------------- 请求体分批
+
+
+def t_encoded_size_counts_base64_padding():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "a.bin"
+        path.write_bytes(b"abc")
+        assert il.encoded_size(path) == 4
+        path.write_bytes(b"abcd")
+        assert il.encoded_size(path) == 8
+        assert il.encoded_size(Path(tmp) / "missing-image") == 0
+    assert il.encoded_size(b"abc") == 4
+
+
+def t_estimate_base_bytes_includes_prompt_system_history_tools():
+    class Hist:
+        message = "历史消息"
+        respond = "历史回复"
+
+    base = il.estimate_base_bytes(prompt="hi")
+    assert il.estimate_base_bytes(prompt="hi" * 100) > base
+    assert il.estimate_base_bytes(prompt="hi", system="系" * 100) > base + 90
+    assert il.estimate_base_bytes(prompt="hi", history=[Hist()]) > base
+    tools = [{"type": "function", "function": {"name": "x", "description": "y" * 100}}]
+    assert il.estimate_base_bytes(prompt="hi", tools=tools) > base
+
+
+def t_plan_image_batches_preserves_order_with_base_bytes():
+    plan = il.plan_image_batches([40, 40, 40, 40, 40], 100, 10)
+    assert plan.batches == [[0, 1], [2, 3], [4]]
+    assert plan.oversized == []
+    # 30 字节基础开销后，两张 40 字节的图已经超过 100。
+    assert il.plan_image_batches([40, 40], 100, 30).batches == [[0], [1]]
+
+
+def t_plan_image_batches_zero_budget_is_one_batch():
+    plan = il.plan_image_batches([10 ** 9, 10 ** 9, 10 ** 9], 0, 999)
+    assert plan.batches == [[0, 1, 2]]
+    assert plan.oversized == []
+
+
+def t_plan_image_batches_marks_locally_oversized_image():
+    plan = il.plan_image_batches([10, 200, 10], 100, 10)
+    assert plan.oversized == [1]
+    assert plan.batches == [[0, 2]], "超限图被跳过，其余图仍按原顺序连续分批"
+
+
+def t_plan_image_batches_does_not_mutate_input():
+    sizes = [70, 70, 70]
+    plan = il.plan_image_batches(sizes, 100, 10)
+    assert sizes == [70, 70, 70]
+    assert plan.batches == [[0], [1], [2]]
+    plan.batches.append([99])
+    assert sizes == [70, 70, 70]
+
+
+def t_failed_images_note_is_one_based_unique_sorted():
+    assert il.failed_images_note([2, 0, 2]) == "（第 1、3 张图片未能发送，已省略）"
+    assert il.failed_images_note([]) == ""
+
+
 # ---------------------------------------------------------------- 提示词
 
 

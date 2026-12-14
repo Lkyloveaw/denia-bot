@@ -15,7 +15,9 @@ except ImportError:
 
 ensure_nonebot()
 import plugins.image_guard as guard  # noqa: E402
+import image_payload_guard as payload_guard  # noqa: E402
 from image_logic import EMPTY_IMAGE_HINT  # noqa: E402
+from muicebot.llm import ModelCompletions, ModelRequest  # noqa: E402
 from muicebot.models import Message, Resource  # noqa: E402
 
 
@@ -203,30 +205,52 @@ def test_low_disk_space_drops_images_before_normalizing(tmp_path):
     assert '图片缓存空间不足' in message.message
 
 
-def test_payload_cap_keeps_order_and_drops_tail(tmp_path):
-    message = make_message(tmp_path, 3)
-    with patch.object(guard, 'max_payload_value', return_value=8), patch.object(
-        guard, '_encoded_size', side_effect=[4, 4, 4],
-    ), patch.object(
+def test_prepare_keeps_all_normalized_images_for_batching(tmp_path):
+    message = make_message(tmp_path, 4)
+    with patch.object(
         guard.mb, 'consume',
-        return_value={'allowed': True, 'granted': 2, 'denied': 0,
-                      'status': {'used': 2, 'limit': 100, 'full': False}},
+        return_value={'allowed': True, 'granted': 4, 'denied': 0,
+                      'status': {'used': 4, 'limit': 100, 'full': False}},
     ) as consume:
         asyncio.run(guard.prepare(message))
 
     kept = [Path(resource.path).name for resource in message.resources]
-    assert kept == ['0-vision.jpeg', '1-vision.jpeg']
-    assert '已省略末尾 1 张' in message.message
-    assert consume.call_args.args == (2,)
+    assert kept == [f'{index}-vision.jpeg' for index in range(4)]
+    assert '已省略' not in message.message
+    consume.assert_called_once()
+    assert consume.call_args.args == (4,)
 
 
-def test_payload_cap_can_drop_everything_without_charging_budget(tmp_path):
+class _NoCallProvider:
+    """请求体超限的图应该在本地就被标失败，不该再打一次上游。"""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def ask(self, request, *, stream=False):
+        self.calls += 1
+        return ModelCompletions(text='不应该发出请求')
+
+
+def test_oversized_single_image_is_reported_by_guard_after_one_charge(tmp_path):
     message = make_message(tmp_path, 1)
-    with patch.object(guard, 'max_payload_value', return_value=3), patch.object(
-        guard, '_encoded_size', return_value=10,
-    ), patch.object(guard.mb, 'consume') as consume:
+    with patch.object(
+        guard.mb, 'consume',
+        return_value={'allowed': True, 'granted': 1, 'denied': 0,
+                      'status': {'used': 1, 'limit': 100, 'full': False}},
+    ) as consume:
         asyncio.run(guard.prepare(message))
 
-    assert message.resources == []
-    assert '已省略末尾 1 张' in message.message
-    consume.assert_not_called()
+    # prepare 不再按请求体上限裁剪：图完整保留，额度只扣这一次。
+    assert len(message.resources) == 1
+    consume.assert_called_once()
+    assert consume.call_args.args == (1,)
+
+    provider = _NoCallProvider()
+    payload_guard.ImagePayloadGuard.ensure(provider, budget=1)
+    request = ModelRequest('看看', resources=message.resources)
+    result = asyncio.run(provider.ask(request))
+
+    assert provider.calls == 0, '本地已判定超限的图不能再打上游'
+    assert result.succeed is False
+    assert '第 1 张' in result.text
