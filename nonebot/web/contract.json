@@ -398,6 +398,14 @@
       "nav": "secondary"
     },
     {
+      "id": "tools.services",
+      "path": "/tools/services",
+      "title": "渲染与知识库",
+      "page": "pages/tools/ServicesPage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
       "id": "topics",
       "path": "/legacy#group",
       "title": "群话题",
