@@ -4,6 +4,7 @@
   "logs": {"page":"pages/ops/LogsPage.vue","path":"/logs","title":"日志与更新","nav":"primary"},
   "assistant": { "page": "pages/AssistantPage.vue", "path": "/assistant", "title": "助手", "nav": "primary" },
   "subscriptions": { "page": "pages/SubscriptionsPage.vue", "path": "/subscriptions", "title": "订阅", "nav": "primary" },
+  "subscriptions.manage": { "page": "pages/content/SubscriptionsManagePage.vue", "path": "/subscriptions/manage", "title": "订阅管理", "nav": "secondary" },
   "parsers": { "page": "pages/ParsersPage.vue", "path": "/parsers", "title": "解析与登录", "nav": "primary" },
   "timeline": { "page": "pages/TimelinePage.vue", "path": "/timeline", "title": "时间线", "nav": "primary" },
   "memory": { "page": "pages/dialog/MemoryPage.vue", "path": "/memory", "title": "记忆", "nav": "primary" },

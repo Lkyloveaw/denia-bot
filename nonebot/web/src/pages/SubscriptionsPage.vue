@@ -283,15 +283,24 @@ onMounted(() => {
       icon="◎"
     >
       <template #actions>
-        <AppButton
-          size="sm"
-          :disabled="snapshotBusy"
-          aria-label="刷新订阅数据"
-          data-test="subscriptions-refresh"
-          @click="loadSnapshot"
-        >
-          {{ snapshotBusy ? '刷新中…' : '刷新' }}
-        </AppButton>
+        <div class="overview-actions">
+          <router-link
+            class="btn sm"
+            :to="{ name: 'subscriptions.manage' }"
+            data-test="subscriptions-manage-link"
+          >
+            管理订阅
+          </router-link>
+          <AppButton
+            size="sm"
+            :disabled="snapshotBusy"
+            aria-label="刷新订阅数据"
+            data-test="subscriptions-refresh"
+            @click="loadSnapshot"
+          >
+            {{ snapshotBusy ? '刷新中…' : '刷新' }}
+          </AppButton>
+        </div>
       </template>
 
       <p v-if="snapshotLoading" class="notice" data-test="subscriptions-loading">
@@ -473,6 +482,17 @@ onMounted(() => {
 .subscriptions-page {
   display: grid;
   gap: var(--gap-card);
+}
+
+.overview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.overview-actions .btn {
+  text-decoration: none;
 }
 
 .group-list {

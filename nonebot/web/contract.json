@@ -334,6 +334,14 @@
       "nav": "primary"
     },
     {
+      "id": "subscriptions.manage",
+      "path": "/subscriptions/manage",
+      "title": "订阅管理",
+      "page": "pages/content/SubscriptionsManagePage.vue",
+      "status": "v2",
+      "nav": "secondary"
+    },
+    {
       "id": "timeline",
       "path": "/timeline",
       "title": "时间线",
