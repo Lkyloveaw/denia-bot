@@ -26,6 +26,7 @@ SKINS = [
     'scandi',
     'liquid',
     'academia',
+    'winui',
 ]
 
 # Design §3.1 defines the 12 primary entries of the v2 information architecture.

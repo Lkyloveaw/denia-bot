@@ -8,7 +8,7 @@
 - 7 组、13 个一级入口：工作台（概览、助手）、对话（记忆、群话题、Bot 设置）、内容（订阅、时间线、表情包）、工具（工具与插件）、服务（解析与登录）、运维（运行状态、日志与更新）、系统（安全与外观）。
 - 每个页面只有一个可见 `h1`（`PageHeader` 渲染）；卡片标题统一用 `h2`，不重复页面主标题。
 - 旧 hash 在启动时全部归一化到 v2 路由；不存在 `status: legacy` 入口。
-- 现有 12 套 skin 全部保留；亮/暗独立；布局型 skin 的规则必须限定在 `[data-skin="..."]`。
+- 现有 13 套 skin 全部保留（含可选的 WinUI 云母）；亮/暗独立；布局型 skin 的规则必须限定在 `[data-skin="..."]`。
 
 ## v2 页面骨架
 
@@ -32,14 +32,15 @@ App
 
 ## v2 主题契约
 
-- 12 套：`default/macos/neumorphism/ghibli/watercolor/photo/korean/shader/holy/scandi/liquid/academia`。
+- 13 套：`default/macos/neumorphism/ghibli/watercolor/photo/korean/shader/holy/scandi/liquid/academia/winui`。
+- `winui`：小圆角、1px 分层边框、选中/聚焦轻辉光；彩色云母仅在最底层背景，卡片与日志保持实色。
 - 每套一个 `nonebot/web/src/design/skins/<id>.css`；必须包含 `[data-skin="<id>"]` 与 `[data-skin="<id>"][data-theme="dark"]`，并定义 `theme-contract.json` 的全部 token。
 - 主题切换只改 `data-skin` / `data-theme`；布局型 skin 可以保留作用域规则，但不得修改全局 shell 骨架。
 - 旧 localStorage `qqbot.dashboard.appearance.v1` 的 `skin`/`mode` 继续有效；未知 skin 回退 `default`。
 
 ## v2 契约测试
 
-- `nonebot/tests/test_dashboard_layout.py`：契约双射、页面文件存在、无原生 `confirm/prompt/alert`、无原生 `<select>`、12 套 skin token 完整、`PageHeader` 唯一 `h1`、移动端 hook、旧入口为 0。
+- `nonebot/tests/test_dashboard_layout.py`：契约双射、页面文件存在、无原生 `confirm/prompt/alert`、无原生 `<select>`、13 套 skin token 完整、`PageHeader` 唯一 `h1`、移动端 hook、旧入口为 0。
 - `npm run contract`：`navigation.json` + `pages.json` → `contract.json`；CI 校验提交产物与源码一致。
 - Playwright：1440/1024/390 逐页唯一 `h1`、无横向溢出、命令面板、主题切换、旧 hash 深链接。
 
