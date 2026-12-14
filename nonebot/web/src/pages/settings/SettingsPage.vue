@@ -63,6 +63,7 @@ const SKIN_SWATCHES: Record<string, string> = {
   scandi: 'linear-gradient(135deg,#c9a88c,#557b79)',
   liquid: 'linear-gradient(135deg,#c7e4e5,#8fc7b3 45%,#fff)',
   academia: 'linear-gradient(135deg,#8b7355,#5c4033)',
+  winui: 'linear-gradient(135deg,#0067c0,#fbfbfb 52%,#60cdff)',
 }
 const BACKGROUND_LABELS: Record<string, string> = {
   none: '主题默认',

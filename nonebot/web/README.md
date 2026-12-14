@@ -43,7 +43,7 @@ git diff --exit-code -- nonebot/web/dist nonebot/web/contract.json
 
 ## 主题
 
-- 保留现有 12 套 skin：`default/macos/neumorphism/ghibli/watercolor/photo/korean/shader/holy/scandi/liquid/academia`。
+- 现有 13 套 skin：`default/macos/neumorphism/ghibli/watercolor/photo/korean/shader/holy/scandi/liquid/academia/winui`。
 - 每套一个 `src/design/skins/<id>.css`；必须定义核心 token（见 `src/design/theme-contract.json`）。
 - 旧 localStorage key `qqbot.dashboard.appearance.v1` 的 `skin` 与 `mode` 继续有效；未知 skin 回退 `default`。
 - 布局型 skin 的规则必须限定在 `[data-skin="..."]`，不得修改全局 shell 骨架。

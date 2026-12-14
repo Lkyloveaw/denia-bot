@@ -14,7 +14,7 @@ const modes: Array<{ id: Mode; label: string }> = [
 </script>
 
 <template>
-  <Dialog :open="open" title="主题与外观" description="保留原有 12 套主题；设置保存在本机浏览器。" @close="emit('close')">
+  <Dialog :open="open" title="主题与外观" description="提供 13 套主题（含 WinUI 云母）；设置保存在本机浏览器。" @close="emit('close')">
     <div class="skin-grid">
       <button
         v-for="skin in theme.skins"

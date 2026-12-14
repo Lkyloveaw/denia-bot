@@ -624,7 +624,7 @@ npm run test:e2e            # Playwright 1440/1024/390
 - 新路由使用 hash：`/#/overview`、`/#/bot/persona`；旧 `/#persona` 等启动时归一化。
 - 全部 14 个旧 hash 在启动时归一化到 v2 路由；`dashboard.html` 与 `/legacy` 路由已删除。
 - 契约测试禁止 `status: legacy` 路由；发布前用 `DASHBOARD_V2_CUTOVER=1` 运行 `test_dashboard_layout.py`。
-- 12 套主题全部保留；每套一个 `nonebot/web/src/design/skins/<id>.css`，必须包含 `[data-skin]` 与 `[data-skin][data-theme="dark"]` 的完整 token。
+- 13 套主题全部保留（含可选 WinUI 云母）；每套一个 `nonebot/web/src/design/skins/<id>.css`，必须包含 `[data-skin]` 与 `[data-skin][data-theme="dark"]` 的完整 token。
 - 构建后必须提交 `dist` 与 `contract.json`；CI 用 `git diff --exit-code` 阻断漂移。
 
 ## 9. 上线前检查
