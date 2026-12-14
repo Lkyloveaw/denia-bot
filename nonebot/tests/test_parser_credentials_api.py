@@ -211,7 +211,7 @@ class ParserCredentialApiTest(unittest.TestCase):
             config = Path(tmp) / 'config.json'
             with patch.object(parser_settings, 'PATH', config), \
                  patch.object(d, 'session_store_path', lambda: Path(tmp) / 'sessions.json'), \
-                 patch.object(parser_credentials, 'write_bilibili_credential'):
+                 patch.object(parser_credentials, 'write_bilibili_credential') as write:
                 client, headers = self._login(tmp)
                 ok = client.post(
                     '/api/parser/bilibili/cookies',
@@ -235,6 +235,84 @@ class ParserCredentialApiTest(unittest.TestCase):
                 }['bilibili']['cookies']
                 self.assertEqual(before, after)
                 self.assertIn('SESSDATA=old', after)
+                self.assertTrue(
+                    client.get('/api/parser').json()['secrets']['bilibili.cookies']
+                )
+
+                cases = [
+                    ('{', 'JSON 格式无效'),
+                    ('{"SESSDATA":"new-sess"}', 'bili_jct'),
+                    ('{"bili_jct":"new-jct"}', 'SESSDATA'),
+                    (
+                        '{"SESSDATA":"'
+                        + 'x' * (32 * 1024 + 1)
+                        + '","bili_jct":"new-jct"}',
+                        '32 KiB',
+                    ),
+                ]
+                for raw, expected in cases:
+                    with self.subTest(expected):
+                        response = client.post(
+                            '/api/parser/bilibili/cookies',
+                            json={'cookies': raw},
+                            headers=headers,
+                        )
+                        self.assertEqual(response.status_code, 400, response.text)
+                        self.assertIn(expected, response.json()['detail'])
+                        current = {
+                            item['__template_key']: item
+                            for item in parser_settings.load()['parsers_template']
+                        }['bilibili']['cookies']
+                        self.assertEqual(before, current)
+                self.assertEqual(write.call_count, 1)
+                self.assertTrue(
+                    client.get('/api/parser').json()['secrets']['bilibili.cookies']
+                )
+
+    def test_bilibili_json_object_and_array_import_reach_save_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'config.json'
+            with patch.object(parser_settings, 'PATH', config), \
+                 patch.object(d, 'session_store_path', lambda: Path(tmp) / 'sessions.json'), \
+                 patch.object(parser_credentials, 'write_bilibili_credential') as write:
+                client, headers = self._login(tmp)
+                object_response = client.post(
+                    '/api/parser/bilibili/cookies',
+                    json={
+                        'cookies': '{"SESSDATA":"json-sess","bili_jct":"json-jct",'
+                        '"DedeUserID":"654321"}'
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(object_response.status_code, 200, object_response.text)
+                self.assertEqual(object_response.json()['count'], 3)
+                self.assertNotIn('json-sess', object_response.text)
+                object_cookies = write.call_args.args[0]
+                self.assertEqual(object_cookies['SESSDATA'], 'json-sess')
+                self.assertEqual(object_cookies['bili_jct'], 'json-jct')
+                self.assertEqual(object_cookies['DedeUserID'], '654321')
+
+                array_response = client.post(
+                    '/api/parser/bilibili/cookies',
+                    json={
+                        'cookies': '[{"name":"SESSDATA","value":"array-sess"},'
+                        '{"name":"bili_jct","value":"array-jct"},'
+                        '{"name":"DedeUserID","value":"123456"}]'
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(array_response.status_code, 200, array_response.text)
+                self.assertEqual(array_response.json()['count'], 3)
+                self.assertNotIn('array-sess', array_response.text)
+                array_cookies = write.call_args.args[0]
+                self.assertEqual(array_cookies['SESSDATA'], 'array-sess')
+                self.assertEqual(array_cookies['bili_jct'], 'array-jct')
+                self.assertEqual(write.call_count, 2)
+                entries = {
+                    item['__template_key']: item
+                    for item in parser_settings.load()['parsers_template']
+                }
+                self.assertIn('SESSDATA=array-sess', entries['bilibili']['cookies'])
                 self.assertTrue(
                     client.get('/api/parser').json()['secrets']['bilibili.cookies']
                 )
