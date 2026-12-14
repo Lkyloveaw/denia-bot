@@ -25,6 +25,27 @@ const meta = {
   features: { assistant: false, files: false, image_gen: false, tts: false },
 }
 
+const topicGroups = [
+  { group_id: '10001', enabled: true },
+  { group_id: '10002', enabled: false },
+]
+
+const presetConfig = {
+  mode: 'light',
+  skin: 'scandi',
+  style: 'large',
+  background: { kind: 'preset', preset: 'forest', value: '', scope: 'full' },
+  misc: { radius: 6, sidebarLayout: 'line', iconColor: 'black' },
+}
+
+const presets = {
+  presets: [{ name: '测试预设', builtin: false, config: presetConfig }],
+  names: ['测试预设'],
+  count: 1,
+  max: 50,
+  invalid: [],
+}
+
 export async function mockApi(page: Page): Promise<void> {
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
@@ -74,6 +95,61 @@ export async function mockApi(page: Page): Promise<void> {
           range: { days: 7 },
         },
       })
+    }
+    if (path === '/api/state') {
+      return route.fulfill({
+        json: {
+          users: ['10001'],
+          groups: topicGroups,
+          weather: { host: '', configured: false },
+          pushes: [],
+          epic: {},
+        },
+      })
+    }
+    if (path.startsWith('/api/group/')) {
+      const groupId = decodeURIComponent(path.slice('/api/group/'.length))
+      if (groupId === '10002') {
+        return route.fulfill({ json: { enabled: false, topics: [], speakers: [] } })
+      }
+      return route.fulfill({
+        json: {
+          enabled: true,
+          topics: [
+            ['咖啡', 5],
+            ['旅行', 2],
+            ['音乐', 1],
+          ],
+          speakers: [
+            { user_id: '20001', display_name: '小明', count: 6 },
+            { user_id: '20002', display_name: '', count: 2 },
+          ],
+        },
+      })
+    }
+    if (path === '/api/password') return route.fulfill({ json: { ok: true } })
+    if (path === '/api/theme/presets' && route.request().method() === 'GET') {
+      return route.fulfill({ json: presets })
+    }
+    if (path === '/api/theme/presets') {
+      return route.fulfill({ json: { name: '测试预设', builtin: false } })
+    }
+    if (path === '/api/theme/presets/apply') {
+      return route.fulfill({ json: { name: '测试预设', builtin: false, config: presetConfig } })
+    }
+    if (path === '/api/theme/presets/delete') {
+      return route.fulfill({ json: { name: '测试预设', builtin: false } })
+    }
+    if (path === '/api/appearance/background') {
+      return route.fulfill({
+        json: {
+          url: '/api/appearance/background/1700000000-0123abcd.png',
+          name: '1700000000-0123abcd.png',
+        },
+      })
+    }
+    if (path.startsWith('/api/appearance/background/')) {
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from('') })
     }
     return route.fulfill({ json: {} })
   })

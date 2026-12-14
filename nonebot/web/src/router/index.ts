@@ -2,6 +2,14 @@ import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-rou
 import { loadSession } from '../api/session'
 import { pages } from '../navigation'
 import { useSessionStore } from '../stores/session'
+import { normalizeLegacyHash, V2_ALIASES } from './legacy-hash'
+
+const initialHash = normalizeLegacyHash(window.location.hash)
+if (initialHash.kind === 'legacy') {
+  window.location.replace(initialHash.href)
+} else if (initialHash.kind === 'v2' && window.location.hash !== initialHash.hash) {
+  window.location.hash = initialHash.hash
+}
 
 const modules = import.meta.glob('../pages/**/*.vue')
 
@@ -18,10 +26,19 @@ const routes: RouteRecordRaw[] = Object.entries(pages).map(([id, page]) => ({
   meta: { title: page.title, pageId: id },
 }))
 
+const pagePaths = new Set(Object.values(pages).map((page) => page.path))
+const legacyAliasRoutes: RouteRecordRaw[] = Object.entries(V2_ALIASES)
+  .filter(([hash]) => !pagePaths.has(`/${hash.slice(1)}`))
+  .map(([hash, target]) => ({
+    path: `/${hash.slice(1)}`,
+    redirect: target.slice(1),
+  }))
+
 routes.push(
   { path: '/', redirect: '/overview' },
   { path: '/login', name: 'login', component: () => import('../pages/auth/LoginPage.vue'), meta: { public: true, title: '登录' } },
   { path: '/setup', name: 'setup', component: () => import('../pages/auth/SetupPasswordPage.vue'), meta: { public: true, title: '设置密码' } },
+  ...legacyAliasRoutes,
   { path: '/:pathMatch(.*)*', redirect: '/overview' },
 )
 

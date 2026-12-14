@@ -1,4 +1,4 @@
-const V2_ALIASES: Record<string, string> = {
+export const V2_ALIASES: Record<string, string> = {
   '#overview': '#/overview',
   '#status': '#/status',
   '#bot-info': '#/bot/info',
@@ -10,16 +10,16 @@ const V2_ALIASES: Record<string, string> = {
   '#assistant': '#/assistant',
   '#timeline': '#/timeline',
   '#events': '#/logs',
+  '#group': '#/topics',
+  '#account': '#/settings',
 }
 
 const LEGACY_HASHES: Record<string, true> = {
-  '#account': true,
   '#bilibili': true,
   '#disaster': true,
   '#embedding': true,
   '#epic': true,
   '#game-events': true,
-  '#group': true,
   '#memes': true,
   '#memory': true,
   '#monitor': true,

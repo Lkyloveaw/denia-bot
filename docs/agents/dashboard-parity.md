@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- | --- |
 | 概览 | `#overview` | `/#/overview` | v2 | T1 | 1440/1024/390 |
 | 助手 | 新 | `/#/assistant` | 占位（T3） | T3 | 1440/1024/390 |
-| 对话与记忆 | `#memory`、`#group` | `/legacy#memory` | legacy | T2/T3 | 1440/1024/390（旧页） |
+| 对话与记忆 | `#memory`、`#group` | `/#/memory`、`/#/topics` | v2 | T2/T3 | 1440/1024/390 |
 | Bot 设置 | `#bot-info`、`#persona`、`#model-pref`、`#master`、`#superusers`、`#tokens` | `/#/bot/*` | v2 | T1 | 1440/1024/390 |
 | 订阅 | `#weather`、`#game-events`、`#epic`、`#bilibili`、`#disaster` | `/legacy#weather` | legacy | T4 | 1440/1024/390（旧页） |
 | 时间线 | 新 | `/#/timeline` | 占位（T4） | T4 | 1440/1024/390 |
@@ -15,7 +15,9 @@
 | 解析与登录 | `#parser` | `/legacy#parser` | legacy | T4 | 1440/1024/390（旧页） |
 | 运行状态 | `#status`、`#monitor` | `/#/status` | v2（T2）；`#monitor` 更新 UI 仍 legacy | T2 | 1440/1024/390 |
 | 日志与更新 | `#events` | `/#/logs` | v2（T2） | T2 | 1440/1024/390 |
-| 安全与外观 | `#account` | `/legacy#account` | legacy | T1/T2 | 1440/1024/390（旧页） |
+| 安全与外观 | `#account` | `/#/settings` | v2 | T1/T2 | 1440/1024/390 |
+
+`#group` → `/#/topics`、`#account` → `/#/settings` 已切到 v2。其余 12 个旧 hash（`#bilibili`、`#disaster`、`#embedding`、`#epic`、`#game-events`、`#memes`、`#memory`、`#monitor`、`#parser`、`#plugins`、`#renderer`、`#weather`）仍由 `/legacy` 提供；`nonebot/dashboard.html` 保留到这些入口全部迁移完成。
 
 ## 迁移完成标准
 

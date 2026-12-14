@@ -13,17 +13,47 @@ test.beforeEach(async ({ page }) => {
   await mockApi(page)
 })
 
-test('群话题 nav entry opens the legacy group topics anchor', async ({ page }, testInfo) => {
-  await page.goto('/#/overview')
-  if (testInfo.project.name.startsWith('mobile')) {
-    await page.getByRole('button', { name: '打开导航' }).click()
-  }
-  const link = page.getByRole('link', { name: /群话题/ })
-  await expect(link).toHaveAttribute('href', '/legacy#group')
-  await link.click()
-  await expect(page).toHaveURL(/\/legacy#group$/)
-  await expect(page.locator('.legacy-banner')).toBeVisible()
+const v2PrimaryLinks = [
+  {
+    name: /群话题/,
+    href: '#/topics',
+    url: /\/#\/topics$/,
+    title: '群话题',
+    testId: 'topics-page',
+  },
+  {
+    name: /安全与外观/,
+    href: '#/settings',
+    url: /\/#\/settings$/,
+    title: '安全与外观',
+    testId: 'settings-page',
+  },
+]
+
+test('legacy #group and #account bookmarks land on the v2 pages', async ({ page }) => {
+  await page.goto('/#group')
+  await expect(page).toHaveURL(/\/#\/topics$/)
+  await expect(page.locator('h1')).toHaveText('群话题')
+
+  await page.goto('/#account')
+  await expect(page).toHaveURL(/\/#\/settings$/)
+  await expect(page.locator('h1')).toHaveText('安全与外观')
 })
+
+for (const link of v2PrimaryLinks) {
+  test(`${link.title} nav entry opens the v2 page`, async ({ page }, testInfo) => {
+    await page.goto('/#/overview')
+    if (testInfo.project.name.startsWith('mobile')) {
+      await page.getByRole('button', { name: '打开导航' }).click()
+    }
+    const entry = page.getByRole('link', { name: link.name })
+    await expect(entry).toHaveAttribute('href', link.href)
+    await entry.click()
+    await expect(page).toHaveURL(link.url)
+    await expect(page.locator('h1')).toHaveText(link.title)
+    await expect(page.locator(`[data-test="${link.testId}"]`)).toBeVisible()
+  })
+}
 
 for (const link of botLinks) {
   test(`bot info settings entry reaches ${link.title}`, async ({ page }) => {

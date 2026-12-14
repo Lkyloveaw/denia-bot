@@ -31,14 +31,13 @@ SKINS = [
 ]
 
 # Design §3.1 defines the 12 primary entries of the v2 information architecture.
-# Three of them still route to /legacy until their trains land (T4).  The
-# implementation also retains a single legacy "群话题" entry because the
-# handoff explicitly forbids deleting it; it is documented here as the one
-# extra primary navigation entry.
+# "群话题" is the thirteenth primary entry retained by the handoff; both it and
+# "安全与外观" are now v2 pages, so every primary route is expected to be v2.
 IA_PRIMARY_ROUTES = {
     'overview',
     'assistant',
     'memory',
+    'topics',
     'bot.info',
     'subscriptions',
     'timeline',
@@ -49,8 +48,6 @@ IA_PRIMARY_ROUTES = {
     'logs',
     'settings',
 }
-LEGACY_NAV_EXCEPTION = 'topics'
-T4_LEGACY_PRIMARY = {'settings'}
 # The component gallery is intentionally not part of the main navigation
 # (design §4.3); it is the only secondary route without a primary parent.
 NON_NAV_ROUTES = {'dev.gallery'}
@@ -85,24 +82,22 @@ def test_contract_is_consistent_and_pages_exist():
             assert route.get('legacyHash', '').startswith('#'), route
 
 
-def test_navigation_has_twelve_ia_primaries_plus_documented_legacy_exception():
+def test_navigation_has_thirteen_ia_primaries():
     data = _contract()
     primary = {
         route['id']: route for route in data['routes'] if route['nav'] == 'primary'
     }
-    assert len(primary) == len(IA_PRIMARY_ROUTES) + 1
-    assert set(primary) - IA_PRIMARY_ROUTES == {LEGACY_NAV_EXCEPTION}
-    assert set(primary) - {LEGACY_NAV_EXCEPTION} == IA_PRIMARY_ROUTES
-    assert LEGACY_NAV_EXCEPTION in primary
-    exception = primary[LEGACY_NAV_EXCEPTION]
-    assert exception['status'] == 'legacy'
-    assert exception.get('legacyHash', '').startswith('#')
-    assert exception.get('page') is None
+    assert len(primary) == len(IA_PRIMARY_ROUTES)
+    assert set(primary) == IA_PRIMARY_ROUTES
+    assert primary['topics']['path'] == '/topics'
+    assert primary['settings']['path'] == '/settings'
 
     legacy = {route_id for route_id, route in primary.items() if route['status'] == 'legacy'}
-    assert legacy == T4_LEGACY_PRIMARY | {LEGACY_NAV_EXCEPTION}
+    assert legacy == set()
     for route in primary.values():
-        assert route.get('page') or route.get('legacyHash', '').startswith('#'), route
+        assert route['status'] == 'v2', route
+        assert route.get('page'), route
+        assert route.get('legacyHash') is None, route
 
 
 def test_every_secondary_route_has_a_primary_parent():

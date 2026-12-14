@@ -71,6 +71,8 @@ const descriptions: Record<string, string> = {
   timeline: '统一内容时间线将在内容与服务阶段交付。',
   memes: '按套管理表情包，批量调整权重与情绪标签。',
   memory: '按用户查看记忆，调整类型、范围与置信度。',
+  topics: '按群查看近期关键词与发言统计，并控制是否开启。',
+  settings: '修改管理员密码，调整主题、背景与布局。',
   'dev.gallery': '自绘控件与状态总览，仅开发环境使用。',
 }
 const description = computed(() => descriptions[routeName.value] ?? '')
