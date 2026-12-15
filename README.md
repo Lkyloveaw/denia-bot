@@ -315,7 +315,7 @@ cd nonebot
 python -m pytest tests -q
 ```
 
-PR 与 `main` 推送由 `.github/workflows/python-tests.yml` 安装 `requirements.lock`、`nonebot/media_parser/requirements.txt`、`requirements-dev.txt` 后运行全量 pytest。真实 QQ、模型服务、外部数据源及渲染器的验收仍需分别执行；离线测试通过不能替代真实服务验证。
+PR 与 `main` 推送由 `.github/workflows/python-tests.yml` 安装 `requirements.lock`、`nonebot/media_parser/requirements.txt`、`requirements-dev.txt` 后运行全量 pytest。CodeQL 由 `.github/workflows/codeql.yml` 扫描 Python 与 JavaScript/TypeScript，Dependabot 通过 `.github/dependabot.yml` 每周检查 pip、npm 与 GitHub Actions 更新。真实 QQ、模型服务、外部数据源及渲染器的验收仍需分别执行；离线测试通过不能替代真实服务验证。
 
 主要目录：
 
