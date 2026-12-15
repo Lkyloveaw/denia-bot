@@ -33,6 +33,7 @@
 - 管理面板 v2 收口（T4）：删除 `nonebot/dashboard.html` 与 FastAPI `/legacy` 路由；14 个旧 hash 全部在启动时归一化到对应 v2 页面（订阅五类进入 `/subscriptions` 或 `/subscriptions/game`），`contract.json` 不再包含 `status: legacy` 路由。
 - 管理面板导航：订阅与解析入口从旧版切到 v2，新增「文件与文档」「搜索」二级页，并从「生成」页提供入口。
 - 全量 pytest CI：新增 `.github/workflows/python-tests.yml`，在 PR 和 `main` 推送时安装 `requirements.lock`、`nonebot/media_parser/requirements.txt` 与 `requirements-dev.txt`，运行 `nonebot/tests` 全部 pytest 用例。
+- 安全与依赖自动化：新增 `.github/workflows/codeql.yml` 扫描 Python 与 JavaScript/TypeScript，覆盖 PR、`main` 推送与每周计划；新增 `.github/dependabot.yml` 每周检查 pip、npm 与 GitHub Actions 更新。
 - 依赖：`requirements.lock` 新增 `python-docx`、`python-pptx`、`openpyxl`、`XlsxWriter`、`lxml`、`et-xmlfile`，用于文档生成；新增 `pypdf`，用于文本型 PDF 课表导入（缺失时显式降级）。
 - 课表导入：ICS 支持有界展开重复日程，覆盖 `RRULE`（DAILY/WEEKLY/MONTHLY/YEARLY，含 INTERVAL/COUNT/UNTIL 与每周 BYDAY）、`RDATE` 与 `EXDATE`（按开始时刻精确匹配，值类型需与 DTSTART 一致）；每个系列最多 500 次且不超过 DTSTART 后 366 天，触及上限时返回截断警告。实例 `source_id` 由 UID 与开始时刻确定，重新导入同一 ICS 会更新实例并清理该 UID 的过期实例；不支持的规则（如 BYSETPOS、MONTHLY+BYDAY）整条跳过并给出警告，不会误导入为单条日程。
 - 课表导入：新增文本型 PDF 导入（可选依赖 `pypdf`）。PDF 每行须为 `YYYY-MM-DD HH:MM HH:MM 标题[ | 地点]`（日期也接受 `/`，地点可用 `|`、制表符或两个以上空格分隔），标题与地点各最多 120 字符；文件上限 5 MB、最多 20 页、提取文本不超过 1,000,000 字符，加密 PDF 与缺少 `%PDF-` 文件头的内容会被拒绝。无法识别的行计入警告并继续，零条有效日程时报错；扫描件/图片型 PDF 明确不支持，不会伪造日程。缺少 `pypdf` 时格式列表标记不可用，导入返回 503。
