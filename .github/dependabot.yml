@@ -47,6 +47,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # vue-tsc 3.x does not support TypeScript 7 yet.
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
     commit-message:
       prefix: "deps(web)"
 
