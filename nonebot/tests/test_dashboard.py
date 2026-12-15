@@ -56,7 +56,8 @@ class DashboardTest(unittest.TestCase):
                 login=client.post('/api/login',json={'password':'a-strong-test-password'})
                 self.assertEqual(client.post('/api/bot-restart').status_code,403)
                 headers={'Origin':'http://testserver','X-CSRF-Token':login.json()['csrf']}
-                with patch.object(d.restart_controller,'start',new_callable=AsyncMock,return_value=False):
+                with patch.object(d,'restart_worker',SimpleNamespace(available=True)), \
+                        patch.object(d.restart_controller,'start',new_callable=AsyncMock,return_value=False):
                     self.assertEqual(client.post('/api/bot-restart',headers=headers).status_code,409)
     def test_bot_name_settings_require_login_csrf_and_persist(self):
         with tempfile.TemporaryDirectory() as tmp:
