@@ -48,7 +48,7 @@ MarkupSafe==3.0.4
 mcp==1.30.0
 mdurl==0.1.2
 msgpack==1.2.4
-msgspec==0.22.0
+msgspec==0.23.0
 MuiceBot==1.1.5
 multidict==7.2.1
 nepattern==0.7.8
