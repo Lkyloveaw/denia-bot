@@ -1,1 +1,0 @@
-import{K as e,M as t,O as n,P as r,T as i,w as a}from"./index-DAFWDbEK.js";var o={class:`empty`},s={key:0},c={key:1,class:`text-hint`},l=n({__name:`EmptyState`,props:{title:{},description:{}},setup(n){return(l,u)=>(t(),i(`div`,o,[n.title?(t(),i(`strong`,s,e(n.title),1)):a(``,!0),n.description?(t(),i(`p`,c,e(n.description),1)):a(``,!0),r(l.$slots,`default`)]))}});export{l as t};

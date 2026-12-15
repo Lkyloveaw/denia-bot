@@ -45,6 +45,23 @@ test('command palette opens with Ctrl+K and closes with Escape', async ({ page }
   await expect(palette).toHaveCount(0)
 })
 
+test('sidebar opens gsuid_core console on the current host', async ({ page }) => {
+  await page.goto('/#/overview')
+  const toggle = page.getByRole('button', { name: '打开导航' })
+  if (await toggle.isVisible()) await toggle.click()
+  const link = page.getByRole('link', { name: '打开 gsuid_core 游戏账号控制台（端口 8765）' })
+  await expect(link).toBeVisible()
+  const expected = await page.evaluate(() => {
+    const scheme = location.protocol === 'https:' ? 'https:' : 'http:'
+    let host = location.hostname || '127.0.0.1'
+    if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
+    return `${scheme}//${host}:8765/app`
+  })
+  await expect(link).toHaveAttribute('href', expected)
+  await expect(link).toHaveAttribute('target', '_blank')
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+})
+
 test('skip link moves focus to the main content', async ({ page }) => {
   await page.goto('/#/overview')
   await page.keyboard.press('Tab')
