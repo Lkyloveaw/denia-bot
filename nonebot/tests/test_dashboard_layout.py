@@ -189,6 +189,17 @@ def test_navigation_shell_keeps_one_page_header_and_mobile_hook():
     assert 'aria-controls="app-sidebar"' in header
 
 
+def test_sidebar_keeps_external_gsuid_console_entry():
+    sidebar = (SRC / 'components' / 'shell' / 'Sidebar.vue').read_text(encoding='utf-8')
+    assert '外部服务' in sidebar
+    assert '游戏账号控制台' in sidebar
+    assert ':href="gsuidConsoleHref()"' in sidebar
+    assert 'target="_blank"' in sidebar
+    assert 'rel="noopener noreferrer"' in sidebar
+    assert ':8765/app' in sidebar
+    assert "typeof window === 'undefined'" in sidebar
+
+
 def test_cutover_has_no_legacy_routes():
     data = _contract()
     assert [r for r in data['routes'] if r['status'] == 'legacy'] == []

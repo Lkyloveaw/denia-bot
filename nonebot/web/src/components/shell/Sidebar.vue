@@ -59,6 +59,14 @@ function label(item: NavItem): string {
   return favorites.value.includes(item.id) ? '取消收藏' : '收藏'
 }
 
+function gsuidConsoleHref(): string {
+  const loc = typeof window === 'undefined' ? null : window.location
+  const scheme = loc?.protocol === 'https:' ? 'https:' : 'http:'
+  let host = loc?.hostname || '127.0.0.1'
+  if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
+  return `${scheme}//${host}:8765/app`
+}
+
 async function signOut() {
   try {
     await api.post('/api/logout')
@@ -142,6 +150,23 @@ onMounted(async () => {
           </div>
         </template>
       </section>
+      <div class="nav-external">
+        <span class="nav-caption">外部服务</span>
+        <a
+          id="gsuid-console-link"
+          class="nav-link external"
+          :href="gsuidConsoleHref()"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="gsuid_core WebConsole（独立登录，默认端口 8765）"
+          aria-label="打开 gsuid_core 游戏账号控制台（端口 8765）"
+          @click="emit('close')"
+        >
+          <span class="nav-icon" aria-hidden="true">⚙</span>
+          <span>游戏账号控制台</span>
+          <span class="nav-ext" aria-hidden="true">↗</span>
+        </a>
+      </div>
     </nav>
     <div class="sidebar-footer">
       <span>版本 {{ version || '—' }}</span>
