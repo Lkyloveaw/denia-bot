@@ -114,7 +114,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 启动时机器人运行 `python -I <执行器.py> --allowed-group`，只接受成功返回的单个数字群号，未配置或读取失败时拒绝所有请求。构建时以参数数组执行 `python -I <执行器.py> <事件群号> <分支> <空临时目录>`，不经 shell。执行器须再次验证群号，限定仓库和目标，仅使用 `origin` 的 `refs/heads/<分支>` 最新提交，核对实际构建 SHA 并验证本次产物。执行器、工作目录及其配置不得由提交者控制。执行器需在临时目录写入 UTF-8 `result.json`（各字段均为字符串）：
 
-- 成功：退出码 0，写入 `artifact.exe` 和报告，文件名为 `Ybbubble-MMDD-NNN.exe`（服务器北京时间每日从 001 编排递增），报告含 `commit`（完整 Git SHA）、`subject`、`target`、`start time`、`end time`、`total time`。
+- 成功：退出码 0，写入 `artifact.exe` 和报告，报告含 `filename`（`Ybbubble-MMDD-NNN.exe`，按北京时间每日从 001 递增）、`commit`（完整 Git SHA）、`subject`、`target`、`start time`、`end time`、`total time`。
 - 失败：非零退出，报告写入可公开的 `error`，原始日志留在构建端。不要写入令牌、内部地址或本机路径。
 
 受理后只给原消息贴表情，不发送开始通知。贴表情失败不影响构建。同一机器人进程一次只处理一项任务。上传使用 OneBot 的群文件接口，协议端运行在容器内时沿用链接解析的共享缓存映射。渲染或图片发送失败时回退文字；临时文件在投递结束后清理。需要留档时由执行器另存。

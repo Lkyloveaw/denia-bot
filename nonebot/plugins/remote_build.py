@@ -38,20 +38,20 @@ async def acknowledge(bot, event):
         logger.warning(f'[remote_build] 表情回应失败：{type(exc).__name__}，构建继续')
 
 
-async def upload(bot, event, archive, name):
+async def upload(bot, event, artifact, name):
     from media_parser.core.config import PluginConfig
     from media_parser.transport import File, Transport
 
     config = PluginConfig()
     transport = Transport(bot, event, config)
     if not config.container_cache_dir:
-        await transport.upload(File(name, str(archive)))
+        await transport.upload(File(name, str(artifact)))
         return
     # Only the EXE should be visible to the protocol container, not the CI report/log.
     with tempfile.NamedTemporaryFile(dir=config.cache_dir, suffix='.exe', delete=False) as tmp:
         shared = Path(tmp.name)
     try:
-        await asyncio.to_thread(shutil.copyfile, archive, shared)
+        await asyncio.to_thread(shutil.copyfile, artifact, shared)
         await transport.upload(File(name, str(shared)))
     finally:
         shared.unlink(missing_ok=True)

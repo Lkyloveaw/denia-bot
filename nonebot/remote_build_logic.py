@@ -113,9 +113,11 @@ def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
             error = data['error'][:240]
         elif (proc.returncode == 0
               and re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', ''))
-              and re.fullmatch(r'Ybbubble-\d{4}-\d{3,}\.exe', data.get('filename', ''))
+              and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}\.exe', data.get('filename', ''))
               and not artifact.is_symlink() and artifact.is_file()):
-            error = ''
+            with artifact.open('rb') as stream:
+                if stream.read(2) == b'MZ':
+                    error = ''
     except subprocess.TimeoutExpired:
         error = '构建超时，请检查执行器。'
     except (OSError, ValueError):

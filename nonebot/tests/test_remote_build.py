@@ -52,6 +52,15 @@ def test_runner_report_and_nonzero_exit(tmp_path):
     assert logic.run(runner, GROUP, 'missing', empty).error
 
 
+def test_rejects_invalid_exe_or_upload_name(tmp_path):
+    runner = tmp_path / 'runner.py'
+    for code in (RUNNER.replace("b'MZ'", "b'PK'"), RUNNER.replace('Ybbubble-', '../Ybbubble-'),
+                 RUNNER.replace('001.exe', '001.zip')):
+        runner.write_text(code, encoding='utf-8')
+        report = logic.run(runner, GROUP, 'main', tmp_path)
+        assert report.error and not report.filename
+
+
 def test_group_policy_fails_closed(tmp_path):
     runner = tmp_path / 'runner.py'
     assert logic.allowed_group(runner) is None
@@ -103,6 +112,7 @@ def test_handle_upload_and_fallback(tmp_path):
             assert not Path(upload.kwargs['file']).exists()
             bot.send.assert_awaited_once()  # Only the final report, not a start notice.
             assert '已回传' in str(bot.send.await_args.args[1])
+            assert upload.kwargs['name'] in str(bot.send.await_args.args[1])
         bot = AsyncMock()
         bot.call_api.side_effect = RuntimeError('private diagnostic')
         config.container_cache_dir = '/shared'
