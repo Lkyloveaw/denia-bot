@@ -21,7 +21,7 @@ _slot = asyncio.Lock()
 _RUNNER = Path(get_private('QQBOT_BUILD_RUNNER'))
 _GROUP = logic.allowed_group(_RUNNER)
 if _GROUP is not None:
-    gate_logic.register_help_rows([('build <branch>', '构建远端分支 HEAD 并回传 ZIP（仅指定群，全员可用）')])
+    gate_logic.register_help_rows([('build <branch>', '构建远端分支 HEAD 并回传 EXE（仅指定群，全员可用）')])
 elif str(_RUNNER) != '.':
     logger.warning('[remote_build] 执行器不可用或未返回唯一群号，已禁用 .build；检查 --allowed-group')
 else:
@@ -47,8 +47,8 @@ async def upload(bot, event, archive, name):
     if not config.container_cache_dir:
         await transport.upload(File(name, str(archive)))
         return
-    # Only the ZIP should be visible to the protocol container, not the CI report/log.
-    with tempfile.NamedTemporaryFile(dir=config.cache_dir, suffix='.zip', delete=False) as tmp:
+    # Only the EXE should be visible to the protocol container, not the CI report/log.
+    with tempfile.NamedTemporaryFile(dir=config.cache_dir, suffix='.exe', delete=False) as tmp:
         shared = Path(tmp.name)
     try:
         await asyncio.to_thread(shutil.copyfile, archive, shared)
@@ -89,7 +89,7 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
                 logger.warning('[remote_build] 执行器未返回可投递产物，请检查构建日志')
             if not report.error:
                 try:
-                    await upload(bot, event, output / 'artifact.zip', report.filename)
+                    await upload(bot, event, output / 'artifact.exe', report.filename)
                     report.uploaded = True
                 except Exception as exc:
                     logger.warning(f'[remote_build] 文件回传失败：{type(exc).__name__}')
