@@ -76,7 +76,21 @@ class Report:
             footer{font-size:20px;padding:4px 10px}''')
 
 
-def run(runner: Path, branch: str, output: Path) -> Report:
+def allowed_group(runner: Path) -> int | None:
+    """Read the single group pinned by the trusted local runner; never default to all."""
+    if not runner.is_absolute() or runner.suffix != '.py' or not runner.is_file():
+        return None
+    try:
+        result = subprocess.run([sys.executable, '-I', str(runner), '--allowed-group'],
+                                cwd=runner.parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=5, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = result.stdout.strip()
+    return int(value) if re.fullmatch(rb'[1-9][0-9]{4,19}', value) else None
+
+
+def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
     """The trusted runner writes result.json and, only on success, artifact.zip."""
     if not valid_branch(branch) or not runner.is_absolute() or runner.suffix != '.py':
         raise ValueError('invalid build request')
@@ -85,7 +99,7 @@ def run(runner: Path, branch: str, output: Path) -> Report:
     error = '执行器未返回有效结果，请检查本机构建日志。'
     data = {}
     try:
-        proc = subprocess.run([sys.executable, '-I', str(runner), branch, str(output)],
+        proc = subprocess.run([sys.executable, '-I', str(runner), str(group_id), branch, str(output)],
                               cwd=runner.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=7200)
         meta = output / 'result.json'

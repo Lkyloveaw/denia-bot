@@ -1,12 +1,12 @@
-"""QQ superuser-only CI command. Build and upload both finish before releasing the slot."""
+"""Single-group CI command. Build and upload both finish before releasing the slot."""
 import asyncio
 import shutil
 import tempfile
 from pathlib import Path
 
 from muicebot.plugin import PluginMetadata
-from nonebot import get_driver, logger, on_command
-from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
+from nonebot import logger, on_command
+from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment
 from nonebot.params import CommandArg
 
 import gate_logic
@@ -18,8 +18,10 @@ from private_env import get_private
 __plugin_meta__ = PluginMetadata(name='remote_build', description='远程构建与产物回传', usage='.build <branch>')
 matcher = on_command('build', rule=has_command_prefix, force_whitespace=True, priority=5, block=True)
 _slot = asyncio.Lock()
-if get_private('QQBOT_BUILD_RUNNER'):
-    gate_logic.register_help_rows([('build <branch>', '构建远端分支并回传 ZIP（仅超级管理员）')])
+_RUNNER = Path(get_private('QQBOT_BUILD_RUNNER'))
+_GROUP = logic.allowed_group(_RUNNER)
+if _GROUP is not None:
+    gate_logic.register_help_rows([('build <branch>', '构建远端分支 HEAD 并回传 ZIP（仅指定群，全员可用）')])
 
 
 async def upload(bot, event, archive, name):
@@ -52,25 +54,20 @@ async def send_report(bot, event, report):
 
 @matcher.handle()
 async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
-    users = get_driver().config.superusers or ()
-    if str(event.get_user_id()) not in {str(user) for user in users}:
+    if not isinstance(event, GroupMessageEvent) or event.group_id != _GROUP:
         return
     branch = args.extract_plain_text().strip()
     if any(segment.type != 'text' for segment in args) or not logic.valid_branch(branch):
         await bot.send(event, '用法：.build <branch>，例如 .build feature/demo')
         return
-    runner = Path(get_private('QQBOT_BUILD_RUNNER'))
-    if not runner.is_absolute() or runner.suffix != '.py' or not runner.is_file():
-        await bot.send(event, '尚未配置可用的 QQBOT_BUILD_RUNNER。')
-        return
     if _slot.locked():
         await bot.send(event, '已有构建正在执行或回传，请稍后重试。')
         return
     async with _slot:
-        await bot.send(event, f'开始构建 origin/{branch}，完成后将回传到本会话。')
+        await bot.send(event, f'开始构建 origin/{branch}，完成后将回传到本群。')
         with tempfile.TemporaryDirectory(prefix='qq-build-') as directory:
             output = Path(directory)
-            report = await asyncio.to_thread(logic.run, runner, branch, output)
+            report = await asyncio.to_thread(logic.run, _RUNNER, event.group_id, branch, output)
             if not report.error:
                 try:
                     await upload(bot, event, output / 'artifact.zip', report.filename)
