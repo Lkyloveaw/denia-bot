@@ -2,7 +2,7 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, call, patch
 
 from tests.event_helpers import GROUP, group_event, private_event
 from nonebot.adapters.onebot.v11 import Message
@@ -95,10 +95,12 @@ def test_handle_upload_and_fallback(tmp_path):
             event = group_event('.build main', user=user)
             event.sender.role = role
             asyncio.run(plugin.handle(bot, event, Message('main')))
-            call = bot.call_api.await_args
-            assert call.args == ('upload_group_file',) and call.kwargs['name'].endswith('.zip')
-            assert call.kwargs['group_id'] == GROUP and 'user_id' not in call.kwargs
-            assert not Path(call.kwargs['file']).exists()
+            assert bot.call_api.await_args_list[0] == call(
+                'set_msg_emoji_like', message_id=event.message_id, emoji_id='289', set=True)
+            upload = bot.call_api.await_args
+            assert upload.args == ('upload_group_file',) and upload.kwargs['name'].endswith('.zip')
+            assert upload.kwargs['group_id'] == GROUP and 'user_id' not in upload.kwargs
+            assert not Path(upload.kwargs['file']).exists()
             assert '已回传' in str(bot.send.await_args.args[1])
         bot = AsyncMock()
         bot.call_api.side_effect = RuntimeError('private diagnostic')
@@ -107,7 +109,21 @@ def test_handle_upload_and_fallback(tmp_path):
         assert bot.call_api.await_args.kwargs['file'].startswith('/shared/')
         assert not list(tmp_path.glob('*.zip'))
         assert '回传失败' in str(bot.send.await_args.args[1])
+        assert bot.call_api.await_count == 2
         bot.reset_mock()
         asyncio.run(plugin.handle(bot, group_event('.build failed'), Message('failed')))
-        bot.call_api.assert_not_awaited()
+        bot.call_api.assert_awaited_once_with('set_msg_emoji_like', message_id=1, emoji_id='289', set=True)
         assert '构建失败' in str(bot.send.await_args.args[1])
+
+
+def test_ack_errors_never_cancel_an_accepted_build():
+    bot = AsyncMock()
+    bot.call_api.side_effect = RuntimeError('reaction unavailable')
+    bot.send.side_effect = RuntimeError('send unavailable')
+    report = logic.Report('main', '', '', '', error='CI unavailable')
+    with (patch.object(plugin, '_GROUP', GROUP), patch.object(logic, 'run', return_value=report) as run,
+          patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
+        event = group_event('.build main')
+        asyncio.run(plugin.handle(bot, event, Message('main')))
+        run.assert_called_once()
+        send.assert_awaited_once_with(bot, event, report)

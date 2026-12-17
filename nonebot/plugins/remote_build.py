@@ -22,6 +22,23 @@ _RUNNER = Path(get_private('QQBOT_BUILD_RUNNER'))
 _GROUP = logic.allowed_group(_RUNNER)
 if _GROUP is not None:
     gate_logic.register_help_rows([('build <branch>', '构建远端分支 HEAD 并回传 ZIP（仅指定群，全员可用）')])
+elif str(_RUNNER) != '.':
+    logger.warning('[remote_build] 执行器不可用或未返回唯一群号，已禁用 .build；检查 --allowed-group')
+else:
+    logger.info('[remote_build] 未配置 QQBOT_BUILD_RUNNER，.build 不会生效')
+
+
+async def acknowledge(bot, event, branch):
+    # Same OneBot reaction as link parsing, without the parser's multi-bot election.
+    actions = (
+        bot.call_api('set_msg_emoji_like', message_id=event.message_id, emoji_id='289', set=True),
+        bot.send(event, f'开始构建 origin/{branch}，完成后将回传到本群。'),
+    )
+    results = await asyncio.gather(*(asyncio.wait_for(action, 5) for action in actions),
+                                   return_exceptions=True)
+    for label, result in zip(('表情回应', '开始通知'), results):
+        if isinstance(result, Exception):
+            logger.warning(f'[remote_build] {label}失败：{type(result).__name__}，构建继续')
 
 
 async def upload(bot, event, archive, name):
@@ -64,10 +81,15 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
         await bot.send(event, '已有构建正在执行或回传，请稍后重试。')
         return
     async with _slot:
-        await bot.send(event, f'开始构建 origin/{branch}，完成后将回传到本群。')
+        logger.info('[remote_build] 已受理群构建任务')
         with tempfile.TemporaryDirectory(prefix='qq-build-') as directory:
             output = Path(directory)
-            report = await asyncio.to_thread(logic.run, _RUNNER, event.group_id, branch, output)
+            report, _ = await asyncio.gather(
+                asyncio.to_thread(logic.run, _RUNNER, event.group_id, branch, output),
+                acknowledge(bot, event, branch),
+            )
+            if report.error:
+                logger.warning('[remote_build] 执行器未返回可投递产物，请检查构建日志')
             if not report.error:
                 try:
                     await upload(bot, event, output / 'artifact.zip', report.filename)
