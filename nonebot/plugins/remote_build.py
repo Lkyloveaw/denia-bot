@@ -28,17 +28,14 @@ else:
     logger.info('[remote_build] 未配置 QQBOT_BUILD_RUNNER，.build 不会生效')
 
 
-async def acknowledge(bot, event, branch):
-    # Same OneBot reaction as link parsing, without the parser's multi-bot election.
-    actions = (
-        bot.call_api('set_msg_emoji_like', message_id=event.message_id, emoji_id='289', set=True),
-        bot.send(event, f'开始构建 origin/{branch}，完成后将回传到本群。'),
-    )
-    results = await asyncio.gather(*(asyncio.wait_for(action, 5) for action in actions),
-                                   return_exceptions=True)
-    for label, result in zip(('表情回应', '开始通知'), results):
-        if isinstance(result, Exception):
-            logger.warning(f'[remote_build] {label}失败：{type(result).__name__}，构建继续')
+async def acknowledge(bot, event):
+    try:
+        await asyncio.wait_for(
+            bot.call_api('set_msg_emoji_like', message_id=event.message_id, emoji_id='289', set=True),
+            timeout=5,
+        )
+    except Exception as exc:
+        logger.warning(f'[remote_build] 表情回应失败：{type(exc).__name__}，构建继续')
 
 
 async def upload(bot, event, archive, name):
@@ -86,7 +83,7 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
             output = Path(directory)
             report, _ = await asyncio.gather(
                 asyncio.to_thread(logic.run, _RUNNER, event.group_id, branch, output),
-                acknowledge(bot, event, branch),
+                acknowledge(bot, event),
             )
             if report.error:
                 logger.warning('[remote_build] 执行器未返回可投递产物，请检查构建日志')

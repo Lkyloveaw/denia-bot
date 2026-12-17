@@ -101,6 +101,7 @@ def test_handle_upload_and_fallback(tmp_path):
             assert upload.args == ('upload_group_file',) and upload.kwargs['name'].endswith('.zip')
             assert upload.kwargs['group_id'] == GROUP and 'user_id' not in upload.kwargs
             assert not Path(upload.kwargs['file']).exists()
+            bot.send.assert_awaited_once()  # Only the final report, not a start notice.
             assert '已回传' in str(bot.send.await_args.args[1])
         bot = AsyncMock()
         bot.call_api.side_effect = RuntimeError('private diagnostic')
@@ -119,11 +120,11 @@ def test_handle_upload_and_fallback(tmp_path):
 def test_ack_errors_never_cancel_an_accepted_build():
     bot = AsyncMock()
     bot.call_api.side_effect = RuntimeError('reaction unavailable')
-    bot.send.side_effect = RuntimeError('send unavailable')
     report = logic.Report('main', '', '', '', error='CI unavailable')
     with (patch.object(plugin, '_GROUP', GROUP), patch.object(logic, 'run', return_value=report) as run,
           patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
         event = group_event('.build main')
         asyncio.run(plugin.handle(bot, event, Message('main')))
+        bot.send.assert_not_awaited()
         run.assert_called_once()
         send.assert_awaited_once_with(bot, event, report)
