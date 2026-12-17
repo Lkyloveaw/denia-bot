@@ -14,13 +14,19 @@ from command_policy import has_command_prefix, denied_command_fallback
 from nonebot.matcher import matchers
 from muicebot.builtin_plugins import moe_chat
 from nonebot_plugin_alconna.uniseg import At, Text
-from plugins import gate, kb, media_parser, weather
-from tests.event_helpers import private_event
+from plugins import gate, kb, media_parser, weather, remote_build
+from nonebot.rule import TrieRule
+from tests.event_helpers import group_event, private_event
 
 assert get_driver().config.command_start == {'.'}
 assert any(any(check.call is denied_command_fallback for check in matcher.rule.checkers)
            and matcher.block for matcher in matchers[98])
 async def check_rules():
+    for text, expected in (('.build feature/demo', True), ('.build', True),
+                           ('.buildfoo', False), ('/build main', False), ('build main', False)):
+        event, state = group_event(text), {}
+        TrieRule.get_value(None, event, state)
+        assert bool(await remote_build.matcher.rule(None, event, state)) == expected, text
     assert await gate.help_cmd.rule(None, private_event('.help'), {})
     assert not await gate.help_cmd.rule(None, private_event(' /help'), {})
 asyncio.run(check_rules())
