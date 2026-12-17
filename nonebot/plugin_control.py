@@ -42,6 +42,8 @@ PLUGINS = (
      'description': '从面板维护 QQ 端管理指令的白名单。', 'core': True, 'guide': True},
     {'id': 'master_aware', 'module': 'plugins.master_aware', 'label': '主人识别',
      'description': '根据配置识别主人和称呼。', 'core': True, 'guide': True},
+    {'id': 'remote_build', 'module': 'plugins.remote_build', 'label': '远程构建',
+     'description': '仅超级管理员可构建分支并回传 ZIP；需配置本地执行器。', 'guide': False},
     {'id': 'statuscard', 'module': 'plugins.statuscard', 'label': '服务器状态卡',
      'description': '资源采样、状态卡、告警、日报和周报。', 'guide': True},
     {'id': 'bilibili', 'module': 'plugins.bilibili', 'label': 'B站动态订阅',
