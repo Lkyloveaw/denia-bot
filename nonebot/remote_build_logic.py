@@ -6,7 +6,6 @@ import re
 import subprocess
 import sys
 import time
-import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,7 +90,7 @@ def allowed_group(runner: Path) -> int | None:
 
 
 def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
-    """The trusted runner writes result.json and, only on success, artifact.zip."""
+    """The trusted runner writes result.json and, only on success, artifact.exe."""
     if not valid_branch(branch) or not runner.is_absolute() or runner.suffix != '.py':
         raise ValueError('invalid build request')
     started = now()
@@ -109,12 +108,16 @@ def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
         if not isinstance(raw, dict) or not all(isinstance(v, str) for v in raw.values()):
             raise ValueError('bad report')
         data = raw
-        archive = output / 'artifact.zip'
+        artifact = output / 'artifact.exe'
         if data.get('error'):
             error = data['error'][:240]
-        elif (proc.returncode == 0 and re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', ''))
-              and not archive.is_symlink() and archive.is_file() and zipfile.is_zipfile(archive)):
-            error = ''
+        elif (proc.returncode == 0
+              and re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', ''))
+              and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}\.exe', data.get('filename', ''))
+              and not artifact.is_symlink() and artifact.is_file()):
+            with artifact.open('rb') as stream:
+                if stream.read(2) == b'MZ':
+                    error = ''
     except subprocess.TimeoutExpired:
         error = '构建超时，请检查执行器。'
     except (OSError, ValueError):
@@ -125,6 +128,6 @@ def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
                     data.get('total time', f'{elapsed}s'), data.get('commit', ''),
                     data.get('subject', '')[:240], data.get('target', ''), error)
     if not error:
-        report.size = archive.stat().st_size
-        report.filename = f"build-{report.commit[:12]}-{started.replace(':', '').replace('-', '')}.zip"
+        report.size = artifact.stat().st_size
+        report.filename = data['filename']
     return report

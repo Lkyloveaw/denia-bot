@@ -21,23 +21,37 @@ _slot = asyncio.Lock()
 _RUNNER = Path(get_private('QQBOT_BUILD_RUNNER'))
 _GROUP = logic.allowed_group(_RUNNER)
 if _GROUP is not None:
-    gate_logic.register_help_rows([('build <branch>', '构建远端分支 HEAD 并回传 ZIP（仅指定群，全员可用）')])
+    gate_logic.register_help_rows([('build <branch>', '构建远端分支 HEAD 并回传 EXE（仅指定群，全员可用）')])
+elif str(_RUNNER) != '.':
+    logger.warning('[remote_build] 执行器不可用或未返回唯一群号，已禁用 .build；检查 --allowed-group')
+else:
+    logger.info('[remote_build] 未配置 QQBOT_BUILD_RUNNER，.build 不会生效')
 
 
-async def upload(bot, event, archive, name):
+async def acknowledge(bot, event):
+    try:
+        await asyncio.wait_for(
+            bot.call_api('set_msg_emoji_like', message_id=event.message_id, emoji_id='289', set=True),
+            timeout=5,
+        )
+    except Exception as exc:
+        logger.warning(f'[remote_build] 表情回应失败：{type(exc).__name__}，构建继续')
+
+
+async def upload(bot, event, artifact, name):
     from media_parser.core.config import PluginConfig
     from media_parser.transport import File, Transport
 
     config = PluginConfig()
     transport = Transport(bot, event, config)
     if not config.container_cache_dir:
-        await transport.upload(File(name, str(archive)))
+        await transport.upload(File(name, str(artifact)))
         return
-    # Only the ZIP should be visible to the protocol container, not the CI report/log.
-    with tempfile.NamedTemporaryFile(dir=config.cache_dir, suffix='.zip', delete=False) as tmp:
+    # Only the EXE should be visible to the protocol container, not the CI report/log.
+    with tempfile.NamedTemporaryFile(dir=config.cache_dir, suffix='.exe', delete=False) as tmp:
         shared = Path(tmp.name)
     try:
-        await asyncio.to_thread(shutil.copyfile, archive, shared)
+        await asyncio.to_thread(shutil.copyfile, artifact, shared)
         await transport.upload(File(name, str(shared)))
     finally:
         shared.unlink(missing_ok=True)
@@ -64,13 +78,18 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
         await bot.send(event, '已有构建正在执行或回传，请稍后重试。')
         return
     async with _slot:
-        await bot.send(event, f'开始构建 origin/{branch}，完成后将回传到本群。')
+        logger.info('[remote_build] 已受理群构建任务')
         with tempfile.TemporaryDirectory(prefix='qq-build-') as directory:
             output = Path(directory)
-            report = await asyncio.to_thread(logic.run, _RUNNER, event.group_id, branch, output)
+            report, _ = await asyncio.gather(
+                asyncio.to_thread(logic.run, _RUNNER, event.group_id, branch, output),
+                acknowledge(bot, event),
+            )
+            if report.error:
+                logger.warning('[remote_build] 执行器未返回可投递产物，请检查构建日志')
             if not report.error:
                 try:
-                    await upload(bot, event, output / 'artifact.zip', report.filename)
+                    await upload(bot, event, output / 'artifact.exe', report.filename)
                     report.uploaded = True
                 except Exception as exc:
                     logger.warning(f'[remote_build] 文件回传失败：{type(exc).__name__}')
