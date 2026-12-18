@@ -22,6 +22,14 @@ def valid_branch(value: str) -> bool:
                for part in value.split('/'))
 
 
+def parse_request(value: str) -> tuple[str, bool] | None:
+    """Only the optional literal protect may follow a single branch."""
+    match = re.fullmatch(r'[ \t]*([^\s]+)(?:[ \t]+(protect))?[ \t]*', value)
+    if not match or not valid_branch(match[1]):
+        return None
+    return match[1], match[2] is not None
+
+
 def now() -> str:
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -89,16 +97,20 @@ def allowed_group(runner: Path) -> int | None:
     return int(value) if re.fullmatch(rb'[1-9][0-9]{4,19}', value) else None
 
 
-def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
+def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool = False) -> Report:
     """The trusted runner writes result.json and, only on success, artifact.exe."""
     if not valid_branch(branch) or not runner.is_absolute() or runner.suffix != '.py':
         raise ValueError('invalid build request')
     started = now()
     tick = time.monotonic()
     error = '执行器未返回有效结果，请检查本机构建日志。'
+    argv = [sys.executable, '-I', str(runner), str(group_id), branch, str(output)]
+    suffix = '-protect' if protect else ''
+    if protect:
+        argv.append('protect')
     data = {}
     try:
-        proc = subprocess.run([sys.executable, '-I', str(runner), str(group_id), branch, str(output)],
+        proc = subprocess.run(argv,
                               cwd=runner.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=7200)
         meta = output / 'result.json'
@@ -113,7 +125,8 @@ def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
             error = data['error'][:240]
         elif (proc.returncode == 0
               and re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', ''))
-              and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}\.exe', data.get('filename', ''))
+              and (data.get('target') == 'windows-protected') == protect
+              and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}' + suffix + r'\.exe', data.get('filename', ''))
               and not artifact.is_symlink() and artifact.is_file()):
             with artifact.open('rb') as stream:
                 if stream.read(2) == b'MZ':
