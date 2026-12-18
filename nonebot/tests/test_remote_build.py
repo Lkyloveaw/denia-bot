@@ -138,3 +138,35 @@ def test_ack_errors_never_cancel_an_accepted_build():
         bot.send.assert_not_awaited()
         run.assert_called_once()
         send.assert_awaited_once_with(bot, event, report)
+
+
+def test_build_mode_is_opt_in_and_strict():
+    assert logic.parse_request('feature/demo') == ('feature/demo', False)
+    assert logic.parse_request('protect') == ('protect', False)
+    assert logic.parse_request('  fix/中文   protect  ') == ('fix/中文', True)
+    for value in ('', 'main typo', 'main protect extra', 'main --protect', 'main;id protect',
+                  'main\nprotect', 'refs/heads/main protect', 'main protect protect'):
+        assert logic.parse_request(value) is None, value
+
+
+def test_protected_upload_requires_matching_runner(tmp_path):
+    runner = tmp_path / 'runner.py'
+    protected = RUNNER.replace('group, branch, directory = sys.argv[1:]',
+                               "group, branch, directory, mode = sys.argv[1:]\nassert mode == 'protect'")
+    protected = protected.replace("'desktop'", "'windows-protected'").replace('001.exe', '001-protect.exe')
+    for invalid in (RUNNER, protected.replace('windows-protected', 'windows-real'),
+                    protected.replace('001-protect.exe', '001.exe')):
+        runner.write_text(invalid, encoding='utf-8')
+        report = logic.run(runner, GROUP, 'main', tmp_path, protect=True)
+        assert report.error and not report.filename
+    runner.write_text(protected, encoding='utf-8')
+    bot = AsyncMock()
+    with (patch.object(plugin, '_GROUP', GROUP), patch.object(plugin, '_RUNNER', runner),
+          patch.object(plugin, 'upload', new_callable=AsyncMock) as upload,
+          patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
+        event = group_event('.build feature/demo protect')
+        asyncio.run(plugin.handle(bot, event, Message('feature/demo protect')))
+        assert upload.await_args.args[-1] == 'Ybbubble-1217-001-protect.exe'
+        report = send.await_args.args[-1]
+        assert report.uploaded and report.branch == 'feature/demo' and report.target == 'windows-protected'
+        assert '基础保护（未加壳）' in report.plain() and '基础保护（未加壳）' in report.html()
