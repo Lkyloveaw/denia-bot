@@ -111,7 +111,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 ## 可选远程构建 `.build <branch> [protect]`
 
 - `.build feature/demo`：默认无保护，沿用原执行器参数和文件名。
-- `.build feature/demo protect`：显式请求保护联调版。只有这个小写关键字有效，不输入方括号。拼写错误或多余参数会提示用法，不会退回普通构建。
+- `.build feature/demo protect`：显式请求基础保护联调版（自研前端混淆、Rust 去符号和路径重映射，不含商业加壳）。只有这个小写关键字有效，不输入方括号。拼写错误或多余参数会提示用法，不会退回普通构建。
 
 在 `local/bot.env` 设置 `QQBOT_BUILD_RUNNER` 为本机受信任 Python 执行器的绝对路径，确保面板的「远程构建」插件已启用，重启机器人。在执行器写死的唯一群聊内发送 `.build feature/demo`。该群全员可用，私聊、其他群一律静默，超级管理员也不能绕过。**提交信息和单个 EXE 会发到该群**，仅在受控测试群启用，确保仓库所有可构建分支都来自可信提交者。
 

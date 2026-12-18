@@ -21,7 +21,7 @@ _slot = asyncio.Lock()
 _RUNNER = Path(get_private('QQBOT_BUILD_RUNNER'))
 _GROUP = logic.allowed_group(_RUNNER)
 if _GROUP is not None:
-    gate_logic.register_help_rows([('build <branch> [protect]', '构建并回传 EXE，默认无保护，加 protect 启用保护（仅指定群）')])
+    gate_logic.register_help_rows([('build <branch> [protect]', '构建并回传 EXE，默认无保护，加 protect 启用基础保护（仅指定群）')])
 elif str(_RUNNER) != '.':
     logger.warning('[remote_build] 执行器不可用或未返回唯一群号，已禁用 .build；检查 --allowed-group')
 else:
@@ -72,7 +72,7 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
         return
     request = logic.parse_request(args.extract_plain_text())
     if any(segment.type != 'text' for segment in args) or request is None:
-        await bot.send(event, '用法：.build <branch> [protect]，默认无保护。保护版示例：.build feature/demo protect')
+        await bot.send(event, '用法：.build <branch> [protect]，默认无保护。基础保护示例：.build feature/demo protect')
         return
     branch, protect = request
     if _slot.locked():

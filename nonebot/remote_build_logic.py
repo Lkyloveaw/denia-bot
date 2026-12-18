@@ -55,8 +55,9 @@ class Report:
         return '构建成功 · 已回传' if self.uploaded else '构建成功 · 回传失败'
 
     def rows(self):
+        target = 'windows-protected · 基础保护（未加壳）' if self.target == 'windows-protected' else self.target
         return [('来源', 'origin/' + self.branch), ('提交', self.commit or '—'),
-                ('摘要', self.subject or '—'), ('目标', self.target or '—'),
+                ('摘要', self.subject or '—'), ('目标', target or '—'),
                 ('开始', self.started), ('结束', self.finished), ('耗时', self.total)]
 
     @property

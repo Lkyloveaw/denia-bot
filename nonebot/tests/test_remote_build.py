@@ -169,3 +169,4 @@ def test_protected_upload_requires_matching_runner(tmp_path):
         assert upload.await_args.args[-1] == 'Ybbubble-1217-001-protect.exe'
         report = send.await_args.args[-1]
         assert report.uploaded and report.branch == 'feature/demo' and report.target == 'windows-protected'
+        assert '基础保护（未加壳）' in report.plain() and '基础保护（未加壳）' in report.html()
