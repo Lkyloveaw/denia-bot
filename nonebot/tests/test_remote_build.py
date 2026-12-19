@@ -35,16 +35,21 @@ sys.exit(1 if tag == '0.0.0' else 0)
 def test_build_options():
     assert logic.parse_build_options('1.2.3') == logic.BuildOptions('1.2.3')
     assert logic.parse_build_options('1.2.3 protect') == logic.BuildOptions('1.2.3', True)
-    for value in ('feature/demo', '1.2.3 protect protect', '1.2.3 prod',
+    assert logic.parse_build_options('feature/demo') == logic.BuildOptions('feature/demo', False, 'branch')
+    assert logic.parse_build_options('feature/demo protect') == logic.BuildOptions('feature/demo', True, 'branch')
+    for value in ('1.2.3 protect protect', '1.2.3 prod',
                   '1.2.3 1.2.4', '1.2', 'v1.2.3', '1.2.3 shell'):
         assert logic.parse_build_options(value) is None
 
 
-def test_tag_names():
+def test_tag_and_branch_names():
     for tag in ('1.0.0', '1.2.3-beta.1', '1.2.3+build.5'):
         assert logic.valid_tag(tag)
     for tag in ('', '1.2', 'v1.0.0', '1.2.3 protect', '1.2.3/evil', '1.2.3;cmd'):
         assert not logic.valid_tag(tag), tag
+    assert logic.valid_branch('feature/function')
+    assert not logic.valid_branch('feature//function')
+    assert not logic.valid_branch('refs/heads/main')
 
 
 def test_runner_report_and_nonzero_exit(tmp_path):
