@@ -15,13 +15,13 @@ import render_client
 from command_policy import has_command_prefix
 from private_env import get_private
 
-__plugin_meta__ = PluginMetadata(name='remote_build', description='远程构建与产物回传', usage='.build <branch> [protect] [prod] [release_num]')
+__plugin_meta__ = PluginMetadata(name='remote_build', description='远程构建与产物回传', usage='.build <tag> [protect]')
 matcher = on_command('build', rule=has_command_prefix, force_whitespace=True, priority=5, block=True)
 _slot = asyncio.Lock()
 _RUNNER = Path(get_private('QQBOT_BUILD_RUNNER'))
 _GROUP = logic.allowed_group(_RUNNER)
 if _GROUP is not None:
-    gate_logic.register_help_rows([('build <branch> [protect] [prod] [release_num]', '构建远端分支 HEAD 并回传 EXE（仅指定群，全员可用）')])
+    gate_logic.register_help_rows([('build <tag> [protect]', '严格按远端 tag 构建生产 EXE（仅指定群，全员可用）')])
 elif str(_RUNNER) != '.':
     logger.warning('[remote_build] 执行器不可用或未返回唯一群号，已禁用 .build；检查 --allowed-group')
 else:
@@ -74,7 +74,7 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
     options = (None if any(segment.type != 'text' for segment in args)
                else logic.parse_build_options(command_text))
     if options is None:
-        await bot.send(event, '用法：.build <branch> [protect] [prod] [release_num]，例如 .build feature/demo prod 1.0.0')
+        await bot.send(event, '用法：.build <tag> [protect]，例如 .build 1.0.0 或 .build 1.0.0 protect')
         return
     if _slot.locked():
         await bot.send(event, '已有构建正在执行或回传，请稍后重试。')

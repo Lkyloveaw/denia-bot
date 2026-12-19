@@ -16,64 +16,66 @@ from pathlib import Path
 if sys.argv[1:] == ['--allowed-group']:
     print('123456789')
     sys.exit(0)
-group, branch, directory, *options = sys.argv[1:]
+group, tag, directory, *options = sys.argv[1:]
 assert group == '123456789'
-assert options in ([], ['protect'], ['prod'], ['protect', 'prod'], ['1.2.3'], ['prod', '1.2.3'], ['protect', 'prod', '1.2.3'])
+assert options in ([], ['protect'])
+assert tag in ('1.2.3', '0.0.0')
 out = Path(directory)
-(out / 'artifact.exe').write_bytes(b'MZ' + branch.encode())
+(out / 'artifact.exe').write_bytes(b'MZ' + tag.encode())
 meta = {
     'commit': 'a'*40, 'target': 'desktop', 'subject': '<b>test</b>', 'total time': '75s (1m 15s)',
-    'filename': 'Ybbubble-1217-001.exe',
+    'filename': 'Ybbubble-1217-001-protect.exe' if options == ['protect'] else 'Ybbubble-1217-001.exe',
 }
-if options and options[-1][0].isdigit():
-    meta['version'] = options[-1]
+meta['version'] = tag
 (out / 'result.json').write_text(json.dumps(meta), encoding='utf-8')
-sys.exit(1 if branch == 'failed' else 0)
+sys.exit(1 if tag == '0.0.0' else 0)
 '''
 
 
 def test_build_options():
-    assert logic.parse_build_options('feature/demo') == logic.BuildOptions('feature/demo')
-    assert logic.parse_build_options('feature/demo protect prod 1.2.3') == logic.BuildOptions(
-        'feature/demo', True, True, '1.2.3')
-    assert logic.parse_build_options('release/v1 prod 1.2.3-beta.1') == logic.BuildOptions(
-        'release/v1', False, True, '1.2.3-beta.1')
-    for value in ('feature/demo protect protect', 'feature/demo prod prod',
-                  'feature/demo 1.2.3 1.2.4', 'feature/demo 1.2',
-                  'feature/demo shell', 'feature/demo 1.2.3 extra more'):
+    assert logic.parse_build_options('1.2.3') == logic.BuildOptions('1.2.3')
+    assert logic.parse_build_options('1.2.3 protect') == logic.BuildOptions('1.2.3', True)
+    for value in ('feature/demo', '1.2.3 protect protect', '1.2.3 prod',
+                  '1.2.3 1.2.4', '1.2', 'v1.2.3', '1.2.3 shell'):
         assert logic.parse_build_options(value) is None
 
 
-def test_branch_names():
-    for branch in ('main', 'feature/demo', 'release/v1.2-rc', 'fix/中文'):
-        assert logic.valid_branch(branch)
-    for branch in ('', '-f', 'refs/heads/a', 'HEAD', 'a:main', 'a..b', 'a/.git', 'a//b', 'a.lock',
-                   'main other', 'main;cmd', '$(id)', 'main\nmore', 'foo\\bar', 'a' * 129):
-        assert not logic.valid_branch(branch), branch
+def test_tag_names():
+    for tag in ('1.0.0', '1.2.3-beta.1', '1.2.3+build.5'):
+        assert logic.valid_tag(tag)
+    for tag in ('', '1.2', 'v1.0.0', '1.2.3 protect', '1.2.3/evil', '1.2.3;cmd'):
+        assert not logic.valid_tag(tag), tag
 
 
 def test_runner_report_and_nonzero_exit(tmp_path):
     runner = tmp_path / 'test runner.py'
     runner.write_text(RUNNER, encoding='utf-8')
-    report = logic.run(runner, GROUP, 'feature/demo', tmp_path)
+    report = logic.run(runner, GROUP, '1.2.3', tmp_path)
     assert not report.error and report.size and report.filename == 'Ybbubble-1217-001.exe'
     assert '&lt;b&gt;test&lt;/b&gt;' in report.html() and '<b>test</b>' not in report.html()
     assert '75s (1m 15s)' in report.plain()
     (tmp_path / 'artifact.exe').unlink()
-    failed = logic.run(runner, GROUP, 'failed', tmp_path)
+    failed = logic.run(runner, GROUP, '0.0.0', tmp_path)
     assert failed.error and not failed.filename
     runner.write_text('pass', encoding='utf-8')
     empty = tmp_path / 'empty'
     empty.mkdir()
-    assert logic.run(runner, GROUP, 'missing', empty).error
+    assert logic.run(runner, GROUP, '1.2.3', empty).error
 
+
+def test_protected_filename_is_accepted(tmp_path):
+    runner = tmp_path / 'runner.py'
+    runner.write_text(RUNNER, encoding='utf-8')
+    report = logic.run(runner, GROUP, '1.2.3 protect', tmp_path)
+    assert not report.error
+    assert report.filename == 'Ybbubble-1217-001-protect.exe'
 
 def test_rejects_invalid_exe_or_upload_name(tmp_path):
     runner = tmp_path / 'runner.py'
     for code in (RUNNER.replace("b'MZ'", "b'PK'"), RUNNER.replace('Ybbubble-', '../Ybbubble-'),
                  RUNNER.replace('001.exe', '001.zip')):
         runner.write_text(code, encoding='utf-8')
-        report = logic.run(runner, GROUP, 'main', tmp_path)
+        report = logic.run(runner, GROUP, '1.2.3', tmp_path)
         assert report.error and not report.filename
 
 
@@ -89,20 +91,20 @@ def test_group_policy_fails_closed(tmp_path):
 
 def test_unauthorized_invalid_and_busy_do_not_start():
     bot = AsyncMock()
-    other = group_event('.build main')
+    other = group_event('.build 1.2.3')
     other.group_id += 1
     other.sender.role = 'owner'
     with (patch.object(plugin, '_GROUP', GROUP), patch.object(logic, 'run') as run):
-        for event in (private_event('.build main'), other):
-            asyncio.run(plugin.handle(bot, event, Message('main')))
+        for event in (private_event('.build 1.2.3'), other):
+            asyncio.run(plugin.handle(bot, event, Message('1.2.3')))
         with patch.object(plugin, '_GROUP', None):
-            asyncio.run(plugin.handle(bot, group_event('.build main'), Message('main')))
+            asyncio.run(plugin.handle(bot, group_event('.build 1.2.3'), Message('1.2.3')))
         bot.send.assert_not_awaited()
         bot.call_api.assert_not_awaited()
-        asyncio.run(plugin.handle(bot, group_event('.build a b'), Message('a b')))
+        asyncio.run(plugin.handle(bot, group_event('.build 1.2.3 prod'), Message('1.2.3 prod')))
         assert '用法' in bot.send.await_args.args[1]
         with patch.object(plugin._slot, 'locked', return_value=True):
-            asyncio.run(plugin.handle(bot, group_event('.build main'), Message('main')))
+            asyncio.run(plugin.handle(bot, group_event('.build 1.2.3'), Message('1.2.3')))
         assert '稍后' in bot.send.await_args.args[1]
         run.assert_not_called()
 
@@ -117,9 +119,9 @@ def test_handle_upload_and_fallback(tmp_path):
           patch.object(plugin.render_client, 'render_card', side_effect=RuntimeError)):
         for role, user in [('member', '789012'), ('admin', '345678'), ('owner', '123456')]:
             bot = AsyncMock()
-            event = group_event('.build main', user=user)
+            event = group_event('.build 1.2.3', user=user)
             event.sender.role = role
-            asyncio.run(plugin.handle(bot, event, Message('main')))
+            asyncio.run(plugin.handle(bot, event, Message('1.2.3')))
             assert bot.call_api.await_args_list[0] == call(
                 'set_msg_emoji_like', message_id=event.message_id, emoji_id='289', set=True)
             upload = bot.call_api.await_args
@@ -132,13 +134,13 @@ def test_handle_upload_and_fallback(tmp_path):
         bot = AsyncMock()
         bot.call_api.side_effect = RuntimeError('private diagnostic')
         config.container_cache_dir = '/shared'
-        asyncio.run(plugin.handle(bot, group_event('.build main'), Message('main')))
+        asyncio.run(plugin.handle(bot, group_event('.build 1.2.3'), Message('1.2.3')))
         assert bot.call_api.await_args.kwargs['file'].startswith('/shared/')
         assert not list(tmp_path.glob('*.exe'))
         assert '回传失败' in str(bot.send.await_args.args[1])
         assert bot.call_api.await_count == 2
         bot.reset_mock()
-        asyncio.run(plugin.handle(bot, group_event('.build failed'), Message('failed')))
+        asyncio.run(plugin.handle(bot, group_event('.build 0.0.0'), Message('0.0.0')))
         bot.call_api.assert_awaited_once_with('set_msg_emoji_like', message_id=1, emoji_id='289', set=True)
         assert '构建失败' in str(bot.send.await_args.args[1])
 
@@ -146,11 +148,11 @@ def test_handle_upload_and_fallback(tmp_path):
 def test_ack_errors_never_cancel_an_accepted_build():
     bot = AsyncMock()
     bot.call_api.side_effect = RuntimeError('reaction unavailable')
-    report = logic.Report('main', '', '', '', error='CI unavailable')
+    report = logic.Report('1.2.3', '', '', '', error='CI unavailable')
     with (patch.object(plugin, '_GROUP', GROUP), patch.object(logic, 'run', return_value=report) as run,
           patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
-        event = group_event('.build main')
-        asyncio.run(plugin.handle(bot, event, Message('main')))
+        event = group_event('.build 1.2.3')
+        asyncio.run(plugin.handle(bot, event, Message('1.2.3')))
         bot.send.assert_not_awaited()
         run.assert_called_once()
         send.assert_awaited_once_with(bot, event, report)

@@ -20,39 +20,23 @@ SEMVER = re.compile(
 )
 
 
-def valid_branch(value: str) -> bool:
-    if not re.fullmatch(r'\w[\w./-]{0,127}', value):
-        return False
-    if value == 'HEAD' or value.startswith('refs/') or '..' in value or value.endswith('.'):
-        return False
-    return all(part and not part.startswith('.') and not part.endswith('.lock')
-               for part in value.split('/'))
+def valid_tag(value: str) -> bool:
+    return bool(SEMVER.fullmatch(value))
 
 
 @dataclass(frozen=True)
 class BuildOptions:
-    branch: str
+    tag: str
     protect: bool = False
-    prod: bool = False
-    release_num: str | None = None
 
 
 def parse_build_options(value: str) -> BuildOptions | None:
     tokens = value.split()
-    if not tokens or not valid_branch(tokens[0]) or len(tokens) > 4:
+    if not tokens or not valid_tag(tokens[0]) or len(tokens) > 2:
         return None
-    protect = prod = False
-    release_num = None
-    for token in tokens[1:]:
-        if token == 'protect' and not protect:
-            protect = True
-        elif token == 'prod' and not prod:
-            prod = True
-        elif release_num is None and SEMVER.fullmatch(token):
-            release_num = token
-        else:
-            return None
-    return BuildOptions(tokens[0], protect, prod, release_num)
+    if len(tokens) == 2 and tokens[1] != 'protect':
+        return None
+    return BuildOptions(tokens[0], len(tokens) == 2)
 
 
 def now() -> str:
@@ -61,7 +45,7 @@ def now() -> str:
 
 @dataclass
 class Report:
-    branch: str
+    tag: str
     started: str
     finished: str
     total: str
@@ -81,7 +65,7 @@ class Report:
         return '构建成功 · 已回传' if self.uploaded else '构建成功 · 回传失败'
 
     def rows(self):
-        return [('来源', 'origin/' + self.branch), ('版本', self.version or '默认'),
+        return [('来源', 'tag/' + self.tag), ('版本', self.version or '默认'),
                 ('提交', self.commit or '—'), ('摘要', self.subject or '—'),
                 ('目标', self.target or '—'), ('开始', self.started), ('结束', self.finished),
                 ('耗时', self.total)]
@@ -130,19 +114,15 @@ def run(runner: Path, group_id: int, options: BuildOptions | str, output: Path) 
         options = parse_build_options(options)
     if options is None or not runner.is_absolute() or runner.suffix != '.py':
         raise ValueError('invalid build request')
-    branch = options.branch
+    tag = options.tag
     started = now()
     tick = time.monotonic()
     error = '执行器未返回有效结果，请检查本机构建日志。'
     data = {}
     try:
-        runner_args = [sys.executable, '-I', str(runner), str(group_id), branch, str(output)]
+        runner_args = [sys.executable, '-I', str(runner), str(group_id), tag, str(output)]
         if options.protect:
             runner_args.append('protect')
-        if options.prod:
-            runner_args.append('prod')
-        if options.release_num:
-            runner_args.append(options.release_num)
         proc = subprocess.run(runner_args,
                               cwd=runner.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=7200)
@@ -158,7 +138,7 @@ def run(runner: Path, group_id: int, options: BuildOptions | str, output: Path) 
             error = data['error'][:240]
         elif (proc.returncode == 0
               and re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', ''))
-              and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}\.exe', data.get('filename', ''))
+              and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}(?:-protect)?\.exe', data.get('filename', ''))
               and not artifact.is_symlink() and artifact.is_file()):
             with artifact.open('rb') as stream:
                 if stream.read(2) == b'MZ':
@@ -169,10 +149,10 @@ def run(runner: Path, group_id: int, options: BuildOptions | str, output: Path) 
         pass
     finished = now()
     elapsed = int(time.monotonic() - tick)
-    report = Report(branch, data.get('start time', started), data.get('end time', finished),
+    report = Report(tag, data.get('start time', started), data.get('end time', finished),
                     data.get('total time', f'{elapsed}s'), data.get('commit', ''),
                     data.get('subject', '')[:240], data.get('target', ''), error,
-                    version=data.get('version', options.release_num or ''))
+                    version=data.get('version', tag))
     if not error:
         report.size = artifact.stat().st_size
         report.filename = data['filename']
