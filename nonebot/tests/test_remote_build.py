@@ -16,16 +16,32 @@ from pathlib import Path
 if sys.argv[1:] == ['--allowed-group']:
     print('123456789')
     sys.exit(0)
-group, branch, directory = sys.argv[1:]
+group, branch, directory, *options = sys.argv[1:]
 assert group == '123456789'
+assert options in ([], ['protect'], ['prod'], ['protect', 'prod'], ['1.2.3'], ['prod', '1.2.3'], ['protect', 'prod', '1.2.3'])
 out = Path(directory)
 (out / 'artifact.exe').write_bytes(b'MZ' + branch.encode())
-(out / 'result.json').write_text(json.dumps({
+meta = {
     'commit': 'a'*40, 'target': 'desktop', 'subject': '<b>test</b>', 'total time': '75s (1m 15s)',
     'filename': 'Ybbubble-1217-001.exe',
-}), encoding='utf-8')
+}
+if options and options[-1][0].isdigit():
+    meta['version'] = options[-1]
+(out / 'result.json').write_text(json.dumps(meta), encoding='utf-8')
 sys.exit(1 if branch == 'failed' else 0)
 '''
+
+
+def test_build_options():
+    assert logic.parse_build_options('feature/demo') == logic.BuildOptions('feature/demo')
+    assert logic.parse_build_options('feature/demo protect prod 1.2.3') == logic.BuildOptions(
+        'feature/demo', True, True, '1.2.3')
+    assert logic.parse_build_options('release/v1 prod 1.2.3-beta.1') == logic.BuildOptions(
+        'release/v1', False, True, '1.2.3-beta.1')
+    for value in ('feature/demo protect protect', 'feature/demo prod prod',
+                  'feature/demo 1.2.3 1.2.4', 'feature/demo 1.2',
+                  'feature/demo shell', 'feature/demo 1.2.3 extra more'):
+        assert logic.parse_build_options(value) is None
 
 
 def test_branch_names():

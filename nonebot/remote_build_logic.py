@@ -13,6 +13,13 @@ from pathlib import Path
 from card_document import document, text
 
 
+SEMVER = re.compile(
+    r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
+    r'(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
+    r'(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$'
+)
+
+
 def valid_branch(value: str) -> bool:
     if not re.fullmatch(r'\w[\w./-]{0,127}', value):
         return False
@@ -20,6 +27,32 @@ def valid_branch(value: str) -> bool:
         return False
     return all(part and not part.startswith('.') and not part.endswith('.lock')
                for part in value.split('/'))
+
+
+@dataclass(frozen=True)
+class BuildOptions:
+    branch: str
+    protect: bool = False
+    prod: bool = False
+    release_num: str | None = None
+
+
+def parse_build_options(value: str) -> BuildOptions | None:
+    tokens = value.split()
+    if not tokens or not valid_branch(tokens[0]) or len(tokens) > 4:
+        return None
+    protect = prod = False
+    release_num = None
+    for token in tokens[1:]:
+        if token == 'protect' and not protect:
+            protect = True
+        elif token == 'prod' and not prod:
+            prod = True
+        elif release_num is None and SEMVER.fullmatch(token):
+            release_num = token
+        else:
+            return None
+    return BuildOptions(tokens[0], protect, prod, release_num)
 
 
 def now() -> str:
@@ -39,6 +72,7 @@ class Report:
     filename: str = ''
     size: int = 0
     uploaded: bool = False
+    version: str = ''
 
     @property
     def status(self):
@@ -47,9 +81,10 @@ class Report:
         return '构建成功 · 已回传' if self.uploaded else '构建成功 · 回传失败'
 
     def rows(self):
-        return [('来源', 'origin/' + self.branch), ('提交', self.commit or '—'),
-                ('摘要', self.subject or '—'), ('目标', self.target or '—'),
-                ('开始', self.started), ('结束', self.finished), ('耗时', self.total)]
+        return [('来源', 'origin/' + self.branch), ('版本', self.version or '默认'),
+                ('提交', self.commit or '—'), ('摘要', self.subject or '—'),
+                ('目标', self.target or '—'), ('开始', self.started), ('结束', self.finished),
+                ('耗时', self.total)]
 
     @property
     def detail(self):
@@ -89,16 +124,26 @@ def allowed_group(runner: Path) -> int | None:
     return int(value) if re.fullmatch(rb'[1-9][0-9]{4,19}', value) else None
 
 
-def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
+def run(runner: Path, group_id: int, options: BuildOptions | str, output: Path) -> Report:
     """The trusted runner writes result.json and, only on success, artifact.exe."""
-    if not valid_branch(branch) or not runner.is_absolute() or runner.suffix != '.py':
+    if isinstance(options, str):
+        options = parse_build_options(options)
+    if options is None or not runner.is_absolute() or runner.suffix != '.py':
         raise ValueError('invalid build request')
+    branch = options.branch
     started = now()
     tick = time.monotonic()
     error = '执行器未返回有效结果，请检查本机构建日志。'
     data = {}
     try:
-        proc = subprocess.run([sys.executable, '-I', str(runner), str(group_id), branch, str(output)],
+        runner_args = [sys.executable, '-I', str(runner), str(group_id), branch, str(output)]
+        if options.protect:
+            runner_args.append('protect')
+        if options.prod:
+            runner_args.append('prod')
+        if options.release_num:
+            runner_args.append(options.release_num)
+        proc = subprocess.run(runner_args,
                               cwd=runner.parent, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=7200)
         meta = output / 'result.json'
@@ -126,7 +171,8 @@ def run(runner: Path, group_id: int, branch: str, output: Path) -> Report:
     elapsed = int(time.monotonic() - tick)
     report = Report(branch, data.get('start time', started), data.get('end time', finished),
                     data.get('total time', f'{elapsed}s'), data.get('commit', ''),
-                    data.get('subject', '')[:240], data.get('target', ''), error)
+                    data.get('subject', '')[:240], data.get('target', ''), error,
+                    version=data.get('version', options.release_num or ''))
     if not error:
         report.size = artifact.stat().st_size
         report.filename = data['filename']
