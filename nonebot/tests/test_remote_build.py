@@ -170,3 +170,81 @@ def test_protected_upload_requires_matching_runner(tmp_path):
         report = send.await_args.args[-1]
         assert report.uploaded and report.branch == 'feature/demo' and report.target == 'windows-protected'
         assert '基础保护（未加壳）' in report.plain() and '基础保护（未加壳）' in report.html()
+
+
+def test_registered_source_and_version_allowlist():
+    parse = logic.parse_registered_request
+    dev = 'feature/demo'
+    for suffix in ('', ' protect'):
+        assert parse('1.0.0' + suffix, dev) == ('1.0.0', '')
+        assert parse(dev + suffix, dev) == (dev, '')
+        assert parse('  feature/demo\t1.0.1' + suffix + ' ', dev) == (dev, '1.0.1')
+    for arg in ('main', 'feature/other 1.0.1', '1.0.0 1.0.1', 'v1.0.1',
+                'feature/demo protect 1.0.1', 'feature/demo 1.0.1 protect extra',
+                'feature/demo\n1.0.1', 'feature/demo 1.0.1\n', 'feature/demo 1.2.3 4.5.6',
+                'feature/demo --version=1.0.1', 'feature/demo 1.0.1;foo'):
+        assert parse(arg, dev) is None, arg
+    for bad in ('1.2', '00.1.0', '1.2.3.4', '1.0.1-beta', '1.0.1+abc', '１.０.１',
+                '1.2.' + '9'*61, 'v1.0.1'):
+        assert parse(f'{dev} {bad}', dev) is None, bad
+        assert parse(bad, dev) is None, bad
+
+
+REGISTERED_RUNNER = '''
+import hashlib, json, sys
+from pathlib import Path
+group, source, out, *args = sys.argv[1:]
+assert args[-1:] == ['protect']
+assert group == '123456789'
+assert len(args) in (1, 2)
+dev = source == 'feature/demo'
+assert dev or len(args) == 1
+version = (args[0] if len(args) == 2 else '0.2.3') if dev else source
+binary = b'MZ' + source.encode() + version.encode()
+Path(out, 'artifact.exe').write_bytes(binary)
+record = dict(
+    source=('branch/' if dev else 'tag/') + source, commit='f'*40, version=version,
+    target='windows-protected-' + ('real' if dev else 'prod'), registration='verified',
+    channel='dev' if dev else 'stable', artifact_sha256=hashlib.sha256(binary).hexdigest(),
+    filename='Ybbubble-1217-001-protect.exe')
+Path(out, 'result.json').write_text(json.dumps(record), encoding='utf-8')
+'''
+
+
+def test_registered_commands_send_protected_verified_exe_only(tmp_path):
+    runner = tmp_path / 'runner.py'
+    runner.write_text(REGISTERED_RUNNER, encoding='utf-8')
+    dev = 'feature/demo'
+    with (patch.object(plugin, '_DEV_BRANCH', dev), patch.object(plugin, '_GROUP', GROUP),
+          patch.object(plugin, '_RUNNER', runner),
+          patch.object(plugin, 'upload', new_callable=AsyncMock) as upload,
+          patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
+        for command, version, channel in (
+            ('feature/demo 1.0.1', '1.0.1', 'dev'), ('feature/demo', '0.2.3', 'dev'),
+            ('feature/demo 1.0.2 protect', '1.0.2', 'dev'), ('1.0.1', '1.0.1', 'stable'),
+            ('1.0.0 protect', '1.0.0', 'stable'),
+        ):
+            event = group_event('.build ' + command)
+            asyncio.run(plugin.handle(AsyncMock(), event, Message(command)))
+            report = send.await_args.args[-1]
+            assert report.uploaded and not report.error
+            assert upload.await_args.args[-1].endswith('-protect.exe')
+            assert version in report.plain() and channel in report.html()
+        assert upload.await_count == 5
+        with patch.object(logic, 'run') as run:
+            for arg in ['feature/demo 01.2.3', '1.0.0 1.1.1', 'other 1.0.1', 'feature/demo protect extra']:
+                bot = AsyncMock()
+                asyncio.run(plugin.handle(bot, group_event('.build ' + arg), Message(arg)))
+                assert '用法' in str(bot.send.await_args.args[1])
+            run.assert_not_called()
+
+
+def test_fail_closed_on_wrong_registered_product(tmp_path):
+    runner = tmp_path / 'runner.py'
+    for field, value in [('version', '0.2.3'), ('channel', 'stable'), ('source', 'tag/1.0.1'),
+                         ('registration', ''), ('target', 'windows-real'), ('artifact_sha256', '0'*64)]:
+        runner.write_text(REGISTERED_RUNNER.replace('json.dumps(record)',
+                          f'json.dumps(dict(record, {field}={value!r}))'), encoding='utf-8')
+        report = logic.run(runner, GROUP, 'feature/demo', tmp_path,
+                           dev_branch='feature/demo', dev_version='1.0.1')
+        assert report.error and not report.filename, field

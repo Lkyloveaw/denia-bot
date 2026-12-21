@@ -122,6 +122,15 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 受理后只给原消息贴表情，不发送开始通知。贴表情失败不影响构建。同一机器人进程一次只处理一项任务。上传使用 OneBot 的群文件接口，协议端运行在容器内时沿用链接解析的共享缓存映射。渲染或图片发送失败时回退文字；临时文件在投递结束后清理。需要留档时由执行器另存。
 
+### 可选：受信构建模式
+
+仅在执行器支持登记协议时设置 `QQBOT_BUILD_DEV_BRANCH=feature/demo` 并重启。未配置保留上述兼容模式。配置后仅接受三段数字 Tag（正式版）和指定分支（测试版），两者均默认保护，末尾可显式写 `protect`。
+
+- `.build 1.0.0` 只从同名远端 Tag 构建 stable，不可另传版本。
+- `.build feature/demo` 使用该分支最新提交中的版本；`.build feature/demo 1.0.1` 仍从相同分支构建 dev，只覆盖本次产物版本。版本为最多 64 个 ASCII 字符的 X.Y.Z，无前导零、前缀或后缀。
+
+执行器参数为 `<群号> <来源> <临时目录> [仅 dev 的指定版本] protect`。执行器必须复核允许的远端引用和提交、完成保护和可信登记，失败时不得降级。成功报告还需以字符串返回 `source`（`tag/版本` 或 `branch/分支`）、`channel`（stable/dev）、`version`、`registration=verified`、`artifact_sha256` 及 `target`（windows-protected-prod / windows-protected-real）。Bot 核对上述字段、文件摘要和保护包文件名后才回传。
+
 ## 外部插件：gsuid_core
 
 `gsuid_core` 是可选的游戏账号查询服务：独立进程监听 `127.0.0.1:8765`，NoneBot 通过适配器 `nonebot-plugin-genshinuid==6.1.1`（模块 `GenshinUID`）连接。不启动它时其余功能不受影响；启用后按 `gsuid/README.md` 安装核心与插件，再在 `nonebot/.env` 设置 `GSUID_CORE_*` 连接参数。
