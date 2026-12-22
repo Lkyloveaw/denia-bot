@@ -203,5 +203,7 @@ def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool
         report.version = data.get('version', dev_version if branch == dev_branch else branch)
     if not error:
         report.size = artifact.stat().st_size
-        report.filename = data['filename']
+        # Keep validating the runner's internal sequence name; publish only the verified channel/version.
+        report.filename = (f'Ybbubble-{report.channel.capitalize()}-{report.version}-x64.exe'
+                           if report.channel else data['filename'])
     return report

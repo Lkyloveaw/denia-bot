@@ -258,10 +258,12 @@ def test_registered_commands_send_zip_containing_only_verified_exe(tmp_path):
           patch('media_parser.core.config.PluginConfig', return_value=SimpleNamespace(
               cache_dir=tmp_path, container_cache_dir='/shared')),
           patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
-        for command, version, channel in (
-            ('feature/demo 1.0.1', '1.0.1', 'dev'), ('feature/demo', '0.2.3', 'dev'),
-            ('feature/demo 1.0.2 protect', '1.0.2', 'dev'), ('1.0.1', '1.0.1', 'stable'),
-            ('1.0.0 protect', '1.0.0', 'stable'),
+        for command, version, channel, expected in (
+            ('1.0.3', '1.0.3', 'stable', 'Ybbubble-Stable-1.0.3-x64'),
+            ('feature/demo 1.0.3', '1.0.3', 'dev', 'Ybbubble-Dev-1.0.3-x64'),
+            ('feature/demo', '0.2.3', 'dev', 'Ybbubble-Dev-0.2.3-x64'),
+            ('feature/demo 1.0.2 protect', '1.0.2', 'dev', 'Ybbubble-Dev-1.0.2-x64'),
+            ('1.0.0 protect', '1.0.0', 'stable', 'Ybbubble-Stable-1.0.0-x64'),
         ):
             event = group_event('.build ' + command)
             bot, uploads = delivery_bot(tmp_path)
@@ -269,9 +271,8 @@ def test_registered_commands_send_zip_containing_only_verified_exe(tmp_path):
             report = send.await_args.args[-1]
             assert report.uploaded and not report.error
             assert len(uploads) == 1 and uploads[0][0]['file'].startswith('/shared/')
-            check_zip(uploads[0], 'Ybbubble-1217-001-protect.exe',
-                      b'MZ' + command.split()[0].encode() + version.encode())
-            assert report.filename == 'Ybbubble-1217-001-protect.zip'
+            check_zip(uploads[0], expected + '.exe', b'MZ' + command.split()[0].encode() + version.encode())
+            assert report.filename == expected + '.zip'
             assert report.size == len(uploads[0][1]) and not list(tmp_path.glob('*.zip'))
             assert report.filename in report.plain() and report.filename in report.html()
             assert version in report.plain() and channel in report.html()
@@ -287,7 +288,8 @@ def test_registered_commands_send_zip_containing_only_verified_exe(tmp_path):
 def test_fail_closed_on_wrong_registered_product(tmp_path):
     runner = tmp_path / 'runner.py'
     for field, value in [('version', '0.2.3'), ('channel', 'stable'), ('source', 'tag/1.0.1'),
-                         ('registration', ''), ('target', 'windows-real'), ('artifact_sha256', '0'*64)]:
+                         ('registration', ''), ('target', 'windows-real'), ('artifact_sha256', '0'*64),
+                         ('filename', '../dev-1.0.1.exe')]:
         runner.write_text(REGISTERED_RUNNER.replace('json.dumps(record)',
                           f'json.dumps(dict(record, {field}={value!r}))'), encoding='utf-8')
         report = logic.run(runner, GROUP, 'feature/demo', tmp_path,

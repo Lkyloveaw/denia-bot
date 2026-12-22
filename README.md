@@ -131,6 +131,11 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 执行器参数为 `<群号> <来源> <临时目录> [仅 dev 的指定版本] protect`。执行器必须复核允许的远端引用和提交、完成保护和可信登记，失败时不得降级。成功报告还需以字符串返回 `source`（`tag/版本` 或 `branch/分支`）、`channel`（stable/dev）、`version`、`registration=verified`、`artifact_sha256` 及 `target`（windows-protected-prod / windows-protected-real）。Bot 核对上述字段、文件摘要和保护包文件名后才回传。
 
+受信构建的每日编号仅用于执行器内部校验。群文件、包内 EXE 和结果卡片统一使用 `Ybbubble-<Stable|Dev>-<X.Y.Z>-x64` 命名。版本取自已核验的构建结果，重命名不改变 EXE 内容或登记摘要。
+
+- 正式版：`Ybbubble-Stable-1.0.3-x64.zip`，内含 `Ybbubble-Stable-1.0.3-x64.exe`。
+- 测试版：`Ybbubble-Dev-1.0.3-x64.zip`，内含 `Ybbubble-Dev-1.0.3-x64.exe`。
+
 ## 外部插件：gsuid_core
 
 `gsuid_core` 是可选的游戏账号查询服务：独立进程监听 `127.0.0.1:8765`，NoneBot 通过适配器 `nonebot-plugin-genshinuid==6.1.1`（模块 `GenshinUID`）连接。不启动它时其余功能不受影响；启用后按 `gsuid/README.md` 安装核心与插件，再在 `nonebot/.env` 设置 `GSUID_CORE_*` 连接参数。
