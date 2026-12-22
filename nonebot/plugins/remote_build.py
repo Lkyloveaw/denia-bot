@@ -7,6 +7,7 @@ from pathlib import Path
 from muicebot.plugin import PluginMetadata
 from nonebot import logger, on_command
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, Message, MessageEvent, MessageSegment
+from nonebot.adapters.onebot.v11.exception import NetworkError
 from nonebot.params import CommandArg
 
 import gate_logic
@@ -20,6 +21,8 @@ _USAGE = (f'.build X.Y.Z 或 .build {_DEV_BRANCH} [X.Y.Z]，默认 protect' if _
           else '.build <branch> [protect]，默认无保护。基础保护示例：.build feature/demo protect')
 __plugin_meta__ = PluginMetadata(name='remote_build', description='远程构建与产物回传', usage=_USAGE)
 matcher = on_command('build', rule=has_command_prefix, force_whitespace=True, priority=5, block=True)
+# Highway may still be retrying chunks after the ordinary media timeout.
+BUILD_UPLOAD_TIMEOUT = 600
 _slot = asyncio.Lock()
 _RUNNER = Path(get_private('QQBOT_BUILD_RUNNER'))
 _GROUP = logic.allowed_group(_RUNNER)
@@ -65,7 +68,13 @@ async def upload(bot, event, artifact, exe_name):
         archive = Path(tmp.name)
     try:
         size = await asyncio.to_thread(compress, artifact, exe_name, archive)
-        receipt = await Transport(bot, event, config).upload(File(name, str(archive)))
+        try:
+            receipt = await Transport(bot, event, config).upload(
+                File(name, str(archive)), timeout=BUILD_UPLOAD_TIMEOUT)
+        except (NetworkError, TimeoutError):
+            # Lost replies do not prove a failed upload. Keep the ZIP name and never replay.
+            logger.warning('[remote_build] ZIP 上传回执超时或连接中断，不重复发送')
+            receipt = None
         return name, size, receipt
     finally:
         archive.unlink(missing_ok=True)

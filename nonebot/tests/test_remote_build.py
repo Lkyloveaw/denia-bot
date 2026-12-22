@@ -144,6 +144,7 @@ def test_handle_upload_and_fallback(tmp_path):
             assert bot.call_api.await_args.args == ('get_group_root_files',)
             assert bot.call_api.await_args.kwargs['group_id'] == GROUP
             assert upload.kwargs['group_id'] == GROUP and 'user_id' not in upload.kwargs
+            assert upload.kwargs['_timeout'] == 600  # A slow Highway transfer can outlive 180s.
             assert not Path(upload.kwargs['file']).exists()
             bot.send.assert_awaited_once()  # Only the final report, not a start notice.
             assert '已回传' in str(bot.send.await_args.args[1])
@@ -347,3 +348,22 @@ def test_zip_failure_never_falls_back_to_an_exe(tmp_path):
     assert not report.uploaded and '已回传' not in report.plain()
     assert [c.args[0] for c in bot.call_api.await_args_list] == ['set_msg_emoji_like']
     assert not list(tmp_path.glob('*.zip')) and not list(tmp_path.glob('*.exe'))
+
+
+def test_upload_network_timeout_is_unconfirmed_and_not_replayed(tmp_path):
+    from nonebot.adapters.onebot.v11.exception import NetworkError
+
+    runner = tmp_path / 'runner.py'
+    runner.write_text(RUNNER, encoding='utf-8')
+    config = SimpleNamespace(cache_dir=tmp_path, container_cache_dir='/shared')
+    bot = AsyncMock()
+    bot.call_api.side_effect = [None, NetworkError('WebSocket call api upload_group_file timeout')]
+    with (patch.object(plugin, '_GROUP', GROUP), patch.object(plugin, '_RUNNER', runner),
+          patch('media_parser.core.config.PluginConfig', return_value=config),
+          patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
+        asyncio.run(plugin.handle(bot, group_event('.build main'), Message('main')))
+    report = send.await_args.args[-1]
+    assert '群文件未确认' in report.plain() and '已回传' not in report.html()
+    assert 'Ybbubble-1217-001.zip' in report.detail and 'WebSocket' not in report.detail
+    assert [c.args[0] for c in bot.call_api.await_args_list] == ['set_msg_emoji_like', 'upload_group_file']
+    assert not list(tmp_path.glob('*.zip'))
