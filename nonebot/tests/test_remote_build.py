@@ -1,5 +1,7 @@
 """Use a disposable runner and real OneBot message objects, never a live bot or CI."""
 import asyncio
+import zipfile
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, call, patch
@@ -91,6 +93,36 @@ def test_unauthorized_invalid_and_busy_do_not_start():
         run.assert_not_called()
 
 
+def delivery_bot(cache=None):
+    """Capture the actual upload while the temporary file still exists."""
+    bot = AsyncMock()
+    files = []
+    uploads = []
+
+    async def api(action, **params):
+        if action == 'upload_group_file':
+            path = Path(params['file'])
+            data = (cache / path.name if cache else path).read_bytes()
+            uploads.append((params, data))
+            files.append(dict(file_id='/new', file_name=params['name'], file_size=len(data)))
+            return {'file_id': '/new'}
+        if action == 'get_group_root_files':
+            return {'files': files}
+
+    bot.call_api.side_effect = api
+    return bot, uploads
+
+
+def check_zip(upload, exe_name, expected):
+    params, data = upload
+    assert params['name'] == exe_name.removesuffix('.exe') + '.zip'
+    assert params['file'].endswith('.zip')
+    with zipfile.ZipFile(BytesIO(data)) as archive:
+        assert archive.namelist() == [exe_name]
+        assert archive.getinfo(exe_name).compress_type == zipfile.ZIP_DEFLATED
+        assert archive.read(exe_name) == expected
+
+
 def test_handle_upload_and_fallback(tmp_path):
     runner = tmp_path / 'runner.py'
     runner.write_text(RUNNER, encoding='utf-8')
@@ -100,14 +132,17 @@ def test_handle_upload_and_fallback(tmp_path):
           patch('media_parser.core.config.PluginConfig', return_value=config),
           patch.object(plugin.render_client, 'render_card', side_effect=RuntimeError)):
         for role, user in [('member', '789012'), ('admin', '345678'), ('owner', '123456')]:
-            bot = AsyncMock()
+            bot, uploads = delivery_bot()
             event = group_event('.build main', user=user)
             event.sender.role = role
             asyncio.run(plugin.handle(bot, event, Message('main')))
             assert bot.call_api.await_args_list[0] == call(
                 'set_msg_emoji_like', message_id=event.message_id, emoji_id='289', set=True)
-            upload = bot.call_api.await_args
-            assert upload.args == ('upload_group_file',) and upload.kwargs['name'] == 'Ybbubble-1217-001.exe'
+            upload = bot.call_api.await_args_list[1]
+            assert upload.args == ('upload_group_file',) and len(uploads) == 1
+            check_zip(uploads[0], 'Ybbubble-1217-001.exe', b'MZmain')
+            assert bot.call_api.await_args.args == ('get_group_root_files',)
+            assert bot.call_api.await_args.kwargs['group_id'] == GROUP
             assert upload.kwargs['group_id'] == GROUP and 'user_id' not in upload.kwargs
             assert not Path(upload.kwargs['file']).exists()
             bot.send.assert_awaited_once()  # Only the final report, not a start notice.
@@ -118,7 +153,8 @@ def test_handle_upload_and_fallback(tmp_path):
         config.container_cache_dir = '/shared'
         asyncio.run(plugin.handle(bot, group_event('.build main'), Message('main')))
         assert bot.call_api.await_args.kwargs['file'].startswith('/shared/')
-        assert not list(tmp_path.glob('*.exe'))
+        assert not list(tmp_path.glob('*.exe')) and not list(tmp_path.glob('*.zip'))
+        assert bot.call_api.await_args.kwargs['file'].endswith('.zip')
         assert '回传失败' in str(bot.send.await_args.args[1])
         assert bot.call_api.await_count == 2
         bot.reset_mock()
@@ -160,13 +196,14 @@ def test_protected_upload_requires_matching_runner(tmp_path):
         report = logic.run(runner, GROUP, 'main', tmp_path, protect=True)
         assert report.error and not report.filename
     runner.write_text(protected, encoding='utf-8')
-    bot = AsyncMock()
+    bot, uploads = delivery_bot()
+    config = SimpleNamespace(cache_dir=tmp_path, container_cache_dir=None)
     with (patch.object(plugin, '_GROUP', GROUP), patch.object(plugin, '_RUNNER', runner),
-          patch.object(plugin, 'upload', new_callable=AsyncMock) as upload,
+          patch('media_parser.core.config.PluginConfig', return_value=config),
           patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
         event = group_event('.build feature/demo protect')
         asyncio.run(plugin.handle(bot, event, Message('feature/demo protect')))
-        assert upload.await_args.args[-1] == 'Ybbubble-1217-001-protect.exe'
+        check_zip(uploads[0], 'Ybbubble-1217-001-protect.exe', b'MZfeature/demo')
         report = send.await_args.args[-1]
         assert report.uploaded and report.branch == 'feature/demo' and report.target == 'windows-protected'
         assert '基础保护（未加壳）' in report.plain() and '基础保护（未加壳）' in report.html()
@@ -211,13 +248,14 @@ Path(out, 'result.json').write_text(json.dumps(record), encoding='utf-8')
 '''
 
 
-def test_registered_commands_send_protected_verified_exe_only(tmp_path):
+def test_registered_commands_send_zip_containing_only_verified_exe(tmp_path):
     runner = tmp_path / 'runner.py'
     runner.write_text(REGISTERED_RUNNER, encoding='utf-8')
     dev = 'feature/demo'
     with (patch.object(plugin, '_DEV_BRANCH', dev), patch.object(plugin, '_GROUP', GROUP),
           patch.object(plugin, '_RUNNER', runner),
-          patch.object(plugin, 'upload', new_callable=AsyncMock) as upload,
+          patch('media_parser.core.config.PluginConfig', return_value=SimpleNamespace(
+              cache_dir=tmp_path, container_cache_dir='/shared')),
           patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
         for command, version, channel in (
             ('feature/demo 1.0.1', '1.0.1', 'dev'), ('feature/demo', '0.2.3', 'dev'),
@@ -225,12 +263,18 @@ def test_registered_commands_send_protected_verified_exe_only(tmp_path):
             ('1.0.0 protect', '1.0.0', 'stable'),
         ):
             event = group_event('.build ' + command)
-            asyncio.run(plugin.handle(AsyncMock(), event, Message(command)))
+            bot, uploads = delivery_bot(tmp_path)
+            asyncio.run(plugin.handle(bot, event, Message(command)))
             report = send.await_args.args[-1]
             assert report.uploaded and not report.error
-            assert upload.await_args.args[-1].endswith('-protect.exe')
+            assert len(uploads) == 1 and uploads[0][0]['file'].startswith('/shared/')
+            check_zip(uploads[0], 'Ybbubble-1217-001-protect.exe',
+                      b'MZ' + command.split()[0].encode() + version.encode())
+            assert report.filename == 'Ybbubble-1217-001-protect.zip'
+            assert report.size == len(uploads[0][1]) and not list(tmp_path.glob('*.zip'))
+            assert report.filename in report.plain() and report.filename in report.html()
             assert version in report.plain() and channel in report.html()
-        assert upload.await_count == 5
+        assert send.await_count == 5
         with patch.object(logic, 'run') as run:
             for arg in ['feature/demo 01.2.3', '1.0.0 1.1.1', 'other 1.0.1', 'feature/demo protect extra']:
                 bot = AsyncMock()
@@ -248,3 +292,58 @@ def test_fail_closed_on_wrong_registered_product(tmp_path):
         report = logic.run(runner, GROUP, 'feature/demo', tmp_path,
                            dev_branch='feature/demo', dev_version='1.0.1')
         assert report.error and not report.filename, field
+
+
+def test_missing_or_mismatched_group_file_never_claims_delivery(tmp_path):
+    runner = tmp_path / 'runner.py'
+    runner.write_text(RUNNER, encoding='utf-8')
+    config = SimpleNamespace(cache_dir=tmp_path, container_cache_dir=None)
+    with (patch.object(plugin, '_GROUP', GROUP), patch.object(plugin, '_RUNNER', runner),
+          patch('media_parser.core.config.PluginConfig', return_value=config),
+          patch.object(plugin.asyncio, 'sleep', new_callable=AsyncMock),
+          patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
+        for receipt, outcome in [(None, 'empty'), ({}, 'empty'), ({'file_id': '/new'}, 'old'),
+                                 ({'file_id': '/new'}, 'error'), ({'file_id': '/new'}, 'delayed')]:
+            bot = AsyncMock()
+            queries = []
+            files = []
+
+            async def api(action, **params):
+                if action == 'upload_group_file':
+                    size = Path(params['file']).stat().st_size
+                    files.append(dict(file_id='/new', file_name=params['name'], file_size=size))
+                    return receipt
+                if action == 'get_group_root_files':
+                    queries.append(action)
+                    if outcome == 'error':
+                        raise TimeoutError('private diagnostic')
+                    if outcome == 'delayed' and len(queries) == 2:
+                        return {'files': files}
+                    return {'files': [dict(files[0], file_id='/old'), dict(files[0], file_size=1),
+                                      dict(files[0], file_name='different.zip')]}
+
+            bot.call_api.side_effect = api
+            asyncio.run(plugin.handle(bot, group_event('.build main'), Message('main')))
+            report = send.await_args.args[-1]
+            assert len(files) == 1 and len(queries) <= 3
+            if outcome == 'delayed':
+                assert report.uploaded and len(queries) == 2
+            else:
+                assert not report.uploaded and '群文件未确认' in report.plain()
+                assert '已回传' not in report.html() and 'private diagnostic' not in report.plain()
+
+
+def test_zip_failure_never_falls_back_to_an_exe(tmp_path):
+    runner = tmp_path / 'runner.py'
+    runner.write_text(RUNNER, encoding='utf-8')
+    config = SimpleNamespace(cache_dir=tmp_path, container_cache_dir='/shared')
+    bot = AsyncMock()
+    with (patch.object(plugin, '_GROUP', GROUP), patch.object(plugin, '_RUNNER', runner),
+          patch('media_parser.core.config.PluginConfig', return_value=config),
+          patch('zipfile.ZipFile.write', side_effect=OSError('private diagnostic')),
+          patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
+        asyncio.run(plugin.handle(bot, group_event('.build main'), Message('main')))
+    report = send.await_args.args[-1]
+    assert not report.uploaded and '已回传' not in report.plain()
+    assert [c.args[0] for c in bot.call_api.await_args_list] == ['set_msg_emoji_like']
+    assert not list(tmp_path.glob('*.zip')) and not list(tmp_path.glob('*.exe'))

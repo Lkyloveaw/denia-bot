@@ -1,7 +1,7 @@
 """Single-group CI command. Build and upload both finish before releasing the slot."""
 import asyncio
-import shutil
 import tempfile
+import zipfile
 from pathlib import Path
 
 from muicebot.plugin import PluginMetadata
@@ -26,11 +26,11 @@ _GROUP = logic.allowed_group(_RUNNER)
 if _GROUP is not None:
     if _DEV_BRANCH:
         gate_logic.register_help_rows([
-            ('build X.Y.Z', '正式版，版本取自 Tag，默认保护并登记（仅指定群）'),
-            (f'build {_DEV_BRANCH} [X.Y.Z]', '测试版，选填本次版本，默认保护并登记（仅指定群）'),
+            ('build X.Y.Z', '正式版，版本取自 Tag，保护登记后回传 ZIP（仅指定群）'),
+            (f'build {_DEV_BRANCH} [X.Y.Z]', '测试版，选填本次版本，保护登记后回传 ZIP（仅指定群）'),
         ])
     else:
-        gate_logic.register_help_rows([('build <branch> [protect]', '构建并回传 EXE，默认无保护，加 protect 启用基础保护（仅指定群）')])
+        gate_logic.register_help_rows([('build <branch> [protect]', '构建并回传 ZIP，默认无保护，加 protect 启用基础保护（仅指定群）')])
 elif str(_RUNNER) != '.':
     logger.warning('[remote_build] 执行器不可用或未返回唯一群号，已禁用 .build；检查 --allowed-group')
 else:
@@ -47,23 +47,52 @@ async def acknowledge(bot, event):
         logger.warning(f'[remote_build] 表情回应失败：{type(exc).__name__}，构建继续')
 
 
-async def upload(bot, event, artifact, name):
+def compress(artifact, exe_name, archive):
+    # The runner has already validated the EXE and its public name. Never archive the job directory.
+    with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.write(artifact, arcname=exe_name)
+    return archive.stat().st_size
+
+
+async def upload(bot, event, artifact, exe_name):
     from media_parser.core.config import PluginConfig
     from media_parser.transport import File, Transport
 
     config = PluginConfig()
-    transport = Transport(bot, event, config)
-    if not config.container_cache_dir:
-        await transport.upload(File(name, str(artifact)))
-        return
-    # Only the EXE should be visible to the protocol container, not the CI report/log.
-    with tempfile.NamedTemporaryFile(dir=config.cache_dir, suffix='.exe', delete=False) as tmp:
-        shared = Path(tmp.name)
+    directory = config.cache_dir if config.container_cache_dir else artifact.parent
+    name = Path(exe_name).with_suffix('.zip').name
+    with tempfile.NamedTemporaryFile(dir=directory, suffix='.zip', delete=False) as tmp:
+        archive = Path(tmp.name)
     try:
-        await asyncio.to_thread(shutil.copyfile, artifact, shared)
-        await transport.upload(File(name, str(shared)))
+        size = await asyncio.to_thread(compress, artifact, exe_name, archive)
+        receipt = await Transport(bot, event, config).upload(File(name, str(archive)))
+        return name, size, receipt
     finally:
-        shared.unlink(missing_ok=True)
+        archive.unlink(missing_ok=True)
+
+
+async def confirm_upload(bot, group_id, receipt, name, size):
+    # Retry only the read: an uncertain upload may already have posted to the group.
+    file_id = receipt.get('file_id') if isinstance(receipt, dict) else None
+    if not isinstance(file_id, str) or not file_id.strip():
+        logger.warning('[remote_build] 群文件上传未返回 file_id')
+        return False
+    for delay in (0, 2, 4):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            listing = await bot.call_api('get_group_root_files', group_id=group_id, _timeout=10)
+        except Exception as exc:
+            logger.warning(f'[remote_build] 群文件查询失败：{type(exc).__name__}')
+            continue
+        files = listing.get('files') if isinstance(listing, dict) else None
+        if isinstance(files, list) and any(
+            isinstance(f, dict) and f.get('file_id') == file_id
+            and f.get('file_name') == name and f.get('file_size') == size for f in files
+        ):
+            return True
+    logger.warning(f'[remote_build] 群文件清单未匹配本次上传：{name} ({size} bytes)')
+    return False
 
 
 async def send_report(bot, event, report):
@@ -103,8 +132,13 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
                 logger.warning('[remote_build] 执行器未返回可投递产物，请检查构建日志')
             if not report.error:
                 try:
-                    await upload(bot, event, output / 'artifact.exe', report.filename)
-                    report.uploaded = True
+                    report.filename, report.size, receipt = await upload(
+                        bot, event, output / 'artifact.exe', report.filename)
                 except Exception as exc:
-                    logger.warning(f'[remote_build] 文件回传失败：{type(exc).__name__}')
+                    report.uploaded = False
+                    logger.warning(f'[remote_build] ZIP 打包或回传失败：{type(exc).__name__}')
+                else:
+                    if await confirm_upload(bot, event.group_id, receipt, report.filename, report.size):
+                        report.uploaded = True
+                        logger.info(f'[remote_build] 群文件已确认：{report.filename} ({report.size} bytes)')
             await send_report(bot, event, report)

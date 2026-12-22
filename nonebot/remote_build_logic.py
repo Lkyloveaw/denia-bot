@@ -79,7 +79,7 @@ class Report:
     error: str = ''
     filename: str = ''
     size: int = 0
-    uploaded: bool = False
+    uploaded: bool | None = None  # None: no confirmed group listing; False: packaging/upload failed.
     version: str = ''
     channel: str = ''
 
@@ -87,6 +87,8 @@ class Report:
     def status(self):
         if self.error:
             return '构建失败'
+        if self.uploaded is None:
+            return '构建成功 · 群文件未确认'
         return '构建成功 · 已回传' if self.uploaded else '构建成功 · 回传失败'
 
     def rows(self):
@@ -103,8 +105,10 @@ class Report:
     def detail(self):
         if self.error:
             return self.error
+        if self.uploaded is None:
+            return f'{self.filename} · 请先检查群文件，避免重复构建。'
         if not self.uploaded:
-            return '未确认文件送达，请检查协议端文件上传权限和共享目录。'
+            return 'ZIP 打包或回传失败，请管理员检查机器人日志。'
         return f'{self.filename} · {self.size / 1048576:.2f} MiB'
 
     def plain(self):
