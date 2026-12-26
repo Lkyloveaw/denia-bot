@@ -44,6 +44,8 @@ PLUGINS = (
      'description': '根据配置识别主人和称呼。', 'core': True, 'guide': True},
     {'id': 'remote_build', 'module': 'plugins.remote_build', 'label': '远程构建',
      'description': '仅执行器指定群的全体成员可构建远端分支 HEAD 并回传 ZIP。', 'guide': False},
+    {'id': 'ybbubble_ops', 'module': 'plugins.ybbubble_ops', 'label': 'Ybbubble-Ops',
+     'description': '仅部署机配置的指定群可用的测试人员名单查询与增删（二次确认，本地审计）。', 'guide': False},
     {'id': 'statuscard', 'module': 'plugins.statuscard', 'label': '服务器状态卡',
      'description': '资源采样、状态卡、告警、日报和周报。', 'guide': True},
     {'id': 'bilibili', 'module': 'plugins.bilibili', 'label': 'B站动态订阅',

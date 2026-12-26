@@ -14,7 +14,7 @@ from command_policy import has_command_prefix, denied_command_fallback
 from nonebot.matcher import matchers
 from muicebot.builtin_plugins import moe_chat
 from nonebot_plugin_alconna.uniseg import At, Text
-from plugins import gate, kb, media_parser, weather, remote_build
+from plugins import gate, kb, media_parser, weather, remote_build, ybbubble_ops
 from nonebot.rule import TrieRule
 from tests.event_helpers import group_event, private_event
 
@@ -28,6 +28,12 @@ async def check_rules():
         event, state = group_event(text), {}
         TrieRule.get_value(None, event, state)
         assert bool(await remote_build.matcher.rule(None, event, state)) == expected, text
+    for text, expected in (('.ops dev list', True), ('.ops dev add 123 联调', True),
+                           ('.ops', True), ('.opsfoo', False), ('/ops dev list', False),
+                           ('ops dev list', False)):
+        event, state = group_event(text), {}
+        TrieRule.get_value(None, event, state)
+        assert bool(await ybbubble_ops.matcher.rule(None, event, state)) == expected, text
     assert await gate.help_cmd.rule(None, private_event('.help'), {})
     assert not await gate.help_cmd.rule(None, private_event(' /help'), {})
 asyncio.run(check_rules())

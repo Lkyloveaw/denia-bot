@@ -98,6 +98,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 | `weather` | 天气查询 + 显式配置的定时推送 |
 | `media_parser` | 多平台链接解析（在 AstrBot 原插件基础上适配到 NoneBot2） |
 | `bilibili` | B站动态订阅：按会话订阅 UP 主动态并推送卡片（仅主人增删）、关键词搜索；逻辑在 `nonebot/bilibili/`，面板展示订阅与投递状态并可增删接收目标。详见 `docs/OPERATIONS.md` §8.10 |
+| `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单查询与增删（二次确认，本地审计记录操作人 QQ id 与昵称） |
 
 管理面板：`nonebot/dashboard.py`（FastAPI + 单页 HTML），提供群话题、天气推送、主人设置、B站动态接收目标等管理接口。
 侧栏优先显示 Bot 基本设置、表情包、用户记忆、群聊话题和服务器状态。在「Bot 基本设置」内切换基本信息、人格模板、模型设置、主人识别、超级管理员和 Token 消耗；`/#persona` 等原有链接仍可直达，前进、后退不重新加载页面。首次启动完成管理员密码设置后，面板会自动进入「Bot 基本设置」并显示分步引导（第 1/5 步至第 5/5 步），用「上一步 / 下一步」依次完成 Bot 名称、人格模板、模型设置、主人识别和超级管理员。
@@ -135,6 +136,25 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 - 正式版：`Ybbubble-Stable-1.0.3-x64.zip`，内含 `Ybbubble-Stable-1.0.3-x64.exe`。
 - 测试版：`Ybbubble-Dev-1.0.3-x64.zip`，内含 `Ybbubble-Dev-1.0.3-x64.exe`。
+
+## Ybbubble-Ops 运维插件（测试人员名单）
+
+插件仅允许在 `QQBOT_OPS_ALLOWED_GROUP` 配置的单一 QQ 群中使用；私聊与其他群一律静默。该群全员可用。
+
+- `.ops dev list`（别名 `show` / `查看`）：只读查询当前名单与修订号。
+- `.ops dev add <用户 ID> <原因>`（别名 `grant` / `添加`）：回复预览，不立即写入。
+- `.ops dev remove <用户 ID> <原因>`（别名 `revoke` / `移除`）：回复预览，不立即写入。
+- `.ops dev confirm`（别名 `确认`）：由同一操作人在 60 秒内确认后，调用受信任本地 runner 提交。超时或换人确认均不提交。
+
+在部署机 `local/bot.env`（或被 Git 忽略的 `nonebot/.env`）配置后重启机器人，并确保面板的「Ybbubble-Ops」插件已启用：
+
+- `QQBOT_OPS_ALLOWED_GROUP`：必填，唯一允许使用插件的群号；
+- `QQBOT_OPS_RUNNER`：必填，受信任本地 Python runner 的绝对路径；
+- `QQBOT_OPS_PYTHON`：可选，运行 runner 的解释器路径，默认使用机器人当前解释器。
+
+插件以参数数组调用 runner（`python -I <runner> list` 或 `python -I <runner> grant|revoke <用户 ID> <原因> <幂等键>`），不经过 shell；runner 与允许群号只来自部署机配置。runner 契约（入参与输出 JSON 字段）见 `nonebot/ybbubble_ops_logic.py` 顶部说明。匿名消息和占位账号 `80000000` 会被拒绝，无法确认真实操作人。若提交结果未知（runner 报告 `uncertain`、非法输出或超时），待确认状态会保留 600 秒：同一操作人在期限内再次发送 `.ops dev confirm` 会复用**原操作键和原参数**重试；先用 `.ops dev list` 核对名单。明确拒绝或成功后待确认状态清除。
+
+每次实际查询、添加、移除都会追加写入 `nonebot/data/ybbubble_ops_audit.jsonl`（权限强制 `0600`，随数据目录一并备份），包含时间、阶段（`intent` / `result`）、群号、操作人 QQ id、昵称、群名片、操作、目标用户 ID、原因、幂等键、结果与错误；添加/移除在调用 runner **之前**先写入 `intent` 记录，写入失败则不执行变更，随后追加 `result` 记录。同时写入机器人日志（`[ybbubble_ops]` 前缀）；runner 原始 stderr 只进本地日志，群里只展示 runner 返回的错误。JSONL 会对 Unicode 行分隔符转义，保证一条记录一行。
 
 ## 外部插件：gsuid_core
 
