@@ -66,6 +66,7 @@ class ParserTransportTests(unittest.TestCase):
         asyncio.run(transport.send(chain))
         self.assertEqual([x.args[0] for x in bot.call_api.await_args_list], ['send_group_forward_msg', 'upload_group_file'])
         self.assertEqual(bot.call_api.await_args_list[0].kwargs['group_id'], 12)
+        self.assertEqual(bot.call_api.await_args_list[1].kwargs['_timeout'], 180)
         self.assertEqual(len(bot.call_api.await_args_list[0].kwargs['messages']), 2)
 
     def test_private_text(self):

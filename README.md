@@ -113,14 +113,28 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 - `.build feature/demo`：默认无保护，沿用原执行器参数和文件名。
 - `.build feature/demo protect`：显式请求基础保护联调版（自研前端混淆、Rust 去符号和路径重映射，不含商业加壳）。只有这个小写关键字有效，不输入方括号。拼写错误或多余参数会提示用法，不会退回普通构建。
 
-在 `local/bot.env` 设置 `QQBOT_BUILD_RUNNER` 为本机受信任 Python 执行器的绝对路径，确保面板的「远程构建」插件已启用，重启机器人。在执行器写死的唯一群聊内发送 `.build feature/demo`。该群全员可用，私聊、其他群一律静默，超级管理员也不能绕过。**提交信息和单个 EXE 会发到该群**，仅在受控测试群启用，确保仓库所有可构建分支都来自可信提交者。
+在 `local/bot.env` 设置 `QQBOT_BUILD_RUNNER` 为本机受信任 Python 执行器的绝对路径，确保面板的「远程构建」插件已启用，重启机器人。在执行器写死的唯一群聊内发送 `.build feature/demo`。该群全员可用，私聊、其他群一律静默，超级管理员也不能绕过。**提交信息和仅含单个 EXE 的 ZIP 会发到该群**，仅在受控测试群启用，确保仓库所有可构建分支都来自可信提交者。
 
 启动时机器人运行 `python -I <执行器.py> --allowed-group`，只接受成功返回的单个数字群号，未配置或读取失败时拒绝所有请求。构建时以参数数组执行 `python -I <执行器.py> <事件群号> <分支> <空临时目录>`，不经 shell。仅在请求保护时于临时目录参数后追加固定参数 `protect`。此时报告必须为 `target=windows-protected`、文件名必须为 `Ybbubble-MMDD-NNN-protect.exe`，否则不回传。两种模式共用每日编号。执行器须再次验证群号，限定仓库和目标，仅使用 `origin` 的 `refs/heads/<分支>` 最新提交，核对实际构建 SHA 并验证本次产物。执行器、工作目录及其配置不得由提交者控制。执行器需在临时目录写入 UTF-8 `result.json`（各字段均为字符串）：
 
 - 成功：退出码 0，写入 `artifact.exe` 和报告，报告含 `filename`（`Ybbubble-MMDD-NNN.exe`，按北京时间每日从 001 递增）、`commit`（完整 Git SHA）、`subject`、`target`、`start time`、`end time`、`total time`。
 - 失败：非零退出，报告写入可公开的 `error`，原始日志留在构建端。不要写入令牌、内部地址或本机路径。
 
-受理后只给原消息贴表情，不发送开始通知。贴表情失败不影响构建。同一机器人进程一次只处理一项任务。上传使用 OneBot 的群文件接口，协议端运行在容器内时沿用链接解析的共享缓存映射。渲染或图片发送失败时回退文字；临时文件在投递结束后清理。需要留档时由执行器另存。
+受理后只给原消息贴表情，不发送开始通知。贴表情失败不影响构建。同一机器人进程一次只处理一项任务。Bot 校验 EXE 后将它单独压缩为同名 ZIP（如 `Ybbubble-1222-001-protect.zip`），包内保留原 EXE 文件名和字节，不包含报告或日志。打包失败不回退直传 EXE。上传使用 OneBot 的群文件接口，协议端运行在容器内时沿用链接解析的共享缓存映射。机器人用回执 `file_id`、ZIP 文件名和字节数回查 `get_group_root_files`，匹配后才显示「已回传」。仅构建包上传等待回执最多 10 分钟，不影响普通媒体。连接中断、缺少回执或未查到时提示「群文件未确认」，仅重试查询，不重复上传。渲染或图片发送失败时回退文字；临时文件在投递结束后清理。需要留档时由执行器另存。
+
+### 可选：受信构建模式
+
+仅在执行器支持登记协议时设置 `QQBOT_BUILD_DEV_BRANCH=feature/demo` 并重启。未配置保留上述兼容模式。配置后仅接受三段数字 Tag（正式版）和指定分支（测试版），两者均默认保护，末尾可显式写 `protect`。
+
+- `.build 1.0.0` 只从同名远端 Tag 构建 stable，不可另传版本。
+- `.build feature/demo` 使用该分支最新提交中的版本；`.build feature/demo 1.0.1` 仍从相同分支构建 dev，只覆盖本次产物版本。版本为最多 64 个 ASCII 字符的 X.Y.Z，无前导零、前缀或后缀。
+
+执行器参数为 `<群号> <来源> <临时目录> [仅 dev 的指定版本] protect`。执行器必须复核允许的远端引用和提交、完成保护和可信登记，失败时不得降级。成功报告还需以字符串返回 `source`（`tag/版本` 或 `branch/分支`）、`channel`（stable/dev）、`version`、`registration=verified`、`artifact_sha256` 及 `target`（windows-protected-prod / windows-protected-real）。Bot 核对上述字段、文件摘要和保护包文件名后才回传。
+
+受信构建的每日编号仅用于执行器内部校验。群文件、包内 EXE 和结果卡片统一使用 `Ybbubble-<Stable|Dev>-<X.Y.Z>-x64` 命名。版本取自已核验的构建结果，重命名不改变 EXE 内容或登记摘要。
+
+- 正式版：`Ybbubble-Stable-1.0.3-x64.zip`，内含 `Ybbubble-Stable-1.0.3-x64.exe`。
+- 测试版：`Ybbubble-Dev-1.0.3-x64.zip`，内含 `Ybbubble-Dev-1.0.3-x64.exe`。
 
 ## 外部插件：gsuid_core
 

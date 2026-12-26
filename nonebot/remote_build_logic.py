@@ -1,6 +1,7 @@
 """Fixed local build runner and its QQ report. No chat-supplied paths or shell commands."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -30,6 +31,38 @@ def parse_request(value: str) -> tuple[str, bool] | None:
     return match[1], match[2] is not None
 
 
+def valid_version(value: str) -> bool:
+    return len(value) <= 64 and bool(re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', value))
+
+
+def valid_registered_build(source: str, version: str, dev_branch: str) -> bool:
+    if not valid_branch(dev_branch) or valid_version(dev_branch):
+        return False
+    if source == dev_branch:
+        return not version or valid_version(version)
+    return valid_version(source) and not version
+
+
+def parse_registered_request(value: str, dev_branch: str) -> tuple[str, str] | None:
+    """Return the original ref and an optional dev-only version, never a shell fragment."""
+    match = re.fullmatch(r'[ \t]*(\S+)(?:[ \t]+([0-9.]+))?(?:[ \t]+protect)?[ \t]*', value)
+    if not match:
+        return None
+    source, version = match.groups()
+    override = version or ''
+    return (source, override) if valid_registered_build(source, override, dev_branch) else None
+
+
+def registered_product(data: dict[str, str], source: str, dev: bool, override: str) -> bool:
+    version = data.get('version', '')
+    expected = override if dev else source
+    return (data.get('registration') == 'verified'
+            and data.get('channel') == ('dev' if dev else 'stable')
+            and data.get('target') == ('windows-protected-real' if dev else 'windows-protected-prod')
+            and data.get('source') == ('branch/' if dev else 'tag/') + source
+            and valid_version(version) and (not expected or version == expected))
+
+
 def now() -> str:
     return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
@@ -46,17 +79,25 @@ class Report:
     error: str = ''
     filename: str = ''
     size: int = 0
-    uploaded: bool = False
+    uploaded: bool | None = None  # None: no confirmed group listing; False: packaging/upload failed.
+    version: str = ''
+    channel: str = ''
 
     @property
     def status(self):
         if self.error:
             return '构建失败'
+        if self.uploaded is None:
+            return '构建成功 · 群文件未确认'
         return '构建成功 · 已回传' if self.uploaded else '构建成功 · 回传失败'
 
     def rows(self):
         target = 'windows-protected · 基础保护（未加壳）' if self.target == 'windows-protected' else self.target
-        return [('来源', 'origin/' + self.branch), ('提交', self.commit or '—'),
+        source = 'origin/' + self.branch
+        if self.channel:
+            source = ('branch/' if self.channel == 'dev' else 'tag/') + self.branch
+            source += f' · {self.channel} {self.version or "—"}'
+        return [('来源', source), ('提交', self.commit or '—'),
                 ('摘要', self.subject or '—'), ('目标', target or '—'),
                 ('开始', self.started), ('结束', self.finished), ('耗时', self.total)]
 
@@ -64,8 +105,10 @@ class Report:
     def detail(self):
         if self.error:
             return self.error
+        if self.uploaded is None:
+            return f'{self.filename} · 请先检查群文件，避免重复构建。'
         if not self.uploaded:
-            return '未确认文件送达，请检查协议端文件上传权限和共享目录。'
+            return 'ZIP 打包或回传失败，请管理员检查机器人日志。'
         return f'{self.filename} · {self.size / 1048576:.2f} MiB'
 
     def plain(self):
@@ -98,15 +141,24 @@ def allowed_group(runner: Path) -> int | None:
     return int(value) if re.fullmatch(rb'[1-9][0-9]{4,19}', value) else None
 
 
-def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool = False) -> Report:
+def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool = False,
+        dev_branch: str = '', dev_version: str = '') -> Report:
     """The trusted runner writes result.json and, only on success, artifact.exe."""
     if not valid_branch(branch) or not runner.is_absolute() or runner.suffix != '.py':
         raise ValueError('invalid build request')
+    if dev_branch:
+        if not valid_registered_build(branch, dev_version, dev_branch):
+            raise ValueError('invalid registered build request')
+        protect = True
+    elif dev_version:
+        raise ValueError('version overrides require a registered runner')
     started = now()
     tick = time.monotonic()
     error = '执行器未返回有效结果，请检查本机构建日志。'
     argv = [sys.executable, '-I', str(runner), str(group_id), branch, str(output)]
     suffix = '-protect' if protect else ''
+    if dev_version:
+        argv.append(dev_version)
     if protect:
         argv.append('protect')
     data = {}
@@ -126,11 +178,16 @@ def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool
             error = data['error'][:240]
         elif (proc.returncode == 0
               and re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', ''))
-              and (data.get('target') == 'windows-protected') == protect
+              and (registered_product(data, branch, branch == dev_branch, dev_version)
+                   if dev_branch else (data.get('target') == 'windows-protected') == protect)
               and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}' + suffix + r'\.exe', data.get('filename', ''))
               and not artifact.is_symlink() and artifact.is_file()):
             with artifact.open('rb') as stream:
                 if stream.read(2) == b'MZ':
+                    if dev_branch:
+                        stream.seek(0)
+                        if hashlib.file_digest(stream, 'sha256').hexdigest() != data.get('artifact_sha256'):
+                            raise ValueError('registered artifact changed')
                     error = ''
     except subprocess.TimeoutExpired:
         error = '构建超时，请检查执行器。'
@@ -141,7 +198,12 @@ def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool
     report = Report(branch, data.get('start time', started), data.get('end time', finished),
                     data.get('total time', f'{elapsed}s'), data.get('commit', ''),
                     data.get('subject', '')[:240], data.get('target', ''), error)
+    if dev_branch:
+        report.channel = 'dev' if branch == dev_branch else 'stable'
+        report.version = data.get('version', dev_version if branch == dev_branch else branch)
     if not error:
         report.size = artifact.stat().st_size
-        report.filename = data['filename']
+        # Keep validating the runner's internal sequence name; publish only the verified channel/version.
+        report.filename = (f'Ybbubble-{report.channel.capitalize()}-{report.version}-x64.exe'
+                           if report.channel else data['filename'])
     return report

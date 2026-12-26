@@ -117,13 +117,14 @@ class Transport:
             return MessageSegment.record(path.as_uri() if path else Path(item.file))
         raise TypeError(f'unsupported parser component: {type(item).__name__}')
 
-    async def upload(self, item):
+    async def upload(self, item, *, timeout=SEND_TIMEOUT):
         group = getattr(self.event, 'group_id', None)
         target = {'group_id': group} if group is not None else {'user_id': self.event.user_id}
         parsed = urlparse(item.file)
         filename = url2pathname(unquote(parsed.path)) if parsed.scheme == 'file' else item.file
         filename = str(self.mapped_path(filename) or filename)
-        await self.bot.call_api('upload_group_file' if group is not None else 'upload_private_file', file=filename, name=item.name, _timeout=SEND_TIMEOUT, **target)
+        action = 'upload_group_file' if group is not None else 'upload_private_file'
+        return await self.bot.call_api(action, file=filename, name=item.name, _timeout=timeout, **target)
 
     async def forward(self, action, messages, target):
         """发送合并转发；只对 highway 分片拒绝原样重试，最多 3 次。
