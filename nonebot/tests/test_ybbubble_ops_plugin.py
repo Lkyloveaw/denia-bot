@@ -32,6 +32,29 @@ ACK_BASE = {
     'gate_enabled': True,
 }
 
+SEARCH_DATA = {
+    'ok': True,
+    'items': [
+        {
+            'user_id': 201,
+            'nickname': '-vVv-三坑地产-夜殇大宝贝',
+            'character_name': '夜殇',
+            'eligible': True,
+            'already_tester': False,
+        },
+        {
+            'user_id': 202,
+            'nickname': '-vVv-三坑地产-二号',
+            'character_name': '二号',
+            'eligible': False,
+            'already_tester': True,
+        },
+    ],
+    'total': 2,
+    'truncated': False,
+    'gate_enabled': True,
+}
+
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
@@ -42,6 +65,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin, '_RUNNER', str(runner))
     monkeypatch.setattr(plugin, '_PYTHON', sys.executable)
     monkeypatch.setattr(plugin, '_PENDING', logic.PendingConfirms())
+    monkeypatch.setattr(plugin, '_SELECTIONS', logic.PendingSelections())
     monkeypatch.setattr(plugin, '_SLOT', asyncio.Lock())
     monkeypatch.setattr(logic, 'AUDIT_PATH', audit)
     return SimpleNamespace(runner=runner, audit=audit)
@@ -118,6 +142,98 @@ def test_list_success_and_audit(env):
     assert record['operator_card'] == '测试名片'
     assert record['group_id'] == ALLOWED_GROUP
     assert record['result']['items'] == [123, 456]
+
+
+def test_nickname_search_select_confirm_flow(env):
+    bot = AsyncMock()
+    search_result = logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA)
+    with patch.object(logic, 'run_runner', return_value=search_result) as search_call:
+        run(bot, allowed_event('.ops dev add 三坑 客户端 联调'), 'dev add 三坑 客户端 联调')
+        search_call.assert_called_once_with(
+            str(env.runner),
+            logic.Request(logic.SEARCH, reason='客户端 联调', query='三坑'),
+            python=sys.executable,
+        )
+    text = reply(bot)
+    assert '匹配「三坑」的候选账号' in text
+    assert '1. -vVv-三坑地产-夜殇大宝贝（角色名：夜殇） · 用户 ID=201' in text
+    assert '2. -vVv-三坑地产-二号（角色名：二号） · 用户 ID=202' in text
+    assert '已在名单' in text and 'EIMS 未准入' in text
+    assert '.ops dev select <序号>' in text
+    records = audit_lines(env.audit)
+    assert len(records) == 1
+    assert records[0]['action'] == 'search' and records[0]['query'] == '三坑'
+    assert records[0]['ok'] is True and records[0]['result'] == {
+        'total': 2, 'truncated': False, 'gate_enabled': True,
+    }
+
+    # 其他操作人不能使用这次搜索结果
+    run(bot, allowed_event('.ops dev select 1', user='999999'), 'dev select 1')
+    assert '没有待选择' in reply(bot)
+    # 无效序号不会消耗搜索结果
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev select 9'), 'dev select 9')
+        run_runner.assert_not_called()
+    assert '序号无效' in reply(bot)
+    # 选择候选 1 进入正常的确认流程
+    run(bot, allowed_event('.ops dev select 1'), 'dev select 1')
+    text = reply(bot)
+    assert '即将添加测试账号：用户 ID=201（昵称：-vVv-三坑地产-夜殇大宝贝）' in text
+    assert '原因：客户端 联调' in text and '.ops dev confirm' in text
+    # 搜索结果只能被选择一次
+    run(bot, allowed_event('.ops dev select 1'), 'dev select 1')
+    assert '没有待选择' in reply(bot)
+    ack = dict(ACK_BASE, items=[201], operation_id='op-search')
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )) as confirm:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        confirm.assert_called_once()
+        args, kwargs = confirm.call_args
+        assert args == (str(env.runner), logic.Request(logic.GRANT, 201, '客户端 联调'))
+        assert kwargs['key'].startswith('qqbot-grant-')
+    assert '已添加测试账号：用户 ID=201' in reply(bot)
+
+
+def test_nickname_search_quoted_and_empty_result(env):
+    bot = AsyncMock()
+    result = logic.RunResult(
+        ok=True, action=logic.SEARCH,
+        data=dict(SEARCH_DATA, items=[], total=0, truncated=False),
+    )
+    with patch.object(logic, 'run_runner', return_value=result) as search_call:
+        run(bot, allowed_event('.ops dev add "昵称 带 空格" 联调'), 'dev add "昵称 带 空格" 联调')
+        assert search_call.call_args.args[1] == logic.Request(
+            logic.SEARCH, reason='联调', query='昵称 带 空格'
+        )
+    assert '未找到昵称包含「昵称 带 空格」' in reply(bot)
+    run(bot, allowed_event('.ops dev select 1'), 'dev select 1')
+    assert '没有待选择' in reply(bot)
+
+
+def test_nickname_search_selection_expires(env, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(
+        plugin, '_SELECTIONS', logic.PendingSelections(ttl=60, clock=lambda: now[0]),
+    )
+    bot = AsyncMock()
+    result = logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA)
+    with patch.object(logic, 'run_runner', return_value=result):
+        run(bot, allowed_event('.ops dev add 三坑 联调'), 'dev add 三坑 联调')
+    now[0] += 61
+    run(bot, allowed_event('.ops dev select 1'), 'dev select 1')
+    assert '没有待选择' in reply(bot)
+
+
+def test_nickname_search_failure_reports_error(env):
+    bot = AsyncMock()
+    failed = logic.RunResult(ok=False, action=logic.SEARCH, error='SSH 连接失败')
+    with patch.object(logic, 'run_runner', return_value=failed):
+        run(bot, allowed_event('.ops dev add 三坑 联调'), 'dev add 三坑 联调')
+    assert '查询失败：SSH 连接失败' in reply(bot)
+    assert audit_lines(env.audit)[0]['ok'] is False
+    run(bot, allowed_event('.ops dev select 1'), 'dev select 1')
+    assert '没有待选择' in reply(bot)
 
 
 def test_grant_preview_then_confirm_and_audit(env):

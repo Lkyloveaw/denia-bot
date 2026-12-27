@@ -11,9 +11,13 @@
 
 指令：
 - `.ops dev list`：只读查询当前名单与修订号；
-- `.ops dev add <用户 ID> <原因>` / `.ops dev remove <用户 ID> <原因>`：
-  先回复预览，同一操作人在 60 秒内发送 `.ops dev confirm` 才提交；
-- 提交结果未知时待确认状态保留 600 秒，可再次 `confirm` 复用原幂等键重试。
+- `.ops dev add <用户 ID> <原因>`：直接按 ID 预览添加；
+- `.ops dev add <昵称> <原因>`：按 YBBubble 昵称搜索候选，回复编号列表，
+  同一操作人在 60 秒内发送 `.ops dev select <序号>` 选择后再确认；
+- `.ops dev remove <用户 ID> <原因>`：预览移除；
+- `.ops dev confirm`：确认待处理的添加/移除操作。
+
+提交结果未知时待确认状态保留 600 秒，可再次 `confirm` 复用原幂等键重试。
 
 每次实际查询、添加、移除都会在 `data/ybbubble_ops_audit.jsonl` 记录操作人
 QQ id、昵称与群名片，并写入机器人日志（`[ybbubble_ops]` 前缀）。
@@ -46,8 +50,8 @@ __plugin_meta__ = PluginMetadata(
     name='Ybbubble-Ops',
     description='YBBubble 运维：查询与增删测试人员名单（仅限指定群）',
     usage=(
-        '.ops dev list | .ops dev add <用户 ID> <原因> | '
-        '.ops dev remove <用户 ID> <原因> | .ops dev confirm'
+        '.ops dev list | .ops dev add <用户 ID|昵称> <原因> | '
+        '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm'
     ),
 )
 
@@ -55,12 +59,14 @@ _ALLOWED_GROUP = get_private('QQBOT_OPS_ALLOWED_GROUP')
 _RUNNER = get_private('QQBOT_OPS_RUNNER')
 _PYTHON = get_private('QQBOT_OPS_PYTHON') or sys.executable
 _PENDING = logic.PendingConfirms()
+_SELECTIONS = logic.PendingSelections()
 _SLOT = asyncio.Lock()
 matcher = on_command('ops', rule=has_command_prefix, force_whitespace=True, priority=5, block=True)
 
 gate_logic.register_help_rows([
     ('ops dev list', '查看测试人员名单（仅指定群）'),
-    ('ops dev add <用户 ID> <原因>', '预览添加测试账号，60 秒内发送 confirm 提交（仅指定群）'),
+    ('ops dev add <用户 ID|昵称> <原因>', '按 ID 预览添加；按昵称搜索并返回候选列表（仅指定群）'),
+    ('ops dev select <序号>', '60 秒内选择昵称搜索结果，随后发送 confirm 提交（仅指定群）'),
     ('ops dev remove <用户 ID> <原因>', '预览移除测试账号，60 秒内发送 confirm 提交（仅指定群）'),
     ('ops dev confirm', '确认并提交待处理的添加/移除操作（仅指定群）'),
 ])
@@ -110,12 +116,70 @@ async def _record(
         logger.exception(f'[ybbubble_ops] 审计日志写入失败：{type(exc).__name__}')
     if result is not None and not result.ok and result.raw_stderr:
         logger.warning(f'[ybbubble_ops] runner 原始错误输出：{result.raw_stderr[:800]}')
-    _log(
-        action, operator,
-        (f' user_id={request.user_id}' if request is not None and request.user_id else '')
-        + f' ok={bool(ok)}',
-    )
+    extra = ''
+    if request is not None:
+        if request.user_id:
+            extra += f' user_id={request.user_id}'
+        if request.query:
+            extra += f' query={request.query}'
+    _log(action, operator, extra + f' ok={bool(ok)}')
     return suffix
+
+
+async def _search_add(
+    bot: Bot, event: GroupMessageEvent, operator: logic.Operator, request: logic.Request
+) -> None:
+    if _SLOT.locked():
+        await bot.send(event, logic.BUSY_TEXT)
+        return
+    key = (event.group_id, operator.qq_id)
+    async with _SLOT:
+        _SELECTIONS.discard(key)
+        result = await asyncio.to_thread(
+            logic.run_runner, _RUNNER, request, python=_PYTHON,
+        )
+        suffix = await _record(
+            operator, event.group_id, 'search', ok=result.ok, request=request,
+            result=result, error='' if result.ok else result.error,
+        )
+        if result.ok and isinstance(result.data, dict):
+            items = result.data.get('items')
+            if isinstance(items, list) and items:
+                _SELECTIONS.put(
+                    key,
+                    logic.SearchSelection(request.query, request.reason, tuple(items)),
+                )
+        await bot.send(
+            event, logic.format_search_result(result, request.query, request.reason) + suffix,
+        )
+
+
+async def _select(
+    bot: Bot, event: GroupMessageEvent, operator: logic.Operator, request: logic.Request
+) -> None:
+    key = (event.group_id, operator.qq_id)
+    selection = _SELECTIONS.take(key)
+    if selection is None:
+        await bot.send(event, logic.SELECTION_EXPIRED_TEXT)
+        return
+    index = request.index
+    if index is None or not 1 <= index <= len(selection.candidates):
+        _SELECTIONS.restore(key, selection)
+        await bot.send(
+            event,
+            f'序号无效，请发送 1–{len(selection.candidates)} 之间的 '
+            '.ops dev select <序号>。',
+        )
+        return
+    candidate = selection.candidates[index - 1]
+    pending = logic.Request(logic.GRANT, candidate['user_id'], selection.reason)
+    _PENDING.put(key, pending)
+    _log(
+        'pending:grant', operator,
+        f' user_id={candidate["user_id"]} query={selection.query}',
+    )
+    nickname = candidate.get('nickname') or candidate.get('character_name') or ''
+    await bot.send(event, logic.preview_text(pending, nickname))
 
 
 async def _show(bot: Bot, event: GroupMessageEvent, operator: logic.Operator) -> None:
@@ -204,6 +268,10 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
         await _show(bot, event, operator)
     elif request.action == logic.CONFIRM:
         await _confirm(bot, event, operator)
+    elif request.action == logic.SEARCH:
+        await _search_add(bot, event, operator, request)
+    elif request.action == logic.SELECT:
+        await _select(bot, event, operator, request)
     else:
         _PENDING.put((event.group_id, operator.qq_id), request)
         _log(
