@@ -1,0 +1,498 @@
+"""Ybbubble-Ops 插件纯逻辑：名单指令解析、受信本地 runner 调用与审计。
+
+本模块故意不 import nonebot / muicebot，便于单测。仓库不包含任何部署环境
+的群号、内部地址或运维接口细节：全部由部署机本地 env 与受信任 runner 提供。
+
+runner 契约（管理员放在仓库外、不可由提交者控制的位置）：
+- 调用：``<python> -I <runner> list``
+        ``<python> -I <runner> grant <用户 ID> <原因> <幂等键>``
+        ``<python> -I <runner> revoke <用户 ID> <原因> <幂等键>``
+- 退出 0 并向 stdout 输出一个 JSON 对象：
+  - ``{"ok": true, ...}``：list 返回 ``items``（升序去重整数列表）与 ``revision``
+    （非负整数），可选 ``gate_enabled``（bool）；grant/revoke 另返回
+    ``written_revision``、``superseded``（bool）、``operation_id``（非空字符串）、
+    ``revoked_sessions``、``revoked_tickets``。
+  - ``{"ok": false, "error": "...", "uncertain": true|false}``：失败；``uncertain``
+    表示变更结果未知，可用同一幂等键和参数重试。
+- 非法输出或超时对 grant/revoke 视为结果未知。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+MAX_USER_ID = 2_147_483_647
+MAX_REASON_LENGTH = 200
+CONFIRM_TTL_SECONDS = 60
+RETRY_TTL_SECONDS = 600
+DEFAULT_TIMEOUT = 120
+LIST = 'list'
+GRANT = 'grant'
+REVOKE = 'revoke'
+CONFIRM = 'confirm'
+AUDIT_PATH = Path(__file__).resolve().parent / 'data' / 'ybbubble_ops_audit.jsonl'
+
+USAGE = (
+    '用法：.ops dev list | .ops dev add <用户 ID> <原因> | '
+    '.ops dev remove <用户 ID> <原因> | .ops dev confirm'
+    '（仅限指定群；添加/移除需二次确认）'
+)
+BUSY_TEXT = '已有 Ybbubble-Ops 操作正在执行，请稍后再试。'
+CONFIRM_EXPIRED_TEXT = '没有待确认的操作，或确认已超时（60 秒）。请重新发送 .ops dev add/remove 命令。'
+
+_KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
+# 控制字符与 Unicode 行分隔符：拒绝进入 reason，展示字段替换为空格，避免伪造行/污染 JSONL。
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
+
+_LIST_WORDS = frozenset({'list', 'show', 'ls', '查看', '列表', '名单'})
+_ADD_WORDS = frozenset({'add', 'grant', '添加', '加入'})
+_REMOVE_WORDS = frozenset({'remove', 'revoke', 'del', 'delete', '移除', '删除', '撤销'})
+_CONFIRM_WORDS = frozenset({'confirm', 'ok', '确认'})
+
+
+@dataclass(frozen=True)
+class Request:
+    action: str
+    user_id: int | None = None
+    reason: str = ''
+
+
+@dataclass(frozen=True)
+class Operator:
+    qq_id: str
+    nickname: str = ''
+    card: str = ''
+
+
+@dataclass(frozen=True)
+class RunResult:
+    ok: bool
+    action: str
+    data: dict | None = None
+    error: str = ''
+    returncode: int | None = None
+    superseded: bool = False
+    uncertain: bool = False
+    raw_stderr: str = ''
+
+
+@dataclass
+class PendingOperation:
+    request: Request
+    key: str | None = None
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _word(value: str) -> str:
+    return value.lower() if value.isascii() else value
+
+
+def clean_display(value: object, limit: int = 200) -> str:
+    """清理昵称/名片里的控制字符与行分隔符并限制长度。"""
+    return _CONTROL_RE.sub(' ', str(value or '')).strip()[:limit]
+
+
+def parse_user_id(value: str) -> int | None:
+    text = (value or '').strip()
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', text):
+        return None
+    number = int(text)
+    return number if number <= MAX_USER_ID else None
+
+
+def normalize_reason(value: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    reason = value.strip()
+    if not 1 <= len(reason) <= MAX_REASON_LENGTH or _CONTROL_RE.search(reason):
+        return None
+    return reason
+
+
+def parse_command(raw: str) -> Request | None:
+    """解析 `.ops` 后面的文本：`dev list|add|remove|confirm` 及中文别名。"""
+    text = (raw or '').strip()
+    if not text:
+        return None
+    parts = text.split(None, 3)
+    if len(parts) < 2 or _word(parts[0]) != 'dev':
+        return None
+    verb = _word(parts[1])
+    if verb in _CONFIRM_WORDS:
+        return Request(CONFIRM) if len(parts) == 2 else None
+    if verb in _LIST_WORDS:
+        return Request(LIST) if len(parts) == 2 else None
+    if verb in _ADD_WORDS or verb in _REMOVE_WORDS:
+        if len(parts) != 4:
+            return None
+        user_id = parse_user_id(parts[2])
+        reason = normalize_reason(parts[3])
+        if user_id is None or reason is None:
+            return None
+        return Request(GRANT if verb in _ADD_WORDS else REVOKE, user_id, reason)
+    return None
+
+
+def parse_allowed_group(value: str) -> int | None:
+    text = (value or '').strip()
+    if not re.fullmatch(r'[1-9][0-9]{4,19}', text):
+        return None
+    return int(text)
+
+
+def runner_error(runner: str, python: str = '') -> str | None:
+    """返回 runner 配置问题；可用时返回 None。runner 必须是管理员配置的绝对 .py 文件。"""
+    if not runner:
+        return '未配置 QQBOT_OPS_RUNNER'
+    path = Path(runner)
+    if not path.is_absolute() or path.suffix != '.py' or not path.is_file():
+        return 'QQBOT_OPS_RUNNER 必须是存在的绝对 .py 路径'
+    if python is not None and not isinstance(python, str):
+        return 'QQBOT_OPS_PYTHON 配置无效'
+    return None
+
+
+def config_error(runner: str, allowed_group: str, python: str = '') -> str | None:
+    problem = runner_error(runner, python)
+    if problem:
+        return problem
+    if parse_allowed_group(allowed_group) is None:
+        return '未配置有效的 QQBOT_OPS_ALLOWED_GROUP'
+    return None
+
+
+def build_runner_argv(
+    python: str, runner: str, request: Request, *, key: str | None = None
+) -> list[str]:
+    """拼出唯一的、不经过 shell 的参数数组；不合法输入抛 ValueError。"""
+    argv = [python or sys.executable, '-I', str(runner)]
+    if request.action == LIST:
+        if request.user_id is not None or request.reason:
+            raise ValueError('list request takes no target')
+        argv.append('list')
+        return argv
+    if request.action in (GRANT, REVOKE):
+        if request.user_id is None or not 1 <= request.user_id <= MAX_USER_ID:
+            raise ValueError('invalid user id')
+        reason = normalize_reason(request.reason)
+        if reason is None:
+            raise ValueError('invalid reason')
+        if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+            raise ValueError('invalid operation key')
+        argv.extend((request.action, str(request.user_id), reason, key))
+        return argv
+    raise ValueError(f'unsupported action: {request.action}')
+
+
+def new_key(action: str, *, now: datetime | None = None, token: str | None = None) -> str:
+    if action not in (GRANT, REVOKE):
+        raise ValueError('operation key only applies to grant/revoke')
+    stamp = (now or datetime.now(timezone.utc)).strftime('%Y%m%dT%H%M%SZ')
+    nonce = token or uuid.uuid4().hex[:12]
+    key = f'qqbot-{action}-{stamp}-{nonce}'
+    if not _KEY_RE.fullmatch(key):
+        raise ValueError('generated key invalid')
+    return key
+
+
+def _valid_base(data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    items = data.get('items')
+    revision = data.get('revision')
+    gate = data.get('gate_enabled')
+    return (
+        isinstance(items, list)
+        and all(type(uid) is int and 1 <= uid <= MAX_USER_ID for uid in items)
+        and items == sorted(set(items))
+        and type(revision) is int and revision >= 0
+        and (gate is None or type(gate) is bool)
+    )
+
+
+def valid_list_result(data: object) -> bool:
+    return _valid_base(data)
+
+
+def valid_mutation_result(data: object) -> bool:
+    return (
+        _valid_base(data)
+        and isinstance(data.get('operation_id'), str)
+        and bool(data['operation_id'].strip())
+        and type(data.get('superseded')) is bool
+        and all(
+            type(data.get(field)) is int and data[field] >= 0
+            for field in ('written_revision', 'revoked_sessions', 'revoked_tickets')
+        )
+    )
+
+
+def parse_runner_output(action: str, returncode: int, stdout: str, stderr: str) -> RunResult:
+    data = None
+    raw = (stdout or '').strip()
+    if raw:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+    raw_err = (stderr or '').strip()[:1000]
+    mutation = action in (GRANT, REVOKE)
+    if type(data) is dict and data.get('ok') is True and returncode == 0:
+        if action == LIST and valid_list_result(data):
+            return RunResult(ok=True, action=action, data=data, returncode=returncode)
+        if mutation and valid_mutation_result(data):
+            return RunResult(
+                ok=True, action=action, data=data, superseded=bool(data['superseded']),
+                returncode=returncode,
+            )
+    if type(data) is dict and data.get('ok') is False:
+        error = data.get('error')
+        error = error.strip() if isinstance(error, str) and error.strip() else '运维命令执行失败'
+        uncertain = bool(data.get('uncertain')) if mutation else False
+        return RunResult(
+            ok=False, action=action, error=error[:500], returncode=returncode,
+            uncertain=uncertain, raw_stderr=raw_err,
+        )
+    # 非法或缺失输出：变更操作可能已提交，按结果未知处理（保留同键重试）。
+    return RunResult(
+        ok=False, action=action, error=f'运维命令执行失败（退出码 {returncode}）',
+        returncode=returncode, uncertain=mutation, raw_stderr=raw_err,
+    )
+
+
+def run_runner(
+    runner: str,
+    request: Request,
+    *,
+    key: str | None = None,
+    python: str | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> RunResult:
+    problem = runner_error(runner)
+    if problem:
+        return RunResult(ok=False, action=request.action, error=problem)
+    try:
+        argv = build_runner_argv(python or sys.executable, runner, request, key=key)
+    except ValueError as exc:
+        return RunResult(ok=False, action=request.action, error=f'参数无效：{exc}')
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return RunResult(
+            ok=False,
+            action=request.action,
+            error='请求超时或结果未知，请先用 .ops dev list 确认当前名单。',
+            uncertain=request.action in (GRANT, REVOKE),
+        )
+    except OSError:
+        return RunResult(
+            ok=False,
+            action=request.action,
+            error='无法启动运维 runner，请管理员检查 QQBOT_OPS_RUNNER / QQBOT_OPS_PYTHON。',
+        )
+    return parse_runner_output(request.action, proc.returncode, proc.stdout, proc.stderr)
+
+
+def _ids(values: object) -> str:
+    if not isinstance(values, list) or not values:
+        return '（空）'
+    return '、'.join(str(value) for value in values)
+
+
+def _failure(prefix: str, error: str) -> str:
+    error = (error or '').strip() or '未知错误'
+    if error.startswith('操作未完成') or error.startswith(prefix):
+        return error
+    return f'{prefix}：{error}'
+
+
+def format_list_result(result: RunResult) -> str:
+    if not result.ok:
+        return _failure('查询失败', result.error)
+    data = result.data or {}
+    lines = [f'测试人员名单（修订号 {data.get("revision")}）：{_ids(data.get("items"))}']
+    if data.get('gate_enabled') is False:
+        lines.append('提示：当前全局开关未开启，加入名单后可能仍无法使用。')
+    return '\n'.join(lines)
+
+
+def _gate_hint(data: dict) -> list[str]:
+    if data.get('gate_enabled') is False:
+        return ['提示：当前全局开关未开启，加入名单后可能仍无法使用。']
+    return []
+
+
+def format_mutation_result(request: Request, result: RunResult, key: str = '') -> str:
+    data = result.data if isinstance(result.data, dict) else {}
+    if result.superseded:
+        lines = ['该操作已被后续变更替代，请以当前名单为准。']
+        if data.get('operation_id'):
+            lines.append(f'操作 ID：{data["operation_id"]}')
+        if 'revision' in data:
+            lines.append(
+                f'名单修订号：{data.get("revision")}（本次写入 {data.get("written_revision", "—")}）'
+            )
+        sessions = data.get('revoked_sessions') or 0
+        tickets = data.get('revoked_tickets') or 0
+        if request.action == REVOKE or sessions or tickets:
+            lines.append(f'已撤销活动会话 {sessions} 个、票据 {tickets} 个')
+        if isinstance(data.get('items'), list):
+            lines.append(f'当前名单：{_ids(data.get("items"))}')
+        lines.extend(_gate_hint(data))
+        if key:
+            lines.append(f'操作键：{key}')
+        return '\n'.join(lines)
+    if not result.ok:
+        lines = [_failure('操作未完成', result.error)]
+        if result.uncertain and key:
+            lines.append(
+                f'结果未知：请先用 .ops dev list 核对名单；如需重试，请在 {RETRY_TTL_SECONDS} 秒内'
+                f'由同一操作人再次发送 .ops dev confirm（将复用原操作键 {key}）。'
+            )
+        return '\n'.join(lines)
+    verb = '已添加' if request.action == GRANT else '已移除'
+    lines = [
+        f'{verb}测试账号：用户 ID={request.user_id}',
+        f'操作 ID：{data.get("operation_id", "—")}',
+        f'名单修订号：{data.get("revision")}（本次写入 {data.get("written_revision")}）',
+    ]
+    sessions = data.get('revoked_sessions') or 0
+    tickets = data.get('revoked_tickets') or 0
+    if request.action == REVOKE or sessions or tickets:
+        lines.append(f'已撤销活动会话 {sessions} 个、票据 {tickets} 个')
+    lines.append(f'当前名单：{_ids(data.get("items"))}')
+    lines.extend(_gate_hint(data))
+    return '\n'.join(lines)
+
+
+def preview_text(request: Request) -> str:
+    if request.action not in (GRANT, REVOKE):
+        raise ValueError('preview only applies to grant/revoke')
+    verb = '添加' if request.action == GRANT else '移除'
+    extra = '；移除会同步撤销该账号正在使用的活动会话与票据' if request.action == REVOKE else ''
+    return (
+        f'即将{verb}测试账号：用户 ID={request.user_id}，原因：{request.reason}{extra}。\n'
+        f'请在 {CONFIRM_TTL_SECONDS} 秒内由同一操作人发送 .ops dev confirm 确认；超时需重新发起。'
+    )
+
+
+def audit_record(
+    operator: Operator,
+    group_id: int,
+    action: str,
+    *,
+    ok: bool | None,
+    request: Request | None = None,
+    key: str | None = None,
+    result: RunResult | None = None,
+    error: str = '',
+    phase: str = 'result',
+) -> dict:
+    data = result.data if result is not None and isinstance(result.data, dict) else {}
+    summary = None
+    if data:
+        fields = (
+            'revision', 'written_revision', 'superseded',
+            'revoked_sessions', 'revoked_tickets', 'operation_id',
+            'items', 'gate_enabled',
+        )
+        summary = {name: data[name] for name in fields if name in data}
+    mutable = request is not None and request.action in (GRANT, REVOKE)
+    return {
+        'time': utc_now(),
+        'phase': phase,
+        'group_id': group_id,
+        'operator_qq': clean_display(operator.qq_id, 64),
+        'operator_nickname': clean_display(operator.nickname),
+        'operator_card': clean_display(operator.card),
+        'action': action,
+        'user_id': request.user_id if mutable else None,
+        'reason': request.reason if mutable else None,
+        'key': key,
+        'ok': None if ok is None else bool(ok),
+        'error': error or '',
+        'result': summary,
+    }
+
+
+def _jsonl_line(record: dict) -> str:
+    # ensure_ascii=False 保留中文可读；但 Unicode 行分隔符必须转义，
+    # 否则按 str.splitlines() 读取会把一条记录拆成多行。
+    text = json.dumps(record, ensure_ascii=False, separators=(',', ':'))
+    for char, escaped in (('\u0085', '\\u0085'), ('\u2028', '\\u2028'), ('\u2029', '\\u2029')):
+        text = text.replace(char, escaped)
+    return text + '\n'
+
+
+def write_audit(record: dict, path: str | Path | None = None) -> Path:
+    target = Path(path) if path is not None else AUDIT_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    line = _jsonl_line(record)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(target, flags, 0o600)
+    with os.fdopen(fd, 'a', encoding='utf-8') as handle:
+        handle.write(line)
+        handle.flush()
+        os.fsync(handle.fileno())
+        if hasattr(os, 'fchmod'):
+            try:
+                os.fchmod(handle.fileno(), 0o600)
+            except OSError:
+                pass
+    return target
+
+
+class PendingConfirms:
+    """同群同操作人限时的待确认请求；确认结果未知时可用原幂等键重试。"""
+
+    def __init__(
+        self,
+        ttl: int = CONFIRM_TTL_SECONDS,
+        retry_ttl: int = RETRY_TTL_SECONDS,
+        clock=time.monotonic,
+    ):
+        self._ttl = ttl
+        self._retry_ttl = retry_ttl
+        self._clock = clock
+        self._items: dict[tuple[int, str], tuple[float, PendingOperation]] = {}
+
+    def put(self, key: tuple[int, str], request: Request) -> None:
+        self._prune()
+        self._items[key] = (self._clock() + self._ttl, PendingOperation(request))
+
+    def take(self, key: tuple[int, str]) -> PendingOperation | None:
+        item = self._items.pop(key, None)
+        if item is None:
+            return None
+        expires, operation = item
+        return operation if self._clock() <= expires else None
+
+    def restore(self, key: tuple[int, str], operation: PendingOperation, *, retry: bool = True) -> None:
+        self._prune()
+        ttl = self._retry_ttl if retry else self._ttl
+        self._items[key] = (self._clock() + ttl, operation)
+
+    def _prune(self) -> None:
+        now = self._clock()
+        for key in [k for k, (expires, _) in self._items.items() if expires < now]:
+            self._items.pop(key, None)

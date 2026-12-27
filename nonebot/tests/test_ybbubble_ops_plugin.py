@@ -1,0 +1,358 @@
+"""Ybbubble-Ops 接线层测试：仅配置群、二次确认、审计记录与错误提示。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from tests.event_helpers import GROUP, group_event, private_event
+from nonebot.adapters.onebot.v11 import Message
+from plugins import ybbubble_ops as plugin
+import ybbubble_ops_logic as logic
+
+ALLOWED_GROUP = GROUP  # 123456789
+
+LIST_DATA = {'ok': True, 'items': [123, 456], 'revision': 3, 'gate_enabled': True}
+
+ACK_BASE = {
+    'ok': True,
+    'items': [123],
+    'revision': 4,
+    'written_revision': 4,
+    'superseded': False,
+    'operation_id': 'op-1',
+    'revoked_sessions': 0,
+    'revoked_tickets': 0,
+    'gate_enabled': True,
+}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    runner = tmp_path / 'runner.py'
+    runner.write_text('# fake runner\n', encoding='utf-8')
+    audit = tmp_path / 'ybbubble_ops_audit.jsonl'
+    monkeypatch.setattr(plugin, '_ALLOWED_GROUP', str(ALLOWED_GROUP))
+    monkeypatch.setattr(plugin, '_RUNNER', str(runner))
+    monkeypatch.setattr(plugin, '_PYTHON', sys.executable)
+    monkeypatch.setattr(plugin, '_PENDING', logic.PendingConfirms())
+    monkeypatch.setattr(plugin, '_SLOT', asyncio.Lock())
+    monkeypatch.setattr(logic, 'AUDIT_PATH', audit)
+    return SimpleNamespace(runner=runner, audit=audit)
+
+
+def allowed_event(text, *, user='123456', nickname='小测', card='测试名片'):
+    event = group_event(text, user=user)
+    event.group_id = ALLOWED_GROUP
+    event.sender.nickname = nickname
+    event.sender.card = card
+    return event
+
+
+def run(bot, event, args):
+    asyncio.run(plugin.handle(bot, event, Message(args)))
+
+
+def reply(bot):
+    return bot.send.await_args.args[1]
+
+
+def audit_lines(path):
+    return [json.loads(line) for line in Path(path).read_text(encoding='utf-8').splitlines()]
+
+
+def test_only_configured_group_is_served(env, monkeypatch):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        other = allowed_event('.ops dev list')
+        other.group_id += 1
+        run(bot, other, 'dev list')
+        run(bot, private_event('.ops dev list'), 'dev list')
+        bot.send.assert_not_awaited()
+        run_runner.assert_not_called()
+    assert not env.audit.exists()
+    monkeypatch.setattr(plugin, '_ALLOWED_GROUP', '')
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev list'), 'dev list')
+        run_runner.assert_not_called()
+        bot.send.assert_not_awaited()
+
+
+def test_usage_for_invalid_or_non_text(env):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev bogus'), 'dev bogus')
+        assert '用法' in reply(bot)
+        run(bot, allowed_event('.ops dev add 0 x'), 'dev add 0 x')
+        assert '用法' in reply(bot)
+        from nonebot.adapters.onebot.v11 import MessageSegment
+        message = Message('dev list') + MessageSegment.at('123')
+        run(bot, allowed_event('.ops dev list'), message)
+        assert '用法' in reply(bot)
+        run_runner.assert_not_called()
+    assert not env.audit.exists()
+
+
+def test_list_success_and_audit(env):
+    bot = AsyncMock()
+    result = logic.RunResult(ok=True, action=logic.LIST, data=LIST_DATA)
+    with patch.object(logic, 'run_runner', return_value=result) as run_runner:
+        run(bot, allowed_event('.ops dev list'), 'dev list')
+        run_runner.assert_called_once_with(
+            str(env.runner), logic.Request(logic.LIST), python=sys.executable,
+        )
+    text = reply(bot)
+    assert '测试人员名单（修订号 3）' in text and '123、456' in text
+    records = audit_lines(env.audit)
+    assert len(records) == 1
+    record = records[0]
+    assert record['action'] == 'list' and record['ok'] is True and record['phase'] == 'result'
+    assert record['operator_qq'] == '123456'
+    assert record['operator_nickname'] == '小测'
+    assert record['operator_card'] == '测试名片'
+    assert record['group_id'] == ALLOWED_GROUP
+    assert record['result']['items'] == [123, 456]
+
+
+def test_grant_preview_then_confirm_and_audit(env):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev add 123 客户端 联调'), 'dev add 123 客户端 联调')
+        assert '即将添加测试账号' in reply(bot)
+        assert '用户 ID=123' in reply(bot) and '60 秒' in reply(bot)
+        run_runner.assert_not_called()
+        assert not env.audit.exists()
+
+        ack = dict(ACK_BASE)
+        with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+            ok=True, action=logic.GRANT, data=ack
+        )) as confirm_run:
+            run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+            confirm_run.assert_called_once()
+            args, kwargs = confirm_run.call_args
+            assert args == (str(env.runner), logic.Request(logic.GRANT, 123, '客户端 联调'))
+            key = kwargs['key']
+            assert key.startswith('qqbot-grant-') and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', key)
+            assert kwargs['python'] == sys.executable
+    text = reply(bot)
+    assert '已添加测试账号：用户 ID=123' in text
+    assert '操作 ID：op-1' in text and '当前名单：123' in text
+    records = audit_lines(env.audit)
+    assert len(records) == 2
+    intent, record = records
+    assert intent['phase'] == 'intent' and intent['ok'] is None
+    assert intent['operator_qq'] == '123456' and intent['operator_nickname'] == '小测'
+    assert intent['user_id'] == 123 and intent['reason'] == '客户端 联调'
+    assert intent['key'] == key
+    assert record['phase'] == 'result'
+    assert record['action'] == 'grant' and record['ok'] is True
+    assert record['operator_qq'] == '123456' and record['operator_nickname'] == '小测'
+    assert record['user_id'] == 123 and record['reason'] == '客户端 联调'
+    assert record['key'] == key and record['result']['operation_id'] == 'op-1'
+
+    # 确认只能消费一次
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+
+def test_confirm_must_be_same_operator(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev confirm', user='999999'), 'dev confirm')
+        run_runner.assert_not_called()
+        assert '没有待确认的操作' in reply(bot)
+        result = logic.RunResult(ok=True, action=logic.GRANT, data=dict(ACK_BASE))
+        with patch.object(logic, 'run_runner', return_value=result):
+            run(bot, allowed_event('.ops dev confirm', user='123456'), 'dev confirm')
+        assert audit_lines(env.audit)[-1]['operator_qq'] == '123456'
+
+
+def test_confirm_expires(env, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(plugin, '_PENDING', logic.PendingConfirms(ttl=60, clock=lambda: now[0]))
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    now[0] += 61
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        run_runner.assert_not_called()
+    assert '超时' in reply(bot)
+    assert not env.audit.exists()
+
+
+def test_revoke_success_and_superseded(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev remove 123 联调结束'), 'dev remove 123 联调结束')
+    assert '即将移除测试账号' in reply(bot)
+    revoke_ack = dict(
+        ACK_BASE, items=[], revision=5, written_revision=5,
+        revoked_sessions=2, revoked_tickets=1, operation_id='op-2',
+    )
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.REVOKE, data=revoke_ack
+    )):
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+    text = reply(bot)
+    assert '已移除测试账号：用户 ID=123' in text
+    assert '已撤销活动会话 2 个、票据 1 个' in text
+    assert '当前名单：（空）' in text
+    assert audit_lines(env.audit)[-1]['action'] == 'revoke'
+
+    run(bot, allowed_event('.ops dev add 123 重加'), 'dev add 123 重加')
+    superseded_ack = dict(ACK_BASE, superseded=True, items=[123, 456])
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=superseded_ack, superseded=True
+    )):
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+    text = reply(bot)
+    assert '该操作已被后续变更替代' in text and '当前名单：123、456' in text
+    last = audit_lines(env.audit)[-1]
+    assert last['action'] == 'grant' and last['result']['superseded'] is True
+
+
+def test_runner_failure_reply_and_audit(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    failure = logic.RunResult(ok=False, action=logic.GRANT, error='远端连接失败')
+    with patch.object(logic, 'run_runner', return_value=failure):
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+    text = reply(bot)
+    assert text.startswith('操作未完成：远端连接失败') and text.count('操作未完成') == 1
+    records = audit_lines(env.audit)
+    assert records[0]['phase'] == 'intent' and records[0]['ok'] is None
+    record = records[-1]
+    assert record['phase'] == 'result' and record['ok'] is False
+    assert '远端连接失败' in record['error']
+    assert record['operator_qq'] == '123456' and record['operator_nickname'] == '小测'
+    # 明确拒绝（非结果未知）会清除待确认状态
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+
+def test_unconfigured_plugin_replies_only_in_allowed_group(env, monkeypatch):
+    monkeypatch.setattr(plugin, '_RUNNER', '')
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        other = allowed_event('.ops dev list')
+        other.group_id += 1
+        run(bot, other, 'dev list')
+        bot.send.assert_not_awaited()
+        run(bot, allowed_event('.ops dev list'), 'dev list')
+        assert '尚未配置完成' in reply(bot)
+        run_runner.assert_not_called()
+
+
+def test_busy_rejects_without_consuming_pending(env, monkeypatch):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    original = plugin._SLOT
+    monkeypatch.setattr(plugin, '_SLOT', SimpleNamespace(locked=lambda: True))
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        run_runner.assert_not_called()
+        assert '正在执行' in reply(bot)
+    monkeypatch.setattr(plugin, '_SLOT', original)
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=dict(ACK_BASE)
+    )) as run_runner:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        run_runner.assert_called_once()
+    assert audit_lines(env.audit)[-1]['action'] == 'grant'
+
+
+def test_audit_write_failure_is_reported(env):
+    bot = AsyncMock()
+    result = logic.RunResult(ok=True, action=logic.LIST, data=LIST_DATA)
+    with patch.object(logic, 'run_runner', return_value=result), \
+            patch.object(logic, 'write_audit', side_effect=OSError('disk full')):
+        run(bot, allowed_event('.ops dev list'), 'dev list')
+    assert '审计日志写入失败' in reply(bot)
+
+
+def test_anonymous_message_is_rejected(env):
+    from nonebot.adapters.onebot.v11.event import Anonymous
+    bot = AsyncMock()
+    event = allowed_event('.ops dev list')
+    event.anonymous = Anonymous(id=80000000, name='匿名', flag='anon')
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, event, 'dev list')
+        run_runner.assert_not_called()
+    assert '匿名消息' in reply(bot)
+    assert not env.audit.exists()
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev list', user='80000000'), 'dev list')
+        run_runner.assert_not_called()
+
+
+def test_uncertain_result_retries_with_same_key(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    uncertain = logic.RunResult(
+        ok=False, action=logic.GRANT, error='请求超时或结果未知', uncertain=True,
+        raw_stderr='raw diagnostics',
+    )
+    keys = []
+    with patch.object(logic, 'run_runner', return_value=uncertain) as first:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        keys.append(first.call_args.kwargs['key'])
+    text = reply(bot)
+    assert '结果未知' in text and f'复用原操作键 {keys[0]}' in text
+    assert len(audit_lines(env.audit)) == 2
+    assert audit_lines(env.audit)[1]['ok'] is False
+    assert audit_lines(env.audit)[1]['phase'] == 'result'
+
+    ack = dict(ACK_BASE)
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )) as second:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        keys.append(second.call_args.kwargs['key'])
+    assert keys[0] == keys[1]
+    records = audit_lines(env.audit)
+    assert len(records) == 4
+    assert [r['phase'] for r in records] == ['intent', 'result', 'intent', 'result']
+    assert all(r['key'] == keys[0] for r in records)
+    assert records[-1]['ok'] is True
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        again.assert_not_called()
+
+
+def test_audit_intent_failure_blocks_mutation_and_keeps_pending(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    with patch.object(logic, 'run_runner') as run_runner, \
+            patch.object(logic, 'write_audit', side_effect=OSError('disk full')):
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        run_runner.assert_not_called()
+    assert '操作未执行' in reply(bot)
+    assert not env.audit.exists()
+    ack = dict(ACK_BASE)
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )) as run_runner:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        run_runner.assert_called_once()
+    assert audit_lines(env.audit)[0]['phase'] == 'intent'
+    assert audit_lines(env.audit)[-1]['ok'] is True
+
+
+def test_busy_show_is_rejected(env, monkeypatch):
+    bot = AsyncMock()
+    monkeypatch.setattr(plugin, '_SLOT', SimpleNamespace(locked=lambda: True))
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev list'), 'dev list')
+        run_runner.assert_not_called()
+    assert '正在执行' in reply(bot)
+    assert not env.audit.exists()

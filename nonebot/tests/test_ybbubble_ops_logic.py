@@ -1,0 +1,374 @@
+"""Ybbubble-Ops 纯逻辑单测：指令解析、runner 调用/返回校验、审计与待确认。"""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import ybbubble_ops_logic as logic  # noqa: E402
+
+LIST_DATA = {'ok': True, 'items': [123, 456], 'revision': 3, 'gate_enabled': True}
+
+ACK = {
+    'ok': True,
+    'items': [123],
+    'revision': 4,
+    'written_revision': 4,
+    'superseded': False,
+    'operation_id': 'op-1',
+    'revoked_sessions': 0,
+    'revoked_tickets': 0,
+    'gate_enabled': True,
+}
+
+
+def test_limits_and_group_config():
+    assert logic.MAX_USER_ID == 2_147_483_647
+    assert logic.MAX_REASON_LENGTH == 200
+    assert logic.CONFIRM_TTL_SECONDS == 60
+    assert logic.RETRY_TTL_SECONDS == 600
+    assert logic.parse_allowed_group('123456789') == 123456789
+    for bad in ('', 'abc', '012345', '1234', '123456789012345678901', '-123456789'):
+        assert logic.parse_allowed_group(bad) is None, bad
+
+
+@pytest.mark.parametrize(
+    ('raw', 'expected'),
+    [
+        ('dev list', logic.Request(logic.LIST)),
+        ('DEV SHOW', logic.Request(logic.LIST)),
+        (' dev 查看 ', logic.Request(logic.LIST)),
+        ('dev add 123 客户端联调', logic.Request(logic.GRANT, 123, '客户端联调')),
+        ('dev grant 2147483647 边界', logic.Request(logic.GRANT, 2147483647, '边界')),
+        ('dev 添加 1 原因', logic.Request(logic.GRANT, 1, '原因')),
+        ('dev remove 42 联调 结束  多空格', logic.Request(logic.REVOKE, 42, '联调 结束  多空格')),
+        ('dev add 123 x extra tokens are fine reason',
+         logic.Request(logic.GRANT, 123, 'x extra tokens are fine reason')),
+        ('dev revoke 2 联调结束', logic.Request(logic.REVOKE, 2, '联调结束')),
+        ('dev 移除 3 原因', logic.Request(logic.REVOKE, 3, '原因')),
+        ('dev confirm', logic.Request(logic.CONFIRM)),
+        ('dev 确认', logic.Request(logic.CONFIRM)),
+    ],
+)
+def test_parse_commands(raw, expected):
+    assert logic.parse_command(raw) == expected
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        '', 'dev', 'dev list extra', 'dev show 123', 'dev confirm now',
+        'dev add', 'dev add 123', 'dev add 123  ', 'dev add 0 x',
+        'dev add 01 x', 'dev add 2147483648 x', 'dev add abc x',
+        'dev add -1 x', 'dev add 123 ' + 'x' * 201, 'dev add 123 a\x00b',
+        'dev add 123 a\nb', 'dev add 123 a\rb', 'dev add 123 a\tb',
+        'dev add 123 a\u2028b', 'dev add 123 a\u0085b',
+        'list', 'other dev list', 'dev unknown 123 x', 'dev 添加 123',
+    ],
+)
+def test_parse_rejects_invalid(raw):
+    assert logic.parse_command(raw) is None
+
+
+def test_reason_boundaries_and_strip():
+    assert logic.parse_command('dev add 123 ' + 'a' * 200) == logic.Request(
+        logic.GRANT, 123, 'a' * 200
+    )
+    assert logic.parse_command('dev add 123   ' + 'a' * 200 + '   ') == logic.Request(
+        logic.GRANT, 123, 'a' * 200
+    )
+    assert logic.parse_command('dev add 123 ' + 'a' * 201) is None
+
+
+def test_runner_config_error(tmp_path):
+    runner = tmp_path / 'runner.py'
+    runner.write_text('# fake\n', encoding='utf-8')
+    assert logic.config_error('', '123456789') == '未配置 QQBOT_OPS_RUNNER'
+    assert logic.runner_error('relative/runner.py') == 'QQBOT_OPS_RUNNER 必须是存在的绝对 .py 路径'
+    assert logic.runner_error(str(tmp_path / 'missing.py')) == 'QQBOT_OPS_RUNNER 必须是存在的绝对 .py 路径'
+    assert logic.runner_error(str(tmp_path / 'not-py.txt')) == 'QQBOT_OPS_RUNNER 必须是存在的绝对 .py 路径'
+    assert logic.config_error(str(runner), '') == '未配置有效的 QQBOT_OPS_ALLOWED_GROUP'
+    assert logic.config_error(str(runner), '123456789') is None
+    assert logic.config_error(str(runner), '123456789', 'python3') is None
+
+
+def test_build_runner_argv():
+    runner = '/opt/qqbot/local/runner.py'
+    assert logic.build_runner_argv('/usr/bin/python3', runner, logic.Request(logic.LIST)) == [
+        '/usr/bin/python3', '-I', runner, 'list',
+    ]
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LIST, 123, 'x'))
+    request = logic.Request(logic.GRANT, 123, '客户端联调; $(id)')
+    assert logic.build_runner_argv('py', runner, request, key='qqbot-grant-1') == [
+        'py', '-I', runner, 'grant', '123', '客户端联调; $(id)', 'qqbot-grant-1',
+    ]
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, request)  # 缺少 key
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, request, key='bad key')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.REVOKE, 0, 'x'), key='k')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.REVOKE, 1, ' '), key='k')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.CONFIRM))
+
+
+def test_new_key():
+    now = datetime(2026, 12, 26, 8, 9, 10, tzinfo=timezone.utc)
+    key = logic.new_key(logic.GRANT, now=now, token='abc123')
+    assert key == 'qqbot-grant-20261226T080910Z-abc123'
+    assert len(key) <= 128
+    a, b = logic.new_key(logic.REVOKE), logic.new_key(logic.REVOKE)
+    assert a != b and logic._KEY_RE.fullmatch(a) and logic._KEY_RE.fullmatch(b)
+    with pytest.raises(ValueError):
+        logic.new_key(logic.LIST)
+
+
+def test_parse_runner_output_list_ok_and_failures():
+    ok = logic.parse_runner_output('list', 0, json.dumps(LIST_DATA), '')
+    assert ok.ok and ok.data == LIST_DATA and ok.error == ''
+    failed = logic.parse_runner_output(
+        'list', 1, json.dumps({'ok': False, 'error': '连接失败'}), ''
+    )
+    assert not failed.ok and failed.error == '连接失败' and failed.uncertain is False
+    failed_json = logic.parse_runner_output('list', 0, json.dumps({'ok': False, 'error': '拒绝'}), '')
+    assert not failed_json.ok and failed_json.error == '拒绝'
+    malformed = dict(LIST_DATA, items=[456, 123])
+    assert not logic.parse_runner_output('list', 0, json.dumps(malformed), '').ok
+    assert not logic.parse_runner_output('list', 0, json.dumps(dict(LIST_DATA, gate_enabled='yes')), '').ok
+    assert not logic.parse_runner_output('list', 0, 'not json', '').ok
+    crashed = logic.parse_runner_output('list', 7, '', 'Traceback...')
+    assert not crashed.ok and crashed.error == '运维命令执行失败（退出码 7）'
+    assert 'Traceback' not in crashed.error and crashed.uncertain is False
+
+
+def test_parse_runner_output_mutation_ok_superseded_and_failures():
+    ok = logic.parse_runner_output('grant', 0, json.dumps(ACK), '')
+    assert ok.ok and not ok.superseded and ok.data == ACK
+    superseded = dict(ACK, superseded=True)
+    res = logic.parse_runner_output('revoke', 0, json.dumps(superseded), '')
+    assert res.ok and res.superseded
+    bad = logic.parse_runner_output('grant', 0, json.dumps(dict(ACK, operation_id='')), '')
+    assert not bad.ok and bad.uncertain is True
+    nonzero = logic.parse_runner_output('grant', 1, json.dumps(ACK), '')
+    assert not nonzero.ok and nonzero.uncertain is True
+    err = logic.parse_runner_output(
+        'grant', 1, json.dumps({'ok': False, 'error': '连接中断', 'uncertain': True}), 'hint'
+    )
+    assert not err.ok and err.error == '连接中断' and err.uncertain is True
+    assert err.raw_stderr == 'hint'
+    rejected = logic.parse_runner_output(
+        'revoke', 0, json.dumps({'ok': False, 'error': '策略已变化', 'uncertain': False}), ''
+    )
+    assert not rejected.ok and rejected.uncertain is False
+
+
+FAKE_OK = '''import json, sys
+args = sys.argv[1:]
+if args and args[0] == 'list':
+    print(json.dumps(LIST_DATA))
+else:
+    ack = dict(ACK)
+    ack['operation_id'] = json.dumps(args, ensure_ascii=False)
+    print(json.dumps(ack, ensure_ascii=False))
+'''.replace('LIST_DATA', repr(LIST_DATA)).replace('ACK', repr(ACK))
+
+FAKE_ERROR = '''import json, sys
+print(json.dumps({"ok": False, "error": "远端连接失败", "uncertain": True}, ensure_ascii=False))
+print("raw diagnostics only in stderr", file=sys.stderr)
+'''
+
+FAKE_SLEEP = 'import time\ntime.sleep(5)\n'
+
+
+def _script(tmp_path, name, body):
+    path = tmp_path / name
+    path.write_text(body, encoding='utf-8')
+    return path
+
+
+def test_run_runner_invokes_script_without_shell(tmp_path):
+    runner = _script(tmp_path, 'fake_runner.py', FAKE_OK)
+    res = logic.run_runner(str(runner), logic.Request(logic.LIST), python=sys.executable)
+    assert res.ok and res.data == LIST_DATA
+    request = logic.Request(logic.GRANT, 123, '联调 --apply --key=evil; $(id) `uname`')
+    res = logic.run_runner(
+        str(runner), request, key='qqbot-grant-x', python=sys.executable,
+    )
+    assert res.ok and not res.superseded
+    argv = json.loads(res.data['operation_id'])
+    assert argv == ['grant', '123', request.reason, 'qqbot-grant-x']
+
+
+def test_run_runner_error_timeout_and_bad_config(tmp_path):
+    err_runner = _script(tmp_path, 'err_runner.py', FAKE_ERROR)
+    res = logic.run_runner(str(err_runner), logic.Request(logic.GRANT, 1, 'x'), key='k', python=sys.executable)
+    assert not res.ok and res.error == '远端连接失败' and res.uncertain is True
+    assert 'raw diagnostics' in res.raw_stderr
+    sleep_runner = _script(tmp_path, 'sleep_runner.py', FAKE_SLEEP)
+    res = logic.run_runner(
+        str(sleep_runner), logic.Request(logic.LIST), python=sys.executable, timeout=0.2,
+    )
+    assert not res.ok and '超时或结果未知' in res.error and res.uncertain is False
+    res = logic.run_runner(
+        str(sleep_runner), logic.Request(logic.GRANT, 1, 'x'), key='k',
+        python=sys.executable, timeout=0.2,
+    )
+    assert not res.ok and res.uncertain is True
+    res = logic.run_runner(str(tmp_path / 'missing.py'), logic.Request(logic.LIST), python=sys.executable)
+    assert not res.ok and 'QQBOT_OPS_RUNNER' in res.error
+    good = _script(tmp_path, 'good_runner.py', FAKE_OK)
+    res = logic.run_runner(
+        str(good), logic.Request(logic.GRANT, 1, 'x'), key='k',
+        python='/nonexistent/python-for-test',
+    )
+    assert not res.ok and '无法启动运维 runner' in res.error
+
+
+def test_format_list_and_mutations():
+    shown = logic.format_list_result(logic.RunResult(ok=True, action=logic.LIST, data=LIST_DATA))
+    assert '修订号 3' in shown and '123、456' in shown
+    assert '全局开关' not in shown
+    closed = logic.format_list_result(
+        logic.RunResult(ok=True, action=logic.LIST, data=dict(LIST_DATA, gate_enabled=False))
+    )
+    assert '全局开关未开启' in closed
+    empty = logic.format_list_result(
+        logic.RunResult(ok=True, action=logic.LIST, data=dict(LIST_DATA, items=[]))
+    )
+    assert '（空）' in empty
+    assert logic.format_list_result(
+        logic.RunResult(ok=False, action=logic.LIST, error='连接失败')
+    ) == '查询失败：连接失败'
+
+    request = logic.Request(logic.GRANT, 123, '联调')
+    granted = logic.format_mutation_result(
+        request, logic.RunResult(ok=True, action=logic.GRANT, data=ACK), 'k1'
+    )
+    assert '已添加测试账号：用户 ID=123' in granted
+    assert '操作 ID：op-1' in granted and '当前名单：123' in granted
+
+    revoked_data = dict(ACK, items=[], revoked_sessions=2, revoked_tickets=1)
+    revoked = logic.format_mutation_result(
+        logic.Request(logic.REVOKE, 123, '联调结束'),
+        logic.RunResult(ok=True, action=logic.REVOKE, data=revoked_data), 'k2',
+    )
+    assert '已移除测试账号' in revoked
+    assert '已撤销活动会话 2 个、票据 1 个' in revoked
+    assert '当前名单：（空）' in revoked
+
+    superseded = logic.format_mutation_result(
+        request,
+        logic.RunResult(ok=True, action=logic.GRANT, data=dict(ACK, superseded=True), superseded=True),
+        'k3',
+    )
+    assert '已被后续变更替代' in superseded and '当前名单：123' in superseded and '操作键：k3' in superseded
+    assert '操作 ID：op-1' in superseded and '名单修订号：4（本次写入 4）' in superseded
+
+    failed = logic.format_mutation_result(
+        request, logic.RunResult(ok=False, action=logic.GRANT, error='连接失败'), 'k4'
+    )
+    assert failed == '操作未完成：连接失败'
+
+    uncertain = logic.format_mutation_result(
+        request,
+        logic.RunResult(ok=False, action=logic.GRANT, error='请求超时或结果未知', uncertain=True),
+        'qqbot-grant-x',
+    )
+    assert uncertain.startswith('操作未完成：请求超时或结果未知')
+    assert '600 秒内' in uncertain and '复用原操作键 qqbot-grant-x' in uncertain
+
+
+def test_preview_text():
+    grant = logic.preview_text(logic.Request(logic.GRANT, 123, '联调'))
+    assert '即将添加测试账号' in grant and '用户 ID=123' in grant and '60 秒' in grant
+    revoke = logic.preview_text(logic.Request(logic.REVOKE, 123, '结束'))
+    assert '即将移除' in revoke and '撤销该账号正在使用的活动会话' in revoke
+    with pytest.raises(ValueError):
+        logic.preview_text(logic.Request(logic.LIST))
+
+
+def test_audit_record_and_append(tmp_path):
+    operator = logic.Operator(qq_id='123456', nickname='小测', card='测试名片')
+    request = logic.Request(logic.GRANT, 123, '联调')
+    result = logic.RunResult(ok=True, action=logic.GRANT, data=ACK)
+    record = logic.audit_record(
+        operator, 123456789, logic.GRANT, ok=True,
+        request=request, key='qqbot-grant-1', result=result,
+    )
+    assert record['operator_qq'] == '123456'
+    assert record['operator_nickname'] == '小测'
+    assert record['operator_card'] == '测试名片'
+    assert record['group_id'] == 123456789
+    assert record['phase'] == 'result' and record['ok'] is True
+    assert record['action'] == logic.GRANT
+    assert record['user_id'] == 123 and record['reason'] == '联调'
+    assert record['key'] == 'qqbot-grant-1'
+    assert record['result']['operation_id'] == 'op-1'
+    assert record['result']['items'] == [123]
+
+    target = tmp_path / 'audit' / 'ops.jsonl'
+    logic.write_audit(record, target)
+    logic.write_audit(dict(record, action='list', ok=False, error='超时'), target)
+    lines = target.read_text(encoding='utf-8').splitlines()
+    assert len(lines) == 2
+    first, second = (json.loads(line) for line in lines)
+    assert first['operator_qq'] == '123456' and first['operator_nickname'] == '小测'
+    assert second['action'] == 'list' and second['error'] == '超时'
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
+
+
+def test_audit_record_intent_and_clean_operator_and_line_separators(tmp_path):
+    operator = logic.Operator('1', '昵称\n伪造', '名片\u2028')
+    intent = logic.audit_record(
+        operator, 123456789, logic.GRANT, ok=None,
+        request=logic.Request(logic.GRANT, 123, '联调'), key='k1', phase='intent',
+    )
+    assert intent['phase'] == 'intent' and intent['ok'] is None
+    assert '\n' not in intent['operator_nickname'] and intent['operator_nickname'].startswith('昵称')
+    assert '\u2028' not in intent['operator_card']
+    assert logic.clean_display('a\u2028b\x00c') == 'a b c'
+
+    target = tmp_path / 'audit.jsonl'
+    target.write_text('', encoding='utf-8')
+    os.chmod(target, 0o644)
+    logic.write_audit({'note': 'a\u2028b\u2029c\u0085d'}, target)
+    raw = target.read_text(encoding='utf-8')
+    assert raw.count('\n') == 1 and raw.endswith('\n')
+    assert len(raw.splitlines()) == 1
+    assert json.loads(raw)['note'] == 'a\u2028b\u2029c\u0085d'
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
+
+
+def test_pending_confirms_ttl_restore_and_isolation():
+    now = [100.0]
+    pending = logic.PendingConfirms(ttl=60, retry_ttl=600, clock=lambda: now[0])
+    request = logic.Request(logic.GRANT, 123, '联调')
+    pending.put((123456789, '1'), request)
+    pending.put((123456789, '2'), logic.Request(logic.REVOKE, 456, '结束'))
+    op = pending.take((123456789, '1'))
+    assert op == logic.PendingOperation(request) and op.key is None
+    assert pending.take((123456789, '1')) is None
+    assert pending.take((123456789, '999')) is None
+    now[0] += 61
+    assert pending.take((123456789, '2')) is None
+
+    now[0] = 200.0
+    pending.put((123456789, '3'), request)
+    op = pending.take((123456789, '3'))
+    op.key = 'qqbot-grant-k'
+    pending.restore((123456789, '3'), op)
+    now[0] += 300
+    retried = pending.take((123456789, '3'))
+    assert retried is not None and retried.key == 'qqbot-grant-k'
+    pending.restore((123456789, '3'), retried)
+    now[0] += 601
+    assert pending.take((123456789, '3')) is None
