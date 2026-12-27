@@ -54,6 +54,11 @@ def test_limits_and_group_config():
         ('dev 移除 3 原因', logic.Request(logic.REVOKE, 3, '原因')),
         ('dev confirm', logic.Request(logic.CONFIRM)),
         ('dev 确认', logic.Request(logic.CONFIRM)),
+        ('dev add 三坑 客户端联调', logic.Request(logic.SEARCH, reason='客户端联调', query='三坑')),
+        ('dev add "昵称 带 空格" 联调', logic.Request(logic.SEARCH, reason='联调', query='昵称 带 空格')),
+        ('dev add "12345" 昵称数字', logic.Request(logic.SEARCH, reason='昵称数字', query='12345')),
+        ('dev select 1', logic.Request(logic.SELECT, index=1)),
+        ('dev 选择 2', logic.Request(logic.SELECT, index=2)),
     ],
 )
 def test_parse_commands(raw, expected):
@@ -65,10 +70,15 @@ def test_parse_commands(raw, expected):
     [
         '', 'dev', 'dev list extra', 'dev show 123', 'dev confirm now',
         'dev add', 'dev add 123', 'dev add 123  ', 'dev add 0 x',
-        'dev add 01 x', 'dev add 2147483648 x', 'dev add abc x',
+        'dev add 01 x', 'dev add 2147483648 x',
         'dev add -1 x', 'dev add 123 ' + 'x' * 201, 'dev add 123 a\x00b',
         'dev add 123 a\nb', 'dev add 123 a\rb', 'dev add 123 a\tb',
         'dev add 123 a\u2028b', 'dev add 123 a\u0085b',
+        'dev add "" x', 'dev add "unterminated 原因', 'dev add "a b"x 原因',
+        'dev add "' + 'x' * 65 + '" 原因', 'dev add abc',
+        'dev remove abc x', 'dev remove "123" x',
+        'dev select', 'dev select 0', 'dev select 01', 'dev select abc',
+        'dev select 1 2', 'dev select 1000',
         'list', 'other dev list', 'dev unknown 123 x', 'dev 添加 123',
     ],
 )
@@ -103,8 +113,17 @@ def test_build_runner_argv():
     assert logic.build_runner_argv('/usr/bin/python3', runner, logic.Request(logic.LIST)) == [
         '/usr/bin/python3', '-I', runner, 'list',
     ]
+    assert logic.build_runner_argv(
+        '/usr/bin/python3', runner, logic.Request(logic.SEARCH, reason='调节', query='三坑')
+    ) == ['/usr/bin/python3', '-I', runner, 'search', '三坑']
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.SEARCH, query=' '))
     with pytest.raises(ValueError):
         logic.build_runner_argv('py', runner, logic.Request(logic.LIST, 123, 'x'))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LIST, query='x'))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LIST, index=1))
     request = logic.Request(logic.GRANT, 123, '客户端联调; $(id)')
     assert logic.build_runner_argv('py', runner, request, key='qqbot-grant-1') == [
         'py', '-I', runner, 'grant', '123', '客户端联调; $(id)', 'qqbot-grant-1',
@@ -148,6 +167,51 @@ def test_parse_runner_output_list_ok_and_failures():
     crashed = logic.parse_runner_output('list', 7, '', 'Traceback...')
     assert not crashed.ok and crashed.error == '运维命令执行失败（退出码 7）'
     assert 'Traceback' not in crashed.error and crashed.uncertain is False
+
+
+SEARCH_DATA = {
+    'ok': True,
+    'items': [
+        {
+            'user_id': 201,
+            'nickname': '-vVv-三坑地产-夜殇大宝贝',
+            'character_name': '夜殇',
+            'eligible': True,
+            'already_tester': False,
+        },
+        {
+            'user_id': 202,
+            'nickname': '-vVv-三坑地产-二号',
+            'character_name': '二号',
+            'eligible': False,
+            'already_tester': True,
+        },
+    ],
+    'total': 2,
+    'truncated': False,
+    'gate_enabled': True,
+}
+
+
+def test_parse_runner_output_search_validation():
+    ok = logic.parse_runner_output('search', 0, json.dumps(SEARCH_DATA), '')
+    assert ok.ok and ok.data == SEARCH_DATA and ok.uncertain is False
+    for bad in (
+        dict(SEARCH_DATA, items='x'),
+        dict(SEARCH_DATA, total=1),
+        dict(SEARCH_DATA, truncated=True),
+        dict(SEARCH_DATA, truncated='no'),
+        dict(SEARCH_DATA, items=[dict(SEARCH_DATA['items'][0]), dict(SEARCH_DATA['items'][0])]),
+        dict(SEARCH_DATA, items=[dict(SEARCH_DATA['items'][0], user_id=True)]),
+        dict(SEARCH_DATA, items=[dict(SEARCH_DATA['items'][0], eligible='yes')]),
+        dict(SEARCH_DATA, items=[dict(SEARCH_DATA['items'][0], nickname='a\nb')]),
+    ):
+        result = logic.parse_runner_output('search', 0, json.dumps(bad), '')
+        assert not result.ok and result.uncertain is False
+    failed = logic.parse_runner_output(
+        'search', 1, json.dumps({'ok': False, 'error': '连接失败'}), ''
+    )
+    assert not failed.ok and failed.error == '连接失败' and failed.uncertain is False
 
 
 def test_parse_runner_output_mutation_ok_superseded_and_failures():
@@ -287,6 +351,52 @@ def test_format_list_and_mutations():
     assert '600 秒内' in uncertain and '复用原操作键 qqbot-grant-x' in uncertain
 
 
+def test_format_search_and_selection_text():
+    result = logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA)
+    text = logic.format_search_result(result, '三坑', '客户端联调')
+    assert '匹配「三坑」的候选账号（共 2 个，显示前 2 个）' in text
+    assert '1. -vVv-三坑地产-夜殇大宝贝（角色名：夜殇） · 用户 ID=201' in text
+    assert '2. -vVv-三坑地产-二号（角色名：二号） · 用户 ID=202' in text
+    assert '已在名单' in text and 'EIMS 未准入' in text
+    assert '.ops dev select <序号>' in text and '客户端联调' in text
+    truncated = logic.format_search_result(
+        logic.RunResult(ok=True, action=logic.SEARCH,
+                        data=dict(SEARCH_DATA, total=25, truncated=True)),
+        '三坑', '联调',
+    )
+    assert '仅显示前 2 个' in truncated
+    empty = logic.format_search_result(
+        logic.RunResult(ok=True, action=logic.SEARCH,
+                        data=dict(SEARCH_DATA, items=[], total=0)),
+        '无此人', '联调',
+    )
+    assert empty == '未找到昵称包含「无此人」的 YBBubble 账号，请更换关键字。'
+    failed = logic.format_search_result(
+        logic.RunResult(ok=False, action=logic.SEARCH, error='连接失败'), 'x', 'y'
+    )
+    assert failed == '查询失败：连接失败'
+    preview = logic.preview_text(logic.Request(logic.GRANT, 201, '联调'), '-vVv-三坑')
+    assert '用户 ID=201（昵称：-vVv-三坑）' in preview
+
+
+def test_pending_selections_ttl_restore_discard_and_isolation():
+    now = [100.0]
+    pending = logic.PendingSelections(ttl=60, clock=lambda: now[0])
+    selection = logic.SearchSelection('三坑', '联调', (SEARCH_DATA['items'][0],))
+    pending.put((123456789, '1'), selection)
+    pending.put((123456789, '2'), selection)
+    assert pending.take((123456789, '1')) == selection
+    assert pending.take((123456789, '1')) is None
+    assert pending.take((123456789, '999')) is None
+    pending.restore((123456789, '1'), selection)
+    assert pending.take((123456789, '1')) == selection
+    now[0] += 61
+    assert pending.take((123456789, '2')) is None
+    pending.put((123456789, '3'), selection)
+    pending.discard((123456789, '3'))
+    assert pending.take((123456789, '3')) is None
+
+
 def test_preview_text():
     grant = logic.preview_text(logic.Request(logic.GRANT, 123, '联调'))
     assert '即将添加测试账号' in grant and '用户 ID=123' in grant and '60 秒' in grant
@@ -312,8 +422,20 @@ def test_audit_record_and_append(tmp_path):
     assert record['action'] == logic.GRANT
     assert record['user_id'] == 123 and record['reason'] == '联调'
     assert record['key'] == 'qqbot-grant-1'
+    assert record['query'] is None
     assert record['result']['operation_id'] == 'op-1'
     assert record['result']['items'] == [123]
+
+    search_request = logic.Request(logic.SEARCH, reason='联调', query='三坑')
+    search_record = logic.audit_record(
+        operator, 123456789, 'search', ok=True,
+        request=search_request,
+        result=logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA),
+    )
+    assert search_record['action'] == 'search' and search_record['query'] == '三坑'
+    assert search_record['user_id'] is None and search_record['result'] == {
+        'total': 2, 'truncated': False, 'gate_enabled': True,
+    }
 
     target = tmp_path / 'audit' / 'ops.jsonl'
     logic.write_audit(record, target)

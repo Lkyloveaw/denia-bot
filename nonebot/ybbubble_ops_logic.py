@@ -5,11 +5,14 @@
 
 runner 契约（管理员放在仓库外、不可由提交者控制的位置）：
 - 调用：``<python> -I <runner> list``
+        ``<python> -I <runner> search <昵称关键字>``
         ``<python> -I <runner> grant <用户 ID> <原因> <幂等键>``
         ``<python> -I <runner> revoke <用户 ID> <原因> <幂等键>``
 - 退出 0 并向 stdout 输出一个 JSON 对象：
   - ``{"ok": true, ...}``：list 返回 ``items``（升序去重整数列表）与 ``revision``
-    （非负整数），可选 ``gate_enabled``（bool）；grant/revoke 另返回
+    （非负整数），可选 ``gate_enabled``（bool）；search 返回 ``items``（候选账号列表，
+    每项含 ``user_id``、``nickname``、``character_name``、``eligible``、``already_tester``）、
+    ``total``（非负整数）、``truncated``（bool），可选 ``gate_enabled``；grant/revoke 另返回
     ``written_revision``、``superseded``（bool）、``operation_id``（非空字符串）、
     ``revoked_sessions``、``revoked_tickets``。
   - ``{"ok": false, "error": "...", "uncertain": true|false}``：失败；``uncertain``
@@ -32,22 +35,30 @@ from pathlib import Path
 
 MAX_USER_ID = 2_147_483_647
 MAX_REASON_LENGTH = 200
+MAX_SEARCH_QUERY = 64
+MAX_SEARCH_RESULTS = 20
 CONFIRM_TTL_SECONDS = 60
 RETRY_TTL_SECONDS = 600
 DEFAULT_TIMEOUT = 120
 LIST = 'list'
+SEARCH = 'search'
 GRANT = 'grant'
 REVOKE = 'revoke'
 CONFIRM = 'confirm'
+SELECT = 'select'
 AUDIT_PATH = Path(__file__).resolve().parent / 'data' / 'ybbubble_ops_audit.jsonl'
 
 USAGE = (
-    '用法：.ops dev list | .ops dev add <用户 ID> <原因> | '
-    '.ops dev remove <用户 ID> <原因> | .ops dev confirm'
+    '用法：.ops dev list | .ops dev add <用户 ID|昵称> <原因> | '
+    '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm'
     '（仅限指定群；添加/移除需二次确认）'
 )
 BUSY_TEXT = '已有 Ybbubble-Ops 操作正在执行，请稍后再试。'
 CONFIRM_EXPIRED_TEXT = '没有待确认的操作，或确认已超时（60 秒）。请重新发送 .ops dev add/remove 命令。'
+SELECTION_EXPIRED_TEXT = (
+    '没有待选择的搜索结果，或选择已超时（60 秒）。'
+    '请重新发送 .ops dev add <昵称> <原因> 搜索。'
+)
 
 _KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 # 控制字符与 Unicode 行分隔符：拒绝进入 reason，展示字段替换为空格，避免伪造行/污染 JSONL。
@@ -57,6 +68,7 @@ _LIST_WORDS = frozenset({'list', 'show', 'ls', '查看', '列表', '名单'})
 _ADD_WORDS = frozenset({'add', 'grant', '添加', '加入'})
 _REMOVE_WORDS = frozenset({'remove', 'revoke', 'del', 'delete', '移除', '删除', '撤销'})
 _CONFIRM_WORDS = frozenset({'confirm', 'ok', '确认'})
+_SELECT_WORDS = frozenset({'select', 'pick', 'choose', '选择', '选'})
 
 
 @dataclass(frozen=True)
@@ -64,6 +76,8 @@ class Request:
     action: str
     user_id: int | None = None
     reason: str = ''
+    query: str = ''
+    index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +103,13 @@ class RunResult:
 class PendingOperation:
     request: Request
     key: str | None = None
+
+
+@dataclass(frozen=True)
+class SearchSelection:
+    query: str
+    reason: str
+    candidates: tuple[dict, ...]
 
 
 def utc_now() -> str:
@@ -121,12 +142,51 @@ def normalize_reason(value: str) -> str | None:
     return reason
 
 
+def normalize_search_query(value: str) -> str | None:
+    if not isinstance(value, str):
+        return None
+    query = value.strip()
+    if not 1 <= len(query) <= MAX_SEARCH_QUERY or _CONTROL_RE.search(query):
+        return None
+    return query
+
+
+def parse_selection_index(value: str) -> int | None:
+    text = (value or '').strip()
+    if not re.fullmatch(r'[1-9][0-9]{0,2}', text):
+        return None
+    return int(text)
+
+
+def _split_target_reason(rest: str) -> tuple[str, str, bool] | None:
+    """Split `<目标> <原因>`; quoted targets may contain spaces."""
+    text = (rest or '').strip()
+    if not text:
+        return None
+    if text[0] in ('"', "'"):
+        quote = text[0]
+        end = text.find(quote, 1)
+        if end == -1:
+            return None
+        target = text[1:end]
+        remainder = text[end + 1:]
+        if remainder and not remainder[0].isspace():
+            return None
+        reason = normalize_reason(remainder)
+        return (target, reason, True) if reason is not None else None
+    parts = text.split(None, 1)
+    if len(parts) != 2:
+        return None
+    reason = normalize_reason(parts[1])
+    return (parts[0], reason, False) if reason is not None else None
+
+
 def parse_command(raw: str) -> Request | None:
-    """解析 `.ops` 后面的文本：`dev list|add|remove|confirm` 及中文别名。"""
+    """解析 `.ops` 后面的文本：`dev list|add|select|remove|confirm` 及中文别名。"""
     text = (raw or '').strip()
     if not text:
         return None
-    parts = text.split(None, 3)
+    parts = text.split(None, 2)
     if len(parts) < 2 or _word(parts[0]) != 'dev':
         return None
     verb = _word(parts[1])
@@ -134,14 +194,31 @@ def parse_command(raw: str) -> Request | None:
         return Request(CONFIRM) if len(parts) == 2 else None
     if verb in _LIST_WORDS:
         return Request(LIST) if len(parts) == 2 else None
+    if verb in _SELECT_WORDS:
+        if len(parts) != 3:
+            return None
+        index = parse_selection_index(parts[2])
+        return Request(SELECT, index=index) if index is not None else None
     if verb in _ADD_WORDS or verb in _REMOVE_WORDS:
-        if len(parts) != 4:
+        if len(parts) != 3:
             return None
-        user_id = parse_user_id(parts[2])
-        reason = normalize_reason(parts[3])
-        if user_id is None or reason is None:
+        split = _split_target_reason(parts[2])
+        if split is None:
             return None
-        return Request(GRANT if verb in _ADD_WORDS else REVOKE, user_id, reason)
+        target, reason, quoted = split
+        if verb in _REMOVE_WORDS:
+            if quoted:
+                return None
+            user_id = parse_user_id(target)
+            return Request(REVOKE, user_id, reason) if user_id is not None else None
+        if quoted:
+            query = normalize_search_query(target)
+            return Request(SEARCH, reason=reason, query=query) if query is not None else None
+        if re.fullmatch(r'[+-]?[0-9]+', target):
+            user_id = parse_user_id(target)
+            return Request(GRANT, user_id, reason) if user_id is not None else None
+        query = normalize_search_query(target)
+        return Request(SEARCH, reason=reason, query=query) if query is not None else None
     return None
 
 
@@ -179,9 +256,17 @@ def build_runner_argv(
     """拼出唯一的、不经过 shell 的参数数组；不合法输入抛 ValueError。"""
     argv = [python or sys.executable, '-I', str(runner)]
     if request.action == LIST:
-        if request.user_id is not None or request.reason:
+        if request.user_id is not None or request.reason or request.query or request.index is not None:
             raise ValueError('list request takes no target')
         argv.append('list')
+        return argv
+    if request.action == SEARCH:
+        if request.user_id is not None or request.index is not None:
+            raise ValueError('search request takes a query only')
+        query = normalize_search_query(request.query)
+        if query is None:
+            raise ValueError('invalid search query')
+        argv.extend(('search', query))
         return argv
     if request.action in (GRANT, REVOKE):
         if request.user_id is None or not 1 <= request.user_id <= MAX_USER_ID:
@@ -226,6 +311,41 @@ def valid_list_result(data: object) -> bool:
     return _valid_base(data)
 
 
+def _valid_candidate(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    uid = item.get('user_id')
+    nickname = item.get('nickname')
+    character_name = item.get('character_name')
+    return (
+        type(uid) is int and 1 <= uid <= MAX_USER_ID
+        and isinstance(nickname, str) and len(nickname) <= 192
+        and not _CONTROL_RE.search(nickname)
+        and isinstance(character_name, str) and len(character_name) <= 128
+        and not _CONTROL_RE.search(character_name)
+        and type(item.get('eligible')) is bool
+        and type(item.get('already_tester')) is bool
+    )
+
+
+def valid_search_result(data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    items = data.get('items')
+    total = data.get('total')
+    truncated = data.get('truncated')
+    gate = data.get('gate_enabled')
+    return (
+        isinstance(items, list)
+        and len(items) <= MAX_SEARCH_RESULTS
+        and all(_valid_candidate(item) for item in items)
+        and len({item['user_id'] for item in items}) == len(items)
+        and type(total) is int and total >= len(items)
+        and type(truncated) is bool and truncated == (total > len(items))
+        and (gate is None or type(gate) is bool)
+    )
+
+
 def valid_mutation_result(data: object) -> bool:
     return (
         _valid_base(data)
@@ -251,6 +371,8 @@ def parse_runner_output(action: str, returncode: int, stdout: str, stderr: str) 
     mutation = action in (GRANT, REVOKE)
     if type(data) is dict and data.get('ok') is True and returncode == 0:
         if action == LIST and valid_list_result(data):
+            return RunResult(ok=True, action=action, data=data, returncode=returncode)
+        if action == SEARCH and valid_search_result(data):
             return RunResult(ok=True, action=action, data=data, returncode=returncode)
         if mutation and valid_mutation_result(data):
             return RunResult(
@@ -336,6 +458,40 @@ def format_list_result(result: RunResult) -> str:
     return '\n'.join(lines)
 
 
+def format_search_result(result: RunResult, query: str, reason: str) -> str:
+    if not result.ok:
+        return _failure('查询失败', result.error)
+    data = result.data or {}
+    items = data.get('items') if isinstance(data.get('items'), list) else []
+    if not items:
+        return f'未找到昵称包含「{query}」的 YBBubble 账号，请更换关键字。'
+    total = data.get('total', len(items))
+    lines = [f'匹配「{query}」的候选账号（共 {total} 个，显示前 {len(items)} 个）：']
+    for index, item in enumerate(items, 1):
+        nickname = clean_display(item.get('nickname'), 192) or '（无昵称）'
+        character_name = clean_display(item.get('character_name'), 128)
+        line = f'{index}. {nickname}'
+        if character_name and character_name != nickname:
+            line += f'（角色名：{character_name}）'
+        line += f' · 用户 ID={item.get("user_id")}'
+        tags = []
+        if item.get('already_tester'):
+            tags.append('已在名单')
+        if item.get('eligible') is False:
+            tags.append('EIMS 未准入')
+        if tags:
+            line += ' [' + '，'.join(tags) + ']'
+        lines.append(line)
+    if data.get('truncated'):
+        lines.append(f'仅显示前 {len(items)} 个，请补充更精确的昵称关键字。')
+    lines.append(
+        f'请在 {CONFIRM_TTL_SECONDS} 秒内由同一操作人发送 .ops dev select <序号> 选择目标'
+        f'（添加原因：{reason}）。'
+    )
+    lines.extend(_gate_hint(data))
+    return '\n'.join(lines)
+
+
 def _gate_hint(data: dict) -> list[str]:
     if data.get('gate_enabled') is False:
         return ['提示：当前全局开关未开启，加入名单后可能仍无法使用。']
@@ -385,13 +541,17 @@ def format_mutation_result(request: Request, result: RunResult, key: str = '') -
     return '\n'.join(lines)
 
 
-def preview_text(request: Request) -> str:
+def preview_text(request: Request, nickname: str = '') -> str:
     if request.action not in (GRANT, REVOKE):
         raise ValueError('preview only applies to grant/revoke')
     verb = '添加' if request.action == GRANT else '移除'
+    target = f'用户 ID={request.user_id}'
+    display = clean_display(nickname, 192)
+    if display:
+        target += f'（昵称：{display}）'
     extra = '；移除会同步撤销该账号正在使用的活动会话与票据' if request.action == REVOKE else ''
     return (
-        f'即将{verb}测试账号：用户 ID={request.user_id}，原因：{request.reason}{extra}。\n'
+        f'即将{verb}测试账号：{target}，原因：{request.reason}{extra}。\n'
         f'请在 {CONFIRM_TTL_SECONDS} 秒内由同一操作人发送 .ops dev confirm 确认；超时需重新发起。'
     )
 
@@ -411,11 +571,14 @@ def audit_record(
     data = result.data if result is not None and isinstance(result.data, dict) else {}
     summary = None
     if data:
-        fields = (
-            'revision', 'written_revision', 'superseded',
-            'revoked_sessions', 'revoked_tickets', 'operation_id',
-            'items', 'gate_enabled',
-        )
+        if action == SEARCH:
+            fields = ('total', 'truncated', 'gate_enabled')
+        else:
+            fields = (
+                'revision', 'written_revision', 'superseded',
+                'revoked_sessions', 'revoked_tickets', 'operation_id',
+                'items', 'gate_enabled',
+            )
         summary = {name: data[name] for name in fields if name in data}
     mutable = request is not None and request.action in (GRANT, REVOKE)
     return {
@@ -428,6 +591,7 @@ def audit_record(
         'action': action,
         'user_id': request.user_id if mutable else None,
         'reason': request.reason if mutable else None,
+        'query': request.query if request is not None and request.query else None,
         'key': key,
         'ok': None if ok is None else bool(ok),
         'error': error or '',
@@ -491,6 +655,38 @@ class PendingConfirms:
         self._prune()
         ttl = self._retry_ttl if retry else self._ttl
         self._items[key] = (self._clock() + ttl, operation)
+
+    def _prune(self) -> None:
+        now = self._clock()
+        for key in [k for k, (expires, _) in self._items.items() if expires < now]:
+            self._items.pop(key, None)
+
+
+class PendingSelections:
+    """同群同操作人限时的昵称搜索结果选择；超时后需重新搜索。"""
+
+    def __init__(self, ttl: int = CONFIRM_TTL_SECONDS, clock=time.monotonic):
+        self._ttl = ttl
+        self._clock = clock
+        self._items: dict[tuple[int, str], tuple[float, SearchSelection]] = {}
+
+    def put(self, key: tuple[int, str], selection: SearchSelection) -> None:
+        self._prune()
+        self._items[key] = (self._clock() + self._ttl, selection)
+
+    def take(self, key: tuple[int, str]) -> SearchSelection | None:
+        item = self._items.pop(key, None)
+        if item is None:
+            return None
+        expires, selection = item
+        return selection if self._clock() <= expires else None
+
+    def restore(self, key: tuple[int, str], selection: SearchSelection) -> None:
+        self._prune()
+        self._items[key] = (self._clock() + self._ttl, selection)
+
+    def discard(self, key: tuple[int, str]) -> None:
+        self._items.pop(key, None)
 
     def _prune(self) -> None:
         now = self._clock()
