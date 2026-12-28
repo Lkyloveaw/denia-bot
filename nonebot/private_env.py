@@ -30,11 +30,11 @@ def _unquote(value: str) -> str:
     return value
 
 
-def _read_key(path: Path, key: str) -> str:
+def _read_key_optional(path: Path, key: str) -> str | None:
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return ""
+        return None
     for line in lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or "=" not in stripped:
@@ -42,10 +42,31 @@ def _read_key(path: Path, key: str) -> str:
         name, value = stripped.split("=", 1)
         if name.strip() == key:
             return _unquote(value)
-    return ""
+    return None
+
+
+def _read_key(path: Path, key: str) -> str:
+    value = _read_key_optional(path, key)
+    return value if value is not None else ""
+
+
+def get_private_optional(key: str, default: str | None = None) -> str | None:
+    """Like :func:`get_private`, but keeps an explicit empty value as ``""``.
+
+    Returns ``None`` (or ``default``) only when the key is absent everywhere.
+    Used by features where an empty value has meaning, e.g. disabling @s.
+    """
+    if key in os.environ:
+        return os.environ.get(key, "").strip()
+    for path in ENV_CANDIDATES:
+        value = _read_key_optional(path, key)
+        if value is not None:
+            return value.strip()
+    return default
 
 
 def get_private(key: str, default: str = "") -> str:
+    """Existing behavior: an empty high-priority value falls through to lower sources."""
     value = os.environ.get(key, "").strip()
     if value:
         return value

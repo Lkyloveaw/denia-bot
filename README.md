@@ -99,6 +99,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 | `media_parser` | 多平台链接解析（在 AstrBot 原插件基础上适配到 NoneBot2） |
 | `bilibili` | B站动态订阅：按会话订阅 UP 主动态并推送卡片（仅主人增删）、关键词搜索；逻辑在 `nonebot/bilibili/`，面板展示订阅与投递状态并可增删接收目标。详见 `docs/OPERATIONS.md` §8.10 |
 | `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单查询与增删（二次确认，本地审计记录操作人 QQ id 与昵称） |
+| `grafana_alert` | Grafana 告警轮询：后台轮询 Grafana Alertmanager 当前告警，推送到配置的 QQ 群，支持 4 小时重复提醒与恢复通知（详见 `docs/OPERATIONS.md` §8.13） |
 
 管理面板：`nonebot/dashboard.py`（FastAPI + 单页 HTML），提供群话题、天气推送、主人设置、B站动态接收目标等管理接口。
 侧栏优先显示 Bot 基本设置、表情包、用户记忆、群聊话题和服务器状态。在「Bot 基本设置」内切换基本信息、人格模板、模型设置、主人识别、超级管理员和 Token 消耗；`/#persona` 等原有链接仍可直达，前进、后退不重新加载页面。首次启动完成管理员密码设置后，面板会自动进入「Bot 基本设置」并显示分步引导（第 1/5 步至第 5/5 步），用「上一步 / 下一步」依次完成 Bot 名称、人格模板、模型设置、主人识别和超级管理员。
@@ -157,6 +158,18 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 插件以参数数组调用 runner（`python -I <runner> list`、`python -I <runner> search <昵称>` 或 `python -I <runner> grant|revoke <用户 ID> <原因> <幂等键>`），不经过 shell；runner 与允许群号只来自部署机配置。runner 契约（入参与输出 JSON 字段）见 `nonebot/ybbubble_ops_logic.py` 顶部说明。匿名消息和占位账号 `80000000` 会被拒绝，无法确认真实操作人。若提交结果未知（runner 报告 `uncertain`、非法输出或超时），待确认状态会保留 600 秒：同一操作人在期限内再次发送 `.ops dev confirm` 会复用**原操作键和原参数**重试；先用 `.ops dev list` 核对名单。明确拒绝或成功后待确认状态清除。
 
 每次实际查询、搜索、添加、移除都会追加写入 `nonebot/data/ybbubble_ops_audit.jsonl`（权限强制 `0600`，随数据目录一并备份），包含时间、阶段（`intent` / `result`）、群号、操作人 QQ id、昵称、群名片、操作、目标用户 ID、原因、搜索关键字（`query`）、幂等键、结果与错误；添加/移除在调用 runner **之前**先写入 `intent` 记录，写入失败则不执行变更，随后追加 `result` 记录。同时写入机器人日志（`[ybbubble_ops]` 前缀）；runner 原始 stderr 只进本地日志，群里只展示 runner 返回的错误。JSONL 会对 Unicode 行分隔符转义，保证一条记录一行。
+
+## Grafana 告警 QQ 通知
+
+自研插件 `grafana_alert` 在机器人进程内后台轮询 Grafana Alertmanager v2 接口，把当前 firing 的告警与恢复通知通过 OneBot `send_group_msg` 以纯文本（消息开头按配置生成 OneBot `at` 段）发送到指定 QQ 群。默认请求 `GET {GRAFANA_ALERT_URL}/api/alertmanager/grafana/api/v2/alerts?active=true&silenced=false&inhibited=false`，不要求 Grafana 反向访问机器人。
+
+- 启用前必须在部署机配置实际 Grafana 地址、只读 Token 和目标群号：`GRAFANA_ALERT_URL`、`GRAFANA_ALERT_TOKEN`、`GRAFANA_ALERT_GROUP_ID`；代码默认值留空，缺失时插件安全 no-op。仓库内示例只使用占位/合成值（如 `https://grafana.example:3000`、`10000001`），真实值只写入部署机 `local/bot.env`（优先）或 `nonebot/.env`。
+- 同一条告警（按 `fingerprint` 识别，缺失时用 alertname + 排序后的 labels 计算）首次 firing 通知一次；默认 4 小时后仍未恢复再次提醒，可用 `GRAFANA_ALERT_REPEAT_SECONDS` 调整；没有夜间静默，不 @全体。`GRAFANA_ALERT_AT_QQS` 默认空（不 @），需要时填写逗号分隔的 QQ 号，例如 `10000001,10000002`。
+- 只有连续 2 次**成功**轮询都看不到该告警才判定恢复并发送一次 `[resolved]`；网络错误、HTTP 非 2xx、响应不是合法 JSON 时不会推进恢复计数。恢复后再次 firing 会重新通知。已恢复状态条目保留 7 天后清理，状态最多保留 500 条告警。
+- 发送失败的通知保留在状态文件中，下一轮继续重试；状态文件默认 `nonebot/data/grafana_alert_state.json`（权限 0600、原子写），重启时读取以避免重复轰炸。OneBot 回执超时等“已送出但未确认”的极端情况可能让同一通知在下轮重发一次，属于可接受的至少一次投递取舍。
+- 轮询间隔默认 30 秒、重复间隔默认 14400 秒，均最小 1 秒；非数值、NaN、inf 或 ≤0 会回退默认值。非回环地址的 Grafana 必须使用 `https://`（`http://` 仅允许本机回环地址）；`GRAFANA_ALERT_CA_FILE` 仅用于自签/私有 CA，证书校验始终开启，不要关闭。
+- Grafana 侧建议创建只读 **Service Account**（Viewer 角色）的 Token 填入 `GRAFANA_ALERT_TOKEN`；用 `curl -H "Authorization: Bearer $GRAFANA_ALERT_TOKEN" ...` 先确认只读 Token 能访问告警接口。完整变量表见 `nonebot/.env.example` 与 `docs/OPERATIONS.md` §8.13。
+- 本地/CI 验证：`cd nonebot && python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plugin.py -q`。端到端验证时用一个临时状态文件与测试群/测试 Grafana 地址，在管理面板启用「Grafana 告警通知」插件后重启机器人，观察 `[grafana_alert]` 日志与群消息；不要在生产群反复触发测试告警。仓库不包含任何真实 token、IP、群号或 QQ 号。
 
 ## 外部插件：gsuid_core
 
