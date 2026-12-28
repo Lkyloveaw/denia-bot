@@ -627,6 +627,68 @@ npm run test:e2e            # Playwright 1440/1024/390
 - 13 套主题全部保留（含可选 WinUI 云母）；每套一个 `nonebot/web/src/design/skins/<id>.css`，必须包含 `[data-skin]` 与 `[data-skin][data-theme="dark"]` 的完整 token。
 - 构建后必须提交 `dist` 与 `contract.json`；CI 用 `git diff --exit-code` 阻断漂移。
 
+## 8.13 Grafana 告警 QQ 通知
+
+插件 `grafana_alert` 在机器人进程内后台轮询 Grafana Alertmanager API 的当前 active alerts，发现 firing 或恢复后通过 OneBot `send_group_msg` 发到配置的 QQ 群。方案为拉模式：不需要 Grafana 回调机器人，也不需要在 Grafana 配置 webhook。
+
+**接口与请求**：默认定时请求 `GET {GRAFANA_ALERT_URL}/api/alertmanager/grafana/api/v2/alerts?active=true&silenced=false&inhibited=false`，请求头 `Authorization: Bearer <GRAFANA_ALERT_TOKEN>`；代码兼容返回 JSON 数组，也兼容 `{"alerts": [...]}` / `{"data": [...]}` 包装。HTTP 非 2xx、超时、非 JSON 或结构异常都按失败处理，不会当作「当前没有告警」。`GRAFANA_ALERT_URL` 填 Grafana 根地址即可（可带子路径，例如占位地址 `https://grafana.example:3000`）；如果误填含 `/d/` 等前端路径会被截掉；也可直接填完整 `/api/alertmanager/.../api/v2/alerts` 端点。非回环地址只允许 `https://`，`http://` 仅允许本机回环地址（如 `127.0.0.1` / `localhost`）。
+
+**配置**（全部可放 `local/bot.env` 或 `nonebot/.env`，前者优先；改完重启机器人；仓库示例只用占位/合成值，真实值只在部署机本地文件）：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `GRAFANA_ALERT_ENABLED` | `false` | 设为 `true`/`1`/`yes`/`on` 才启动后台任务；未启用、缺 token 或 URL、群号非法或 URL 非法时安全 no-op |
+| `GRAFANA_ALERT_URL` | 空（启用时必填） | Grafana 根地址；示例 `https://grafana.example:3000`；非回环地址须 HTTPS，不能包含账号密码 |
+| `GRAFANA_ALERT_TOKEN` | 空（启用时必填） | Grafana 只读 Service Account Token；日志和消息不输出，错误文本会脱敏 |
+| `GRAFANA_ALERT_CA_FILE` | 空 | 可选，自签/私有 CA 的 PEM 文件；配置且文件存在时用于 TLS 校验，否则使用系统 CA。始终开启证书校验，不支持关闭 |
+| `GRAFANA_ALERT_GROUP_ID` | 空（启用时必填） | 目标 QQ 群号；只使用本配置值，非法/空则 no-op；示例 `10000001` |
+| `GRAFANA_ALERT_AT_QQS` | 空（不 @） | 消息开头 @ 的 QQ 号，逗号分隔；显式留空表示不 @，非数字（如 `all`）自动忽略；示例 `10000001,10000002` |
+| `GRAFANA_ALERT_POLL_SECONDS` | `30` | 轮询间隔（秒），最小 1；NaN/inf/非数值/≤0 回退默认 |
+| `GRAFANA_ALERT_REPEAT_SECONDS` | `14400` | 同一告警重复提醒间隔（秒，4 小时），最小 1；0/NaN/inf/非数值回退默认（不支持设为 0 关闭，需按间隔提醒） |
+| `GRAFANA_ALERT_STATE_FILE` | `nonebot/data/grafana_alert_state.json` | 状态文件；相对路径按仓库根解析，权限强制 0600、临时文件 + `os.replace` 原子写；已恢复条目保留 7 天后清理，状态最多 500 条告警 |
+
+**Grafana 只读 Service Account Token**：
+
+1. 用 Grafana 管理员进入 **Administration → Users and access → Service accounts**，新建 Service account（角色选 **Viewer**，只读），再为它 **Add service account token**；复制 `glsa_...`。不要把 token 贴进仓库、Issue 或聊天记录。
+2. 在部署机写入 `local/bot.env`（或 `nonebot/.env`），并确保文件权限收紧（如 `chmod 600 local/bot.env`）；下面均为占位/合成示例，部署时替换为实际值：
+
+```dotenv
+GRAFANA_ALERT_ENABLED=true
+GRAFANA_ALERT_URL=https://grafana.example:3000
+GRAFANA_ALERT_TOKEN=glsa_请替换成只读Token
+GRAFANA_ALERT_CA_FILE=/etc/qqbot/grafana-ca.pem
+GRAFANA_ALERT_GROUP_ID=10000001
+GRAFANA_ALERT_AT_QQS=10000001,10000002
+```
+
+3. 若 Grafana 证书由私有 CA/自签签发，把 CA PEM 复制到部署机（例如 `/etc/qqbot/grafana-ca.pem`，机器人运行用户可读）并设置 `GRAFANA_ALERT_CA_FILE`；代码不会关闭证书校验，路径不存在时会记警告并回退系统 CA（通常会校验失败而不是明文放行）。
+4. 确认部署机能访问 Grafana 3000 端口，并先用只读 Token 手工验证（不要把 token 写进 shell 历史/日志；示例域名/端口按实际替换）：
+
+```bash
+export GRAFANA_ALERT_TOKEN='glsa_...'
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $GRAFANA_ALERT_TOKEN" \
+  --cacert /etc/qqbot/grafana-ca.pem \
+  'https://grafana.example:3000/api/alertmanager/grafana/api/v2/alerts?active=true&silenced=false&inhibited=false'
+```
+
+**通知语义与状态**：
+
+- 消息为纯文本，开头按 `GRAFANA_ALERT_AT_QQS` 生成 OneBot `at` 消息段（默认空表示不 @），正文含 `[firing]` 或 `[resolved]`、severity、alertname、CST（Asia/Shanghai）时间、实例、摘要、详情和链接；总文本超过 1200 字会截断，不发送 Markdown，不 @全体。恢复消息带首次开始时间。
+- 同一 `fingerprint` 只发一次 firing；距上次成功通知超过 `GRAFANA_ALERT_REPEAT_SECONDS` 再发重复提醒；连续 2 次成功轮询都未出现才判定恢复并只发一次 `[resolved]`；轮询失败不推进恢复计数并将其恢复计数清零。恢复后再次 firing 重新走首次通知。
+- QQ 发送失败（没有在线 Bot、协议端报错、超时）时通知保留在 `pending` 队列，状态沿用上一轮，下一轮继续重试；成功后才记录已通知时间。投递为至少一次语义：OneBot 请求发出后若回执超时/连接中断而协议端实际已发送，下一轮重试可能让同一告警通知重复一次，这是为避免漏报而接受的取舍。
+- 状态文件保存每条告警的首次发现/最后成功通知时间、恢复时间和待发队列，启动时自动读取：重启不会对已通知告警重复轰炸，旧 firing 到间隔仍会提醒；已恢复状态条目保留 7 天后清理，状态最多保留 500 条告警；文件损坏或缺失会忽略并使用空状态。状态随 `nonebot/data/` 一起备份（权限 0600）。
+- 日志统一带 `[grafana_alert]` 前缀；token、请求头不会写入日志，异常文本中的 token 会替换为 `[redacted]`。
+
+**测试方式**：
+
+```bash
+cd nonebot
+python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plugin.py -q
+```
+
+本地/联调可用临时状态文件、测试群号和测试 Grafana 地址，在管理面板启用「Grafana 告警通知」插件后重启机器人；在 Grafana 建一条临时测试告警规则或触发测试通知，观察日志 `[grafana_alert] 已发送` 和群内消息，恢复后再确认 `[resolved]`。生产上线前先用 `curl` 核对接口与只读权限，排障时查看 `[grafana_alert] 拉取告警失败` / `发送失败` 日志和状态文件即可（不要打印 token）。
+
 ## 9. 上线前检查
 
 - [ ] 5099 / 6081 / 8080 全都只绑内网或 `127.0.0.1`，**不要对公网开**

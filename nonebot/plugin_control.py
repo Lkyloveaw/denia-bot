@@ -48,6 +48,8 @@ PLUGINS = (
      'description': '仅部署机配置的指定群可用的测试人员名单查询与增删（二次确认，本地审计）。', 'guide': False},
     {'id': 'statuscard', 'module': 'plugins.statuscard', 'label': '服务器状态卡',
      'description': '资源采样、状态卡、告警、日报和周报。', 'guide': True},
+    {'id': 'grafana_alert', 'module': 'plugins.grafana_alert', 'label': 'Grafana 告警通知',
+     'description': '轮询 Grafana 当前告警并推送到指定 QQ 群，支持重复提醒与恢复通知。', 'guide': False},
     {'id': 'bilibili', 'module': 'plugins.bilibili', 'label': 'B站动态订阅',
      'description': '按会话订阅 UP 主动态并推送卡片。', 'guide': True},
     {'id': 'disaster_warning', 'module': 'plugins.disaster_warning', 'label': '灾害预警',
