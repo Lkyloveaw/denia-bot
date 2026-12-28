@@ -202,7 +202,8 @@ def test_parse_runner_output_list_profiles_and_legacy_compatibility():
     assert logic.parse_runner_output(
         'list', 0, json.dumps(dict(LIST_DATA, dev_tester_profiles=None)), ''
     ).ok
-    for bad_profiles in (
+    # 昵称资料是可选展示扩展：缺失字段、别名、控制字符或单个坏项都不应让查询失效。
+    for tolerated in (
         'not-a-list',
         [PROFILE_123, dict(PROFILE_123)],
         [dict(PROFILE_123, eims_user_id=True)],
@@ -214,10 +215,33 @@ def test_parse_runner_output_list_profiles_and_legacy_compatibility():
         [dict(PROFILE_123, character_name='x' * 129)],
         [dict(PROFILE_123, character_name='a\x00b')],
         [dict(PROFILE_123, voice_name=123)],
+        [{'eims_user_id': 123, 'nickname': '别名'}],
     ):
-        bad = dict(LIST_DATA, dev_tester_profiles=bad_profiles)
-        result = logic.parse_runner_output('list', 0, json.dumps(bad), '')
-        assert not result.ok and result.uncertain is False, bad_profiles
+        result = logic.parse_runner_output(
+            'list', 0, json.dumps(dict(LIST_DATA, dev_tester_profiles=tolerated)), ''
+        )
+        assert result.ok and result.uncertain is False, tolerated
+
+
+def test_profile_normalization_missing_fields_aliases_and_control_chars():
+    assert logic._profile_from_mapping(
+        {'eims_user_id': 123, 'voice_name': 'a\nb'}
+    ) == logic.Profile(123, 'a b', '')
+    assert logic._profile_from_mapping(
+        {'user_id': 123, 'nickname': '别名'}
+    ) == logic.Profile(123, '别名', '')
+    assert logic._profile_from_mapping(
+        {'eims_user_id': 123, 'voice_name': '', 'character_name': '角色\t名'}
+    ) == logic.Profile(123, '', '角色 名')
+    assert logic._profile_from_mapping(
+        {'eims_user_id': 123, 'voice_name': 'x' * 193}
+    ) == logic.Profile(123, 'x' * 192, '')
+    assert logic._profile_from_mapping(
+        {'eims_user_id': 123, 'voice_name': 123, 'character_name': None}
+    ) == logic.Profile(123, '', '')
+    assert logic._profile_from_mapping({'eims_user_id': 0, 'voice_name': 'x'}) is None
+    assert logic._profile_from_mapping({'voice_name': 'x'}) is None
+    assert logic._profile_from_mapping('x') is None
 
 
 def test_parse_runner_output_lookup_success_aliases_and_failures():
@@ -249,13 +273,29 @@ def test_parse_runner_output_lookup_success_aliases_and_failures():
             123, PROFILE_123['voice_name'], PROFILE_123['character_name'],
         )
         assert logic.lookup_profile(result, 456) is None
+    minimal = logic.parse_runner_output(
+        'lookup', 0, json.dumps({
+            'ok': True,
+            'profile': {'eims_user_id': 123, 'voice_name': '仅昵称'},
+        }), '',
+    )
+    assert minimal.ok and logic.lookup_profile(minimal, 123) == logic.Profile(123, '仅昵称', '')
+    dirty = logic.parse_runner_output(
+        'lookup', 0, json.dumps({
+            'ok': True,
+            'profile': {
+                'user_id': 123,
+                'nickname': '换\n行',
+                'character_name': 'a\x00b',
+            },
+        }), '',
+    )
+    assert dirty.ok and logic.lookup_profile(dirty, 123) == logic.Profile(123, '换 行', 'a b')
     for bad in (
         {'ok': True},
         {'ok': True, 'profile': None},
-        {'ok': True, 'profile': {'eims_user_id': 123, 'voice_name': '仅昵称'}},
-        {'ok': True, 'profile': dict(PROFILE_123, eims_user_id=False)},
-        {'ok': True, 'profile': dict(PROFILE_123, voice_name='a\u2028b')},
-        {'ok': True, 'profile': dict(PROFILE_123, character_name='x' * 129)},
+        {'ok': True, 'profile': {'eims_user_id': False, 'voice_name': '仅昵称'}},
+        {'ok': True, 'profile': {'eims_user_id': 0, 'voice_name': '仅昵称'}},
         {'ok': False, 'error': '不支持 lookup', **PROFILE_123},
         {'ok': False, 'error': '旧 runner 不支持 lookup'},
     ):
@@ -346,16 +386,28 @@ def test_parse_runner_output_mutation_profiles_and_target_profile():
     assert logic.target_nickname(ok, 123, fallback='备用昵称') == PROFILE_123['voice_name']
     legacy = logic.parse_runner_output('revoke', 0, json.dumps(ACK), '')
     assert legacy.ok and logic.target_nickname(legacy, 123, fallback='备用') == '备用'
-    for bad in (
+    # profiles/target_profile 是可选展示字段：缺失字段、别名、控制字符或坏项不应把成功变更判成 uncertain。
+    for tolerated in (
         dict(ACK, target_profile='x'),
         dict(ACK, target_profile=None, dev_tester_profiles='x'),
         dict(ACK, target_profile=dict(PROFILE_123, eims_user_id=0)),
         dict(ACK, target_profile=dict(PROFILE_123, voice_name='a\nb')),
         dict(ACK, dev_tester_profiles=[PROFILE_123, dict(PROFILE_123)]),
         dict(ACK, dev_tester_profiles=[{'eims_user_id': 123, 'voice_name': 'x'}]),
+        dict(ACK, target_profile={'user_id': 123, 'nickname': '别名'}),
+        dict(ACK, dev_tester_profiles=[{'user_id': 123, 'nickname': '别名'}]),
     ):
-        result = logic.parse_runner_output('grant', 0, json.dumps(bad), '')
-        assert not result.ok and result.uncertain is True, bad
+        result = logic.parse_runner_output('grant', 0, json.dumps(tolerated), '')
+        assert result.ok and result.uncertain is False, tolerated
+    dirty = dict(
+        ACK,
+        target_profile={'eims_user_id': 123, 'voice_name': '昵称\n一'},
+    )
+    cleaned = logic.parse_runner_output('grant', 0, json.dumps(dirty), '')
+    assert cleaned.ok and logic.target_nickname(cleaned, 123) == '昵称 一'
+    missing_char = dict(ACK, target_profile={'eims_user_id': 123, 'voice_name': '仅昵称'})
+    missing_result = logic.parse_runner_output('revoke', 0, json.dumps(missing_char), '')
+    assert missing_result.ok and logic.target_nickname(missing_result, 123) == '仅昵称'
 
 
 FAKE_OK = '''import json, sys
@@ -506,6 +558,18 @@ def test_format_list_result_profiles_and_fallbacks():
     )
     assert '1. （无昵称）（用户 ID=456）' in shown_empty
 
+    dirty_and_alias = dict(
+        LIST_DATA,
+        items=[123],
+        dev_tester_profiles=[
+            {'user_id': 123, 'nickname': '换\n行', 'character_name': '角色\x00'},
+        ],
+    )
+    shown_dirty = logic.format_list_result(
+        logic.RunResult(ok=True, action=logic.LIST, data=dirty_and_alias)
+    )
+    assert '1. 换 行（用户 ID=123）' in shown_dirty
+
     # 旧响应无 profiles 保持旧格式。
     legacy = logic.format_list_result(logic.RunResult(ok=True, action=logic.LIST, data=LIST_DATA))
     assert '测试人员名单（修订号 3）：123、456' in legacy
@@ -553,6 +617,19 @@ def test_format_mutation_result_profiles_and_fallbacks():
         nickname='',
     )
     assert '已添加测试账号：用户 ID=123' in mismatched
+
+    missing_char_and_dirty = dict(
+        ACK,
+        target_profile={'user_id': 123, 'nickname': '换\n行'},
+        dev_tester_profiles=[{'eims_user_id': 123, 'voice_name': '换\n行'}],
+    )
+    normalized = logic.format_mutation_result(
+        request,
+        logic.RunResult(ok=True, action=logic.GRANT, data=missing_char_and_dirty),
+        'k1',
+    )
+    assert '已添加测试账号：换 行（用户 ID=123）' in normalized
+    assert '当前名单：换 行（用户 ID=123）' in normalized
 
     superseded_data = dict(
         ACK,

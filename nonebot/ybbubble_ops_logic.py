@@ -149,29 +149,27 @@ def clean_display(value: object, limit: int = 200) -> str:
 
 
 def _profile_from_mapping(value: object) -> Profile | None:
-    """校验并规范化昵称资料；兼容 eims_user_id/user_id 与 voice_name/nickname 别名。"""
+    """规范化昵称资料；缺失 voice/character 回退空串，兼容别名并清洗控制字符。"""
     if not isinstance(value, dict):
         return None
     uid = value.get('eims_user_id')
     if uid is None:
         uid = value.get('user_id')
+    if type(uid) is not int or not 1 <= uid <= MAX_USER_ID:
+        return None
     voice_name = value.get('voice_name')
     if voice_name is None:
         voice_name = value.get('nickname')
     character_name = value.get('character_name')
-    if type(uid) is not int or not 1 <= uid <= MAX_USER_ID:
-        return None
-    if (
-        not isinstance(voice_name, str) or len(voice_name) > 192
-        or _CONTROL_RE.search(voice_name)
-    ):
-        return None
-    if (
-        not isinstance(character_name, str) or len(character_name) > 128
-        or _CONTROL_RE.search(character_name)
-    ):
-        return None
-    return Profile(uid, voice_name, character_name)
+    if not isinstance(voice_name, str):
+        voice_name = ''
+    if not isinstance(character_name, str):
+        character_name = ''
+    return Profile(
+        uid,
+        clean_display(voice_name, 192),
+        clean_display(character_name, 128),
+    )
 
 
 def profile_nickname(profile: Profile | None) -> str:
@@ -425,23 +423,8 @@ def _valid_base(data: object) -> bool:
     )
 
 
-def _valid_profiles(value: object) -> bool:
-    if not isinstance(value, list):
-        return False
-    profiles = [_profile_from_mapping(item) for item in value]
-    return (
-        all(profile is not None for profile in profiles)
-        and len({profile.user_id for profile in profiles if profile is not None}) == len(profiles)
-    )
-
-
-def _valid_optional_profiles(data: dict) -> bool:
-    value = data.get('dev_tester_profiles')
-    return value is None or _valid_profiles(value)
-
-
 def valid_list_result(data: object) -> bool:
-    return isinstance(data, dict) and _valid_base(data) and _valid_optional_profiles(data)
+    return isinstance(data, dict) and _valid_base(data)
 
 
 def _valid_candidate(item: object) -> bool:
@@ -483,11 +466,6 @@ def valid_mutation_result(data: object) -> bool:
     return (
         isinstance(data, dict)
         and _valid_base(data)
-        and _valid_optional_profiles(data)
-        and (
-            data.get('target_profile') is None
-            or _profile_from_mapping(data.get('target_profile')) is not None
-        )
         and isinstance(data.get('operation_id'), str)
         and bool(data['operation_id'].strip())
         and type(data.get('superseded')) is bool

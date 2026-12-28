@@ -135,16 +135,22 @@ async def _lookup_profile(user_id: int) -> logic.Profile | None:
     """预览前只读查询昵称；失败、超时、忙或旧 runner 不支持时静默降级。"""
     if _SLOT.locked():
         return None
-    request = logic.Request(logic.LOOKUP, user_id)
     try:
-        async with _SLOT:
-            result = await asyncio.to_thread(
-                logic.run_runner, _RUNNER, request, python=_PYTHON,
-                timeout=logic.LOOKUP_TIMEOUT,
-            )
+        # 锁忙时不等待：locked() 已先短路，wait_for 仅兜底极小竞态窗口。
+        await asyncio.wait_for(_SLOT.acquire(), timeout=0.05)
+    except (asyncio.TimeoutError, TimeoutError):
+        return None
+    try:
+        request = logic.Request(logic.LOOKUP, user_id)
+        result = await asyncio.to_thread(
+            logic.run_runner, _RUNNER, request, python=_PYTHON,
+            timeout=logic.LOOKUP_TIMEOUT,
+        )
     except Exception as exc:  # noqa: BLE001 - lookup 仅用于展示，绝不阻塞预览
         logger.warning(f'[ybbubble_ops] preview lookup 异常：{type(exc).__name__}')
         return None
+    finally:
+        _SLOT.release()
     return logic.lookup_profile(result, user_id)
 
 

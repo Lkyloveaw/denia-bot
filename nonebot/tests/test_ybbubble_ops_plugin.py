@@ -570,6 +570,45 @@ def test_preview_lookup_skipped_when_busy(env, monkeypatch):
     assert '即将添加测试账号：用户 ID=123' in reply(bot)
 
 
+def test_preview_lookup_releases_slot_after_exception(env):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner', side_effect=RuntimeError('boom')):
+        run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    assert not plugin._SLOT.locked()
+    assert '即将添加测试账号：用户 ID=123' in reply(bot)
+
+
+def test_confirm_tolerates_missing_and_dirty_profile_fields(env):
+    bot = AsyncMock()
+    lookup_result = logic.RunResult(
+        ok=True,
+        action=logic.LOOKUP,
+        data={
+            'ok': True,
+            'profile': {'user_id': 123, 'nickname': '换\n行'},
+        },
+    )
+    with patch.object(logic, 'run_runner', return_value=lookup_result):
+        run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    assert '用户 ID=123（昵称：换 行）' in reply(bot)
+
+    ack = dict(
+        ACK_BASE,
+        target_profile={'eims_user_id': 123, 'voice_name': '换\n行'},
+        dev_tester_profiles=[{'eims_user_id': 123, 'nickname': '换\n行'}],
+    )
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )):
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+    text = reply(bot)
+    assert '已添加测试账号：换 行（用户 ID=123）' in text
+    assert '当前名单：换 行（用户 ID=123）' in text
+    assert '结果未知' not in text
+    assert audit_lines(env.audit)[-1]['ok'] is True
+    assert audit_lines(env.audit)[-1]['nickname'] == '换 行'
+
+
 def test_search_select_character_fallback_and_confirm_nickname(env):
     bot = AsyncMock()
     search_data = dict(
