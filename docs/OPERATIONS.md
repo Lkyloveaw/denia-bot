@@ -689,6 +689,26 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
 
 本地/联调可用临时状态文件、测试群号和测试 Grafana 地址，在管理面板启用「Grafana 告警通知」插件后重启机器人；在 Grafana 建一条临时测试告警规则或触发测试通知，观察日志 `[grafana_alert] 已发送` 和群内消息，恢复后再确认 `[resolved]`。生产上线前先用 `curl` 核对接口与只读权限，排障时查看 `[grafana_alert] 拉取告警失败` / `发送失败` 日志和状态文件即可（不要打印 token）。
 
+## 8.14 Ybbubble-Ops 测试人员名单
+
+插件 `ybbubble_ops` 仅在 `QQBOT_OPS_ALLOWED_GROUP` 指定的单个群开放；配置与启用方式见 README「Ybbubble-Ops 运维插件」。仓库只保留占位/合成示例（如用户 ID `10000001`、昵称 `示例昵称`），真实群号与 runner 路径只在部署机本地 env。
+
+**输出与昵称显示**：
+
+- `.ops dev list`：runner 响应含 `dev_tester_profiles` 时按 `items` 每人一行显示 `YBB 昵称（用户 ID=10000001）`；昵称优先 `voice_name`，空则 `character_name`，再空显示 `（无昵称）`；某个 ID 缺 profile 时回退 `用户 ID=xxx`。旧 runner 无该字段时保持原格式 `测试人员名单（修订号 N）：10000001、10000002`。
+- `.ops dev add/remove <用户 ID> <原因>`：预览前调用只读 runner `lookup <用户 ID>` 查询昵称，预览显示 `用户 ID=10000001（昵称：示例昵称）`；lookup 失败、超时（15 秒）、忙或旧 runner 不支持时静默回退只显示用户 ID，不阻塞预览。
+- `.ops dev select <序号>`：预览沿用搜索结果里的候选 `nickname`，为空时回退 `character_name`，再空回退用户 ID。
+- `.ops dev confirm` 的成功/已被后续变更替代结果：优先使用响应中的 `target_profile` 与 `dev_tester_profiles` 显示 `昵称（用户 ID=10000001）`，否则回退预览时查到的昵称或用户 ID。审计日志在已知时额外记录目标 `nickname`。
+
+**runner 契约扩展（向后兼容）**：`list` 响应可选 `dev_tester_profiles`（数组，顺序同 `items` 或按 `eims_user_id` 映射，元素 `{"eims_user_id", "voice_name", "character_name"}`）；`grant`/`revoke` 响应可选 `target_profile` 与 `dev_tester_profiles`；新增只读 `lookup <用户 ID>`（上游策略 CLI 为 `dev-lookup --user-id <id>`），返回昵称资料 `profile` 或同字段顶层对象。旧 runner 只返回既有字段时全部功能仍可用，仅昵称展示回退为 ID。
+
+**本地测试**：
+
+```bash
+cd nonebot
+python -m pytest tests/test_ybbubble_ops_logic.py tests/test_ybbubble_ops_plugin.py -q
+```
+
 ## 9. 上线前检查
 
 - [ ] 5099 / 6081 / 8080 全都只绑内网或 `127.0.0.1`，**不要对公网开**

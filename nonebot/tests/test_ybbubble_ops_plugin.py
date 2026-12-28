@@ -32,6 +32,17 @@ ACK_BASE = {
     'gate_enabled': True,
 }
 
+PROFILE_123 = {
+    'eims_user_id': 123,
+    'voice_name': '三坑',
+    'character_name': '夜殇',
+}
+PROFILE_456 = {
+    'eims_user_id': 456,
+    'voice_name': '二号',
+    'character_name': '二号角色',
+}
+
 SEARCH_DATA = {
     'ok': True,
     'items': [
@@ -192,7 +203,9 @@ def test_nickname_search_select_confirm_flow(env):
         args, kwargs = confirm.call_args
         assert args == (str(env.runner), logic.Request(logic.GRANT, 201, '客户端 联调'))
         assert kwargs['key'].startswith('qqbot-grant-')
-    assert '已添加测试账号：用户 ID=201' in reply(bot)
+    assert '已添加测试账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=201）' in reply(bot)
+    result_records = audit_lines(env.audit)
+    assert result_records[-1]['nickname'] == '-vVv-三坑地产-夜殇大宝贝'
 
 
 def test_nickname_search_quoted_and_empty_result(env):
@@ -242,7 +255,11 @@ def test_grant_preview_then_confirm_and_audit(env):
         run(bot, allowed_event('.ops dev add 123 客户端 联调'), 'dev add 123 客户端 联调')
         assert '即将添加测试账号' in reply(bot)
         assert '用户 ID=123' in reply(bot) and '60 秒' in reply(bot)
-        run_runner.assert_not_called()
+        # 预览前只做只读 lookup，不提交变更也不写审计。
+        run_runner.assert_called_once()
+        args, kwargs = run_runner.call_args
+        assert args == (str(env.runner), logic.Request(logic.LOOKUP, 123))
+        assert kwargs == {'python': sys.executable, 'timeout': logic.LOOKUP_TIMEOUT}
         assert not env.audit.exists()
 
         ack = dict(ACK_BASE)
@@ -462,6 +479,124 @@ def test_audit_intent_failure_blocks_mutation_and_keeps_pending(env):
         run_runner.assert_called_once()
     assert audit_lines(env.audit)[0]['phase'] == 'intent'
     assert audit_lines(env.audit)[-1]['ok'] is True
+
+
+def test_list_with_profiles_shows_nicknames_and_audit(env):
+    bot = AsyncMock()
+    data = dict(LIST_DATA, dev_tester_profiles=[PROFILE_123, PROFILE_456])
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.LIST, data=data
+    )):
+        run(bot, allowed_event('.ops dev list'), 'dev list')
+    text = reply(bot)
+    assert '测试人员名单（修订号 3）：' in text
+    assert '1. 三坑（用户 ID=123）' in text
+    assert '2. 二号（用户 ID=456）' in text
+    assert audit_lines(env.audit)[0]['result']['items'] == [123, 456]
+
+
+def test_grant_preview_lookup_shows_nickname_and_confirm_result(env):
+    bot = AsyncMock()
+    lookup_result = logic.RunResult(
+        ok=True, action=logic.LOOKUP, data={'ok': True, 'profile': PROFILE_123}
+    )
+    with patch.object(logic, 'run_runner', return_value=lookup_result) as lookup_call:
+        run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+        lookup_call.assert_called_once_with(
+            str(env.runner), logic.Request(logic.LOOKUP, 123),
+            python=sys.executable, timeout=logic.LOOKUP_TIMEOUT,
+        )
+    assert '即将添加测试账号：用户 ID=123（昵称：三坑）' in reply(bot)
+    assert not env.audit.exists()
+
+    ack = dict(ACK_BASE, dev_tester_profiles=[PROFILE_123])
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )) as confirm:
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+        confirm.assert_called_once()
+    text = reply(bot)
+    assert '已添加测试账号：三坑（用户 ID=123）' in text
+    assert '当前名单：三坑（用户 ID=123）' in text
+    records = audit_lines(env.audit)
+    assert [record['phase'] for record in records] == ['intent', 'result']
+    assert all(record['nickname'] == '三坑' for record in records)
+
+
+def test_remove_preview_lookup_failure_and_target_profile(env):
+    bot = AsyncMock()
+    lookup_failure = logic.RunResult(
+        ok=False, action=logic.LOOKUP, error='旧 runner 不支持 lookup'
+    )
+    with patch.object(logic, 'run_runner', return_value=lookup_failure):
+        run(bot, allowed_event('.ops dev remove 123 联调结束'), 'dev remove 123 联调结束')
+    text = reply(bot)
+    assert '即将移除测试账号：用户 ID=123' in text
+    assert '昵称：' not in text
+    assert not env.audit.exists()
+
+    revoke_ack = dict(
+        ACK_BASE, items=[], revision=5, written_revision=5,
+        revoked_sessions=2, revoked_tickets=1, operation_id='op-2',
+        target_profile=PROFILE_123, dev_tester_profiles=[],
+    )
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.REVOKE, data=revoke_ack
+    )):
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+    text = reply(bot)
+    assert '已移除测试账号：三坑（用户 ID=123）' in text
+    assert '当前名单：（空）' in text
+    assert audit_lines(env.audit)[-1]['nickname'] == '三坑'
+
+
+def test_preview_lookup_exception_does_not_block(env):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner', side_effect=RuntimeError('boom')) as lookup:
+        run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    lookup.assert_called_once()
+    text = reply(bot)
+    assert '即将添加测试账号：用户 ID=123' in text
+    assert '昵称：' not in text
+    assert '60 秒' in text
+
+
+def test_preview_lookup_skipped_when_busy(env, monkeypatch):
+    bot = AsyncMock()
+    monkeypatch.setattr(plugin, '_SLOT', SimpleNamespace(locked=lambda: True))
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+        run_runner.assert_not_called()
+    assert '即将添加测试账号：用户 ID=123' in reply(bot)
+
+
+def test_search_select_character_fallback_and_confirm_nickname(env):
+    bot = AsyncMock()
+    search_data = dict(
+        SEARCH_DATA,
+        items=[{
+            'user_id': 201,
+            'nickname': '',
+            'character_name': '夜殇',
+            'eligible': True,
+            'already_tester': False,
+        }],
+        total=1,
+        truncated=False,
+    )
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.SEARCH, data=search_data
+    )):
+        run(bot, allowed_event('.ops dev add 三坑 联调'), 'dev add 三坑 联调')
+    run(bot, allowed_event('.ops dev select 1'), 'dev select 1')
+    assert '即将添加测试账号：用户 ID=201（昵称：夜殇）' in reply(bot)
+    ack = dict(ACK_BASE, items=[201], operation_id='op-char')
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )):
+        run(bot, allowed_event('.ops dev confirm'), 'dev confirm')
+    assert '已添加测试账号：夜殇（用户 ID=201）' in reply(bot)
+    assert audit_lines(env.audit)[-1]['nickname'] == '夜殇'
 
 
 def test_busy_show_is_rejected(env, monkeypatch):

@@ -10,11 +10,12 @@
 - `QQBOT_OPS_PYTHON`：可选，运行 runner 的解释器路径，默认当前解释器。
 
 指令：
-- `.ops dev list`：只读查询当前名单与修订号；
-- `.ops dev add <用户 ID> <原因>`：直接按 ID 预览添加；
+- `.ops dev list`：只读查询当前名单与修订号；runner 返回昵称资料时显示
+  `昵称（用户 ID）`，旧 runner 无资料时回退纯用户 ID；
+- `.ops dev add <用户 ID> <原因>`：先通过只读 `lookup` 查询昵称后预览添加（查询失败仅回退 ID）；
 - `.ops dev add <昵称> <原因>`：按 YBBubble 昵称搜索候选，回复编号列表，
   同一操作人在 60 秒内发送 `.ops dev select <序号>` 选择后再确认；
-- `.ops dev remove <用户 ID> <原因>`：预览移除；
+- `.ops dev remove <用户 ID> <原因>`：查询昵称后预览移除；
 - `.ops dev confirm`：确认待处理的添加/移除操作。
 
 提交结果未知时待确认状态保留 600 秒，可再次 `confirm` 复用原幂等键重试。
@@ -104,9 +105,11 @@ async def _record(
     key: str | None = None,
     result: logic.RunResult | None = None,
     error: str = '',
+    nickname: str = '',
 ) -> str:
     record = logic.audit_record(
-        operator, group_id, action, ok=ok, request=request, key=key, result=result, error=error,
+        operator, group_id, action, ok=ok, request=request, key=key, result=result,
+        error=error, nickname=nickname,
     )
     suffix = ''
     try:
@@ -122,8 +125,27 @@ async def _record(
             extra += f' user_id={request.user_id}'
         if request.query:
             extra += f' query={request.query}'
+    if nickname:
+        extra += f' nickname={nickname}'
     _log(action, operator, extra + f' ok={bool(ok)}')
     return suffix
+
+
+async def _lookup_profile(user_id: int) -> logic.Profile | None:
+    """预览前只读查询昵称；失败、超时、忙或旧 runner 不支持时静默降级。"""
+    if _SLOT.locked():
+        return None
+    request = logic.Request(logic.LOOKUP, user_id)
+    try:
+        async with _SLOT:
+            result = await asyncio.to_thread(
+                logic.run_runner, _RUNNER, request, python=_PYTHON,
+                timeout=logic.LOOKUP_TIMEOUT,
+            )
+    except Exception as exc:  # noqa: BLE001 - lookup 仅用于展示，绝不阻塞预览
+        logger.warning(f'[ybbubble_ops] preview lookup 异常：{type(exc).__name__}')
+        return None
+    return logic.lookup_profile(result, user_id)
 
 
 async def _search_add(
@@ -173,12 +195,16 @@ async def _select(
         return
     candidate = selection.candidates[index - 1]
     pending = logic.Request(logic.GRANT, candidate['user_id'], selection.reason)
-    _PENDING.put(key, pending)
+    nickname = (
+        logic.clean_display(candidate.get('nickname'), 192)
+        or logic.clean_display(candidate.get('character_name'), 128)
+    )
+    _PENDING.put(key, pending, nickname=nickname)
     _log(
         'pending:grant', operator,
-        f' user_id={candidate["user_id"]} query={selection.query}',
+        f' user_id={candidate["user_id"]} query={selection.query}'
+        + (f' nickname={nickname}' if nickname else ''),
     )
-    nickname = candidate.get('nickname') or candidate.get('character_name') or ''
     await bot.send(event, logic.preview_text(pending, nickname))
 
 
@@ -216,6 +242,7 @@ async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator)
         intent = logic.audit_record(
             operator, event.group_id, request.action, ok=None,
             request=request, key=operation_key, phase='intent',
+            nickname=operation.nickname,
         )
         try:
             await asyncio.to_thread(logic.write_audit, intent)
@@ -227,15 +254,22 @@ async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator)
             return
         _log(
             f'intent:{request.action}', operator,
-            f' user_id={request.user_id} key={operation_key}',
+            f' user_id={request.user_id} key={operation_key}'
+            + (f' nickname={operation.nickname}' if operation.nickname else ''),
         )
         result = await asyncio.to_thread(
             logic.run_runner, _RUNNER, request, key=operation_key, python=_PYTHON,
         )
-        reply = logic.format_mutation_result(request, result, operation_key)
+        resolved_nickname = logic.target_nickname(
+            result, request.user_id, fallback=operation.nickname,
+        )
+        reply = logic.format_mutation_result(
+            request, result, operation_key, nickname=resolved_nickname,
+        )
         suffix = await _record(
             operator, event.group_id, request.action, ok=result.ok, request=request,
             key=operation_key, result=result, error='' if result.ok else result.error,
+            nickname=resolved_nickname,
         )
         if not result.ok and result.uncertain:
             # 保留待确认状态与原幂等键，同一操作人可再次 confirm 重试。
@@ -273,9 +307,11 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
     elif request.action == logic.SELECT:
         await _select(bot, event, operator, request)
     else:
-        _PENDING.put((event.group_id, operator.qq_id), request)
+        profile = await _lookup_profile(request.user_id) if request.user_id is not None else None
+        nickname = logic.profile_nickname(profile)
+        _PENDING.put((event.group_id, operator.qq_id), request, nickname=nickname)
         _log(
             f'pending:{request.action}', operator,
-            f' user_id={request.user_id}',
+            f' user_id={request.user_id}' + (f' nickname={nickname}' if nickname else ''),
         )
-        await bot.send(event, logic.preview_text(request))
+        await bot.send(event, logic.preview_text(request, nickname))

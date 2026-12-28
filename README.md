@@ -98,7 +98,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 | `weather` | 天气查询 + 显式配置的定时推送 |
 | `media_parser` | 多平台链接解析（在 AstrBot 原插件基础上适配到 NoneBot2） |
 | `bilibili` | B站动态订阅：按会话订阅 UP 主动态并推送卡片（仅主人增删）、关键词搜索；逻辑在 `nonebot/bilibili/`，面板展示订阅与投递状态并可增删接收目标。详见 `docs/OPERATIONS.md` §8.10 |
-| `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单查询与增删（二次确认，本地审计记录操作人 QQ id 与昵称） |
+| `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单查询与增删（二次确认，展示 YBB 昵称并回退用户 ID，本地审计记录操作人 QQ id 与昵称） |
 | `grafana_alert` | Grafana 告警轮询：后台轮询 Grafana Alertmanager 当前告警，推送到配置的 QQ 群，支持 4 小时重复提醒与恢复通知（详见 `docs/OPERATIONS.md` §8.13） |
 
 管理面板：`nonebot/dashboard.py`（FastAPI + 单页 HTML），提供群话题、天气推送、主人设置、B站动态接收目标等管理接口。
@@ -142,12 +142,12 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 插件仅允许在 `QQBOT_OPS_ALLOWED_GROUP` 配置的单一 QQ 群中使用；私聊与其他群一律静默。该群全员可用。
 
-- `.ops dev list`（别名 `show` / `查看`）：只读查询当前名单与修订号。
-- `.ops dev add <用户 ID> <原因>`（别名 `grant` / `添加`）：按 EIMS 数字 ID 回复预览，不立即写入。
+- `.ops dev list`（别名 `show` / `查看`）：只读查询当前名单与修订号。runner 返回 `dev_tester_profiles` 时每人一行显示 `YBB 昵称（用户 ID=xxx）`（`voice_name` 优先，空则 `character_name`，再空显示 `（无昵称）`；缺资料回退用户 ID）；旧 runner 无昵称资料时保持 `123、456` 兼容格式。
+- `.ops dev add <用户 ID> <原因>`（别名 `grant` / `添加`）：先通过只读 runner `lookup` 查询昵称，预览显示 `用户 ID=xxx（昵称：...）`，不立即写入；lookup 失败、超时或旧 runner 不支持时仍以用户 ID 预览。
 - `.ops dev add <昵称> <原因>`：按 YBBubble 昵称（`voice_name` / 角色名）搜索候选并回复编号列表；含空格昵称可用引号，如 `.ops dev add "昵称 带空格" 联调`。
-- `.ops dev select <序号>`（别名 `pick` / `选择`）：由同一操作人在 60 秒内选择搜索结果中的候选，随后进入 `.ops dev confirm` 确认流程。
-- `.ops dev remove <用户 ID> <原因>`（别名 `revoke` / `移除`）：回复预览，不立即写入。
-- `.ops dev confirm`（别名 `确认`）：由同一操作人在 60 秒内确认后，调用受信任本地 runner 提交。超时或换人确认均不提交。
+- `.ops dev select <序号>`（别名 `pick` / `选择`）：由同一操作人在 60 秒内选择搜索结果中的候选，预览沿用候选昵称（无 `voice_name` 时回退角色名），随后进入 `.ops dev confirm` 确认流程。
+- `.ops dev remove <用户 ID> <原因>`（别名 `revoke` / `移除`）：同新增，先只读 lookup 查询昵称再预览，不立即写入。
+- `.ops dev confirm`（别名 `确认`）：由同一操作人在 60 秒内确认后，调用受信任本地 runner 提交。超时或换人确认均不提交。成功、已被后续变更替代等结果会优先使用 runner 返回的 `target_profile`/`dev_tester_profiles` 展示 `昵称（用户 ID）`，缺昵称时回退用户 ID。
 
 在部署机 `local/bot.env`（或被 Git 忽略的 `nonebot/.env`）配置后重启机器人，并确保面板的「Ybbubble-Ops」插件已启用：
 
@@ -155,9 +155,9 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 - `QQBOT_OPS_RUNNER`：必填，受信任本地 Python runner 的绝对路径；
 - `QQBOT_OPS_PYTHON`：可选，运行 runner 的解释器路径，默认使用机器人当前解释器。
 
-插件以参数数组调用 runner（`python -I <runner> list`、`python -I <runner> search <昵称>` 或 `python -I <runner> grant|revoke <用户 ID> <原因> <幂等键>`），不经过 shell；runner 与允许群号只来自部署机配置。runner 契约（入参与输出 JSON 字段）见 `nonebot/ybbubble_ops_logic.py` 顶部说明。匿名消息和占位账号 `80000000` 会被拒绝，无法确认真实操作人。若提交结果未知（runner 报告 `uncertain`、非法输出或超时），待确认状态会保留 600 秒：同一操作人在期限内再次发送 `.ops dev confirm` 会复用**原操作键和原参数**重试；先用 `.ops dev list` 核对名单。明确拒绝或成功后待确认状态清除。
+插件以参数数组调用 runner（`python -I <runner> list`、`python -I <runner> search <昵称>`、`python -I <runner> lookup <用户 ID>` 或 `python -I <runner> grant|revoke <用户 ID> <原因> <幂等键>`），不经过 shell；runner 与允许群号只来自部署机配置。runner 契约（入参与输出 JSON 字段）见 `nonebot/ybbubble_ops_logic.py` 顶部说明：新增的 `dev_tester_profiles`、`target_profile` 与 `lookup` 均为可选扩展，旧 runner 仅返回既有字段仍兼容。`lookup` 只用于预览前展示昵称（超时 15 秒），失败/超时不会阻塞或阻断预览与确认。匿名消息和占位账号 `80000000` 会被拒绝，无法确认真实操作人。若提交结果未知（runner 报告 `uncertain`、非法输出或超时），待确认状态会保留 600 秒：同一操作人在期限内再次发送 `.ops dev confirm` 会复用**原操作键和原参数**重试；先用 `.ops dev list` 核对名单。明确拒绝或成功后待确认状态清除。
 
-每次实际查询、搜索、添加、移除都会追加写入 `nonebot/data/ybbubble_ops_audit.jsonl`（权限强制 `0600`，随数据目录一并备份），包含时间、阶段（`intent` / `result`）、群号、操作人 QQ id、昵称、群名片、操作、目标用户 ID、原因、搜索关键字（`query`）、幂等键、结果与错误；添加/移除在调用 runner **之前**先写入 `intent` 记录，写入失败则不执行变更，随后追加 `result` 记录。同时写入机器人日志（`[ybbubble_ops]` 前缀）；runner 原始 stderr 只进本地日志，群里只展示 runner 返回的错误。JSONL 会对 Unicode 行分隔符转义，保证一条记录一行。
+每次实际查询、搜索、添加、移除都会追加写入 `nonebot/data/ybbubble_ops_audit.jsonl`（权限强制 `0600`，随数据目录一并备份），包含时间、阶段（`intent` / `result`）、群号、操作人 QQ id、昵称、群名片、操作、目标用户 ID、目标 YBB 昵称（`nickname`，已知时记录）、原因、搜索关键字（`query`）、幂等键、结果与错误；添加/移除在调用 runner **之前**先写入 `intent` 记录，写入失败则不执行变更，随后追加 `result` 记录。同时写入机器人日志（`[ybbubble_ops]` 前缀）；runner 原始 stderr 只进本地日志，群里只展示 runner 返回的错误。JSONL 会对 Unicode 行分隔符转义，保证一条记录一行。
 
 ## Grafana 告警 QQ 通知
 

@@ -6,18 +6,31 @@
 runner 契约（管理员放在仓库外、不可由提交者控制的位置）：
 - 调用：``<python> -I <runner> list``
         ``<python> -I <runner> search <昵称关键字>``
+        ``<python> -I <runner> lookup <用户 ID>``
         ``<python> -I <runner> grant <用户 ID> <原因> <幂等键>``
         ``<python> -I <runner> revoke <用户 ID> <原因> <幂等键>``
 - 退出 0 并向 stdout 输出一个 JSON 对象：
   - ``{"ok": true, ...}``：list 返回 ``items``（升序去重整数列表）与 ``revision``
-    （非负整数），可选 ``gate_enabled``（bool）；search 返回 ``items``（候选账号列表，
-    每项含 ``user_id``、``nickname``、``character_name``、``eligible``、``already_tester``）、
-    ``total``（非负整数）、``truncated``（bool），可选 ``gate_enabled``；grant/revoke 另返回
-    ``written_revision``、``superseded``（bool）、``operation_id``（非空字符串）、
-    ``revoked_sessions``、``revoked_tickets``。
+    （非负整数），可选 ``gate_enabled``（bool）和 ``dev_tester_profiles``（数组，顺序
+    与 ``items`` 一致或按 ``eims_user_id`` 映射，元素为
+    ``{"eims_user_id": int, "voice_name": str, "character_name": str}``，昵称可为空串）；
+    search 返回 ``items``（候选账号列表，每项含 ``user_id``、``nickname``、
+    ``character_name``、``eligible``、``already_tester``）、``total``（非负整数）、
+    ``truncated``（bool），可选 ``gate_enabled``；lookup 返回昵称资料，可为
+    ``{"profile": {...}}`` 或与 ``profile`` 同字段的顶层对象，元素字段为
+    ``eims_user_id``、``voice_name``、``character_name``（兼容字段别名
+    ``user_id``/``nickname``，也兼容原样透传服务端 ``action: "dev-lookup"`` 响应）；
+    grant/revoke 另返回 ``written_revision``、``superseded``（bool）、``operation_id``
+    （非空字符串）、``revoked_sessions``、``revoked_tickets``，可选
+    ``gate_enabled``、``dev_tester_profiles``（同 list）与 ``target_profile``
+    （``{"eims_user_id": int, "voice_name": str, "character_name": str}``）。
   - ``{"ok": false, "error": "...", "uncertain": true|false}``：失败；``uncertain``
     表示变更结果未知，可用同一幂等键和参数重试。
-- 非法输出或超时对 grant/revoke 视为结果未知。
+- 启动失败/非零退出/非法输出或超时对 grant/revoke 视为结果未知；lookup 失败、超时
+  或旧 runner 不支持该动作时仅表示暂无昵称，调用方回退显示用户 ID。
+- 所有 ``dev_tester_profiles``/``target_profile``/lookup 字段均为可选扩展，旧 runner
+  只返回 ``items``/``revision`` 或变更确认字段时保持完全兼容。
+- 展示字段（``voice_name`` 优先，空则 ``character_name``）已做控制字符清理与长度限制。
 """
 
 from __future__ import annotations
@@ -40,8 +53,10 @@ MAX_SEARCH_RESULTS = 20
 CONFIRM_TTL_SECONDS = 60
 RETRY_TTL_SECONDS = 600
 DEFAULT_TIMEOUT = 120
+LOOKUP_TIMEOUT = 15
 LIST = 'list'
 SEARCH = 'search'
+LOOKUP = 'lookup'
 GRANT = 'grant'
 REVOKE = 'revoke'
 CONFIRM = 'confirm'
@@ -81,6 +96,13 @@ class Request:
 
 
 @dataclass(frozen=True)
+class Profile:
+    user_id: int
+    voice_name: str = ''
+    character_name: str = ''
+
+
+@dataclass(frozen=True)
 class Operator:
     qq_id: str
     nickname: str = ''
@@ -103,6 +125,7 @@ class RunResult:
 class PendingOperation:
     request: Request
     key: str | None = None
+    nickname: str = ''
 
 
 @dataclass(frozen=True)
@@ -123,6 +146,94 @@ def _word(value: str) -> str:
 def clean_display(value: object, limit: int = 200) -> str:
     """清理昵称/名片里的控制字符与行分隔符并限制长度。"""
     return _CONTROL_RE.sub(' ', str(value or '')).strip()[:limit]
+
+
+def _profile_from_mapping(value: object) -> Profile | None:
+    """校验并规范化昵称资料；兼容 eims_user_id/user_id 与 voice_name/nickname 别名。"""
+    if not isinstance(value, dict):
+        return None
+    uid = value.get('eims_user_id')
+    if uid is None:
+        uid = value.get('user_id')
+    voice_name = value.get('voice_name')
+    if voice_name is None:
+        voice_name = value.get('nickname')
+    character_name = value.get('character_name')
+    if type(uid) is not int or not 1 <= uid <= MAX_USER_ID:
+        return None
+    if (
+        not isinstance(voice_name, str) or len(voice_name) > 192
+        or _CONTROL_RE.search(voice_name)
+    ):
+        return None
+    if (
+        not isinstance(character_name, str) or len(character_name) > 128
+        or _CONTROL_RE.search(character_name)
+    ):
+        return None
+    return Profile(uid, voice_name, character_name)
+
+
+def profile_nickname(profile: Profile | None) -> str:
+    """优先 voice_name，空则回退 character_name；两者皆空返回空串。"""
+    if profile is None:
+        return ''
+    return clean_display(profile.voice_name, 192) or clean_display(profile.character_name, 128)
+
+
+def _profiles_by_id(data: object) -> dict[int, Profile]:
+    if not isinstance(data, dict):
+        return {}
+    raw = data.get('dev_tester_profiles')
+    if not isinstance(raw, list):
+        return {}
+    profiles: dict[int, Profile] = {}
+    for item in raw:
+        profile = _profile_from_mapping(item)
+        if profile is not None:
+            profiles.setdefault(profile.user_id, profile)
+    return profiles
+
+
+def _lookup_profile_from_data(data: object) -> Profile | None:
+    if not isinstance(data, dict):
+        return None
+    for key in ('profile', 'target_profile'):
+        if key in data:
+            return _profile_from_mapping(data[key])
+    for key in ('result', 'data'):
+        if isinstance(data.get(key), dict):
+            return _profile_from_mapping(data[key])
+    return _profile_from_mapping(data)
+
+
+def lookup_profile(result: RunResult | None, user_id: int | None = None) -> Profile | None:
+    """从 lookup 结果提取已校验的昵称资料；失败、格式不符或 ID 不匹配返回 None。"""
+    if result is None or not result.ok or result.action != LOOKUP:
+        return None
+    profile = _lookup_profile_from_data(result.data)
+    if profile is None or (user_id is not None and profile.user_id != user_id):
+        return None
+    return profile
+
+
+def target_nickname(result: RunResult | None, user_id: int | None, fallback: str = '') -> str:
+    """优先取变更响应 target_profile 的昵称，缺省回退调用方已知昵称。"""
+    if result is not None and result.ok and user_id is not None and isinstance(result.data, dict):
+        profile = _profile_from_mapping(result.data.get('target_profile'))
+        if profile is not None and profile.user_id == user_id:
+            name = profile_nickname(profile)
+            if name:
+                return name
+    return clean_display(fallback, 192)
+
+
+def account_label(user_id: int | None, nickname: str = '') -> str:
+    """统一展示：有昵称时 `昵称（用户 ID=...）`，无昵称回退 ID。"""
+    name = clean_display(nickname, 192)
+    if name and user_id is not None:
+        return f'{name}（用户 ID={user_id}）'
+    return f'用户 ID={user_id}'
 
 
 def parse_user_id(value: str) -> int | None:
@@ -268,6 +379,13 @@ def build_runner_argv(
             raise ValueError('invalid search query')
         argv.extend(('search', query))
         return argv
+    if request.action == LOOKUP:
+        if request.user_id is None or not 1 <= request.user_id <= MAX_USER_ID:
+            raise ValueError('invalid user id')
+        if request.reason or request.query or request.index is not None:
+            raise ValueError('lookup request takes a user id only')
+        argv.extend(('lookup', str(request.user_id)))
+        return argv
     if request.action in (GRANT, REVOKE):
         if request.user_id is None or not 1 <= request.user_id <= MAX_USER_ID:
             raise ValueError('invalid user id')
@@ -307,8 +425,23 @@ def _valid_base(data: object) -> bool:
     )
 
 
+def _valid_profiles(value: object) -> bool:
+    if not isinstance(value, list):
+        return False
+    profiles = [_profile_from_mapping(item) for item in value]
+    return (
+        all(profile is not None for profile in profiles)
+        and len({profile.user_id for profile in profiles if profile is not None}) == len(profiles)
+    )
+
+
+def _valid_optional_profiles(data: dict) -> bool:
+    value = data.get('dev_tester_profiles')
+    return value is None or _valid_profiles(value)
+
+
 def valid_list_result(data: object) -> bool:
-    return _valid_base(data)
+    return isinstance(data, dict) and _valid_base(data) and _valid_optional_profiles(data)
 
 
 def _valid_candidate(item: object) -> bool:
@@ -348,7 +481,13 @@ def valid_search_result(data: object) -> bool:
 
 def valid_mutation_result(data: object) -> bool:
     return (
-        _valid_base(data)
+        isinstance(data, dict)
+        and _valid_base(data)
+        and _valid_optional_profiles(data)
+        and (
+            data.get('target_profile') is None
+            or _profile_from_mapping(data.get('target_profile')) is not None
+        )
         and isinstance(data.get('operation_id'), str)
         and bool(data['operation_id'].strip())
         and type(data.get('superseded')) is bool
@@ -356,6 +495,19 @@ def valid_mutation_result(data: object) -> bool:
             type(data.get(field)) is int and data[field] >= 0
             for field in ('written_revision', 'revoked_sessions', 'revoked_tickets')
         )
+    )
+
+
+def valid_lookup_result(data: object) -> bool:
+    if not isinstance(data, dict):
+        return False
+    ok_flag = data.get('ok')
+    return (
+        (
+            ok_flag is True
+            or (ok_flag is None and data.get('action') in ('dev-lookup', LOOKUP))
+        )
+        and _lookup_profile_from_data(data) is not None
     )
 
 
@@ -369,6 +521,8 @@ def parse_runner_output(action: str, returncode: int, stdout: str, stderr: str) 
             data = None
     raw_err = (stderr or '').strip()[:1000]
     mutation = action in (GRANT, REVOKE)
+    if returncode == 0 and action == LOOKUP and valid_lookup_result(data):
+        return RunResult(ok=True, action=action, data=data, returncode=returncode)
     if type(data) is dict and data.get('ok') is True and returncode == 0:
         if action == LIST and valid_list_result(data):
             return RunResult(ok=True, action=action, data=data, returncode=returncode)
@@ -435,9 +589,20 @@ def run_runner(
     return parse_runner_output(request.action, proc.returncode, proc.stdout, proc.stderr)
 
 
-def _ids(values: object) -> str:
+def _profile_account_label(user_id: int, profile: Profile | None) -> str:
+    if profile is None:
+        return f'用户 ID={user_id}'
+    name = profile_nickname(profile) or '（无昵称）'
+    return f'{name}（用户 ID={user_id}）'
+
+
+def _ids(values: object, profiles: dict[int, Profile] | None = None) -> str:
     if not isinstance(values, list) or not values:
         return '（空）'
+    if profiles:
+        return '、'.join(
+            account_label(value, profile_nickname(profiles.get(value))) for value in values
+        )
     return '、'.join(str(value) for value in values)
 
 
@@ -452,7 +617,14 @@ def format_list_result(result: RunResult) -> str:
     if not result.ok:
         return _failure('查询失败', result.error)
     data = result.data or {}
-    lines = [f'测试人员名单（修订号 {data.get("revision")}）：{_ids(data.get("items"))}']
+    profiles = _profiles_by_id(data)
+    items = data.get('items')
+    if isinstance(items, list) and items and profiles:
+        lines = [f'测试人员名单（修订号 {data.get("revision")}）：']
+        for index, user_id in enumerate(items, 1):
+            lines.append(f'{index}. {_profile_account_label(user_id, profiles.get(user_id))}')
+    else:
+        lines = [f'测试人员名单（修订号 {data.get("revision")}）：{_ids(items)}']
     if data.get('gate_enabled') is False:
         lines.append('提示：当前全局开关未开启，加入名单后可能仍无法使用。')
     return '\n'.join(lines)
@@ -498,10 +670,16 @@ def _gate_hint(data: dict) -> list[str]:
     return []
 
 
-def format_mutation_result(request: Request, result: RunResult, key: str = '') -> str:
+def format_mutation_result(
+    request: Request, result: RunResult, key: str = '', nickname: str = ''
+) -> str:
     data = result.data if isinstance(result.data, dict) else {}
+    profiles = _profiles_by_id(data)
+    resolved_nickname = target_nickname(result, request.user_id, fallback=nickname)
     if result.superseded:
         lines = ['该操作已被后续变更替代，请以当前名单为准。']
+        if request.user_id is not None:
+            lines.append(f'目标账号：{account_label(request.user_id, resolved_nickname)}')
         if data.get('operation_id'):
             lines.append(f'操作 ID：{data["operation_id"]}')
         if 'revision' in data:
@@ -513,7 +691,7 @@ def format_mutation_result(request: Request, result: RunResult, key: str = '') -
         if request.action == REVOKE or sessions or tickets:
             lines.append(f'已撤销活动会话 {sessions} 个、票据 {tickets} 个')
         if isinstance(data.get('items'), list):
-            lines.append(f'当前名单：{_ids(data.get("items"))}')
+            lines.append(f'当前名单：{_ids(data.get("items"), profiles)}')
         lines.extend(_gate_hint(data))
         if key:
             lines.append(f'操作键：{key}')
@@ -528,7 +706,7 @@ def format_mutation_result(request: Request, result: RunResult, key: str = '') -
         return '\n'.join(lines)
     verb = '已添加' if request.action == GRANT else '已移除'
     lines = [
-        f'{verb}测试账号：用户 ID={request.user_id}',
+        f'{verb}测试账号：{account_label(request.user_id, resolved_nickname)}',
         f'操作 ID：{data.get("operation_id", "—")}',
         f'名单修订号：{data.get("revision")}（本次写入 {data.get("written_revision")}）',
     ]
@@ -536,7 +714,7 @@ def format_mutation_result(request: Request, result: RunResult, key: str = '') -
     tickets = data.get('revoked_tickets') or 0
     if request.action == REVOKE or sessions or tickets:
         lines.append(f'已撤销活动会话 {sessions} 个、票据 {tickets} 个')
-    lines.append(f'当前名单：{_ids(data.get("items"))}')
+    lines.append(f'当前名单：{_ids(data.get("items"), profiles)}')
     lines.extend(_gate_hint(data))
     return '\n'.join(lines)
 
@@ -567,6 +745,7 @@ def audit_record(
     result: RunResult | None = None,
     error: str = '',
     phase: str = 'result',
+    nickname: str = '',
 ) -> dict:
     data = result.data if result is not None and isinstance(result.data, dict) else {}
     summary = None
@@ -581,6 +760,13 @@ def audit_record(
             )
         summary = {name: data[name] for name in fields if name in data}
     mutable = request is not None and request.action in (GRANT, REVOKE)
+    resolved_nickname = target_nickname(
+        result if action in (GRANT, REVOKE, LOOKUP) else None,
+        request.user_id if mutable else None,
+        fallback=nickname,
+    )
+    if not resolved_nickname and action == LOOKUP and result is not None:
+        resolved_nickname = profile_nickname(lookup_profile(result, request.user_id if request else None))
     return {
         'time': utc_now(),
         'phase': phase,
@@ -590,6 +776,7 @@ def audit_record(
         'operator_card': clean_display(operator.card),
         'action': action,
         'user_id': request.user_id if mutable else None,
+        'nickname': resolved_nickname or None,
         'reason': request.reason if mutable else None,
         'query': request.query if request is not None and request.query else None,
         'key': key,
@@ -640,9 +827,12 @@ class PendingConfirms:
         self._clock = clock
         self._items: dict[tuple[int, str], tuple[float, PendingOperation]] = {}
 
-    def put(self, key: tuple[int, str], request: Request) -> None:
+    def put(self, key: tuple[int, str], request: Request, *, nickname: str = '') -> None:
         self._prune()
-        self._items[key] = (self._clock() + self._ttl, PendingOperation(request))
+        self._items[key] = (
+            self._clock() + self._ttl,
+            PendingOperation(request, nickname=clean_display(nickname, 192)),
+        )
 
     def take(self, key: tuple[int, str]) -> PendingOperation | None:
         item = self._items.pop(key, None)

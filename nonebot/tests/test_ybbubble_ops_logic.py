@@ -27,6 +27,17 @@ ACK = {
     'gate_enabled': True,
 }
 
+PROFILE_123 = {
+    'eims_user_id': 123,
+    'voice_name': '-vVv-三坑地产-夜殇大宝贝',
+    'character_name': '夜殇',
+}
+PROFILE_456 = {
+    'eims_user_id': 456,
+    'voice_name': '-vVv-三坑地产-二号',
+    'character_name': '二号',
+}
+
 
 def test_limits_and_group_config():
     assert logic.MAX_USER_ID == 2_147_483_647
@@ -116,6 +127,19 @@ def test_build_runner_argv():
     assert logic.build_runner_argv(
         '/usr/bin/python3', runner, logic.Request(logic.SEARCH, reason='调节', query='三坑')
     ) == ['/usr/bin/python3', '-I', runner, 'search', '三坑']
+    assert logic.build_runner_argv(
+        '/usr/bin/python3', runner, logic.Request(logic.LOOKUP, 123)
+    ) == ['/usr/bin/python3', '-I', runner, 'lookup', '123']
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LOOKUP))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LOOKUP, 0))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LOOKUP, 123, 'x'))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LOOKUP, 123, query='x'))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.LOOKUP, 123, index=1))
     with pytest.raises(ValueError):
         logic.build_runner_argv('py', runner, logic.Request(logic.SEARCH, query=' '))
     with pytest.raises(ValueError):
@@ -167,6 +191,80 @@ def test_parse_runner_output_list_ok_and_failures():
     crashed = logic.parse_runner_output('list', 7, '', 'Traceback...')
     assert not crashed.ok and crashed.error == '运维命令执行失败（退出码 7）'
     assert 'Traceback' not in crashed.error and crashed.uncertain is False
+
+
+def test_parse_runner_output_list_profiles_and_legacy_compatibility():
+    data = dict(LIST_DATA, dev_tester_profiles=[PROFILE_123, PROFILE_456])
+    ok = logic.parse_runner_output('list', 0, json.dumps(data), '')
+    assert ok.ok and ok.data == data and ok.uncertain is False
+    # 旧 runner 无 profiles 字段（或显式 null）仍兼容。
+    assert logic.parse_runner_output('list', 0, json.dumps(LIST_DATA), '').ok
+    assert logic.parse_runner_output(
+        'list', 0, json.dumps(dict(LIST_DATA, dev_tester_profiles=None)), ''
+    ).ok
+    for bad_profiles in (
+        'not-a-list',
+        [PROFILE_123, dict(PROFILE_123)],
+        [dict(PROFILE_123, eims_user_id=True)],
+        [dict(PROFILE_123, eims_user_id=0)],
+        [dict(PROFILE_123, eims_user_id=2_147_483_648)],
+        [{'eims_user_id': 123, 'voice_name': '三坑'}],
+        [dict(PROFILE_123, voice_name='a\nb')],
+        [dict(PROFILE_123, voice_name='x' * 193)],
+        [dict(PROFILE_123, character_name='x' * 129)],
+        [dict(PROFILE_123, character_name='a\x00b')],
+        [dict(PROFILE_123, voice_name=123)],
+    ):
+        bad = dict(LIST_DATA, dev_tester_profiles=bad_profiles)
+        result = logic.parse_runner_output('list', 0, json.dumps(bad), '')
+        assert not result.ok and result.uncertain is False, bad_profiles
+
+
+def test_parse_runner_output_lookup_success_aliases_and_failures():
+    payloads = (
+        {'ok': True, 'profile': PROFILE_123},
+        {'ok': True, **PROFILE_123},
+        {
+            'protocol': 'ybb-policy-v1',
+            'channel': 'dev',
+            'action': 'dev-lookup',
+            **PROFILE_123,
+        },
+        {
+            'ok': True,
+            'profile': {
+                'user_id': 123,
+                'nickname': PROFILE_123['voice_name'],
+                'character_name': PROFILE_123['character_name'],
+            },
+        },
+        {'ok': True, 'result': PROFILE_123},
+        {'ok': True, 'data': PROFILE_123},
+    )
+    for payload in payloads:
+        result = logic.parse_runner_output('lookup', 0, json.dumps(payload), '')
+        assert result.ok and result.action == logic.LOOKUP and result.uncertain is False
+        profile = logic.lookup_profile(result, 123)
+        assert profile == logic.Profile(
+            123, PROFILE_123['voice_name'], PROFILE_123['character_name'],
+        )
+        assert logic.lookup_profile(result, 456) is None
+    for bad in (
+        {'ok': True},
+        {'ok': True, 'profile': None},
+        {'ok': True, 'profile': {'eims_user_id': 123, 'voice_name': '仅昵称'}},
+        {'ok': True, 'profile': dict(PROFILE_123, eims_user_id=False)},
+        {'ok': True, 'profile': dict(PROFILE_123, voice_name='a\u2028b')},
+        {'ok': True, 'profile': dict(PROFILE_123, character_name='x' * 129)},
+        {'ok': False, 'error': '不支持 lookup', **PROFILE_123},
+        {'ok': False, 'error': '旧 runner 不支持 lookup'},
+    ):
+        result = logic.parse_runner_output('lookup', 0, json.dumps(bad), '')
+        assert not result.ok and result.uncertain is False, bad
+    nonzero = logic.parse_runner_output('lookup', 1, json.dumps({'ok': True, 'profile': PROFILE_123}), '')
+    assert not nonzero.ok and nonzero.uncertain is False
+    malformed = logic.parse_runner_output('lookup', 0, 'not json', '')
+    assert not malformed.ok and malformed.uncertain is False
 
 
 SEARCH_DATA = {
@@ -233,6 +331,31 @@ def test_parse_runner_output_mutation_ok_superseded_and_failures():
         'revoke', 0, json.dumps({'ok': False, 'error': '策略已变化', 'uncertain': False}), ''
     )
     assert not rejected.ok and rejected.uncertain is False
+
+
+def test_parse_runner_output_mutation_profiles_and_target_profile():
+    ack = dict(
+        ACK,
+        target_profile=PROFILE_123,
+        dev_tester_profiles=[PROFILE_123],
+    )
+    ok = logic.parse_runner_output('grant', 0, json.dumps(ack), '')
+    assert ok.ok and ok.data == ack and ok.uncertain is False
+    assert logic.target_nickname(ok, 123) == PROFILE_123['voice_name']
+    assert logic.target_nickname(ok, 456) == ''
+    assert logic.target_nickname(ok, 123, fallback='备用昵称') == PROFILE_123['voice_name']
+    legacy = logic.parse_runner_output('revoke', 0, json.dumps(ACK), '')
+    assert legacy.ok and logic.target_nickname(legacy, 123, fallback='备用') == '备用'
+    for bad in (
+        dict(ACK, target_profile='x'),
+        dict(ACK, target_profile=None, dev_tester_profiles='x'),
+        dict(ACK, target_profile=dict(PROFILE_123, eims_user_id=0)),
+        dict(ACK, target_profile=dict(PROFILE_123, voice_name='a\nb')),
+        dict(ACK, dev_tester_profiles=[PROFILE_123, dict(PROFILE_123)]),
+        dict(ACK, dev_tester_profiles=[{'eims_user_id': 123, 'voice_name': 'x'}]),
+    ):
+        result = logic.parse_runner_output('grant', 0, json.dumps(bad), '')
+        assert not result.ok and result.uncertain is True, bad
 
 
 FAKE_OK = '''import json, sys
@@ -349,6 +472,161 @@ def test_format_list_and_mutations():
     )
     assert uncertain.startswith('操作未完成：请求超时或结果未知')
     assert '600 秒内' in uncertain and '复用原操作键 qqbot-grant-x' in uncertain
+
+
+def test_format_list_result_profiles_and_fallbacks():
+    data = dict(
+        LIST_DATA,
+        dev_tester_profiles=[
+            PROFILE_123,
+            {'eims_user_id': 456, 'voice_name': '', 'character_name': '二号'},
+        ],
+    )
+    shown = logic.format_list_result(logic.RunResult(ok=True, action=logic.LIST, data=data))
+    assert '测试人员名单（修订号 3）：' in shown
+    assert '1. -vVv-三坑地产-夜殇大宝贝（用户 ID=123）' in shown
+    assert '2. 二号（用户 ID=456）' in shown
+    assert '123、456' not in shown
+
+    # 顺序与 items 不一致时按 eims_user_id 映射；缺 profile 的账号回退 ID。
+    partial = dict(LIST_DATA, dev_tester_profiles=[PROFILE_456])
+    shown_partial = logic.format_list_result(
+        logic.RunResult(ok=True, action=logic.LIST, data=partial)
+    )
+    assert '1. 用户 ID=123' in shown_partial
+    assert '2. -vVv-三坑地产-二号（用户 ID=456）' in shown_partial
+
+    empty_names = dict(
+        LIST_DATA,
+        items=[456],
+        dev_tester_profiles=[{'eims_user_id': 456, 'voice_name': '', 'character_name': ''}],
+    )
+    shown_empty = logic.format_list_result(
+        logic.RunResult(ok=True, action=logic.LIST, data=empty_names)
+    )
+    assert '1. （无昵称）（用户 ID=456）' in shown_empty
+
+    # 旧响应无 profiles 保持旧格式。
+    legacy = logic.format_list_result(logic.RunResult(ok=True, action=logic.LIST, data=LIST_DATA))
+    assert '测试人员名单（修订号 3）：123、456' in legacy
+
+
+def test_format_mutation_result_profiles_and_fallbacks():
+    request = logic.Request(logic.GRANT, 123, '联调')
+    ack = dict(ACK, target_profile=PROFILE_123, dev_tester_profiles=[PROFILE_123])
+    granted = logic.format_mutation_result(
+        request, logic.RunResult(ok=True, action=logic.GRANT, data=ack), 'k1',
+    )
+    assert '已添加测试账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=123）' in granted
+    assert '当前名单：-vVv-三坑地产-夜殇大宝贝（用户 ID=123）' in granted
+
+    # 响应未带 target_profile 时使用预览阶段 lookup 得到的昵称。
+    granted_fallback = logic.format_mutation_result(
+        request, logic.RunResult(ok=True, action=logic.GRANT, data=ACK), 'k1',
+        nickname='合成昵称',
+    )
+    assert '已添加测试账号：合成昵称（用户 ID=123）' in granted_fallback
+    assert '当前名单：123' in granted_fallback
+
+    # 无任何昵称时回退旧格式。
+    granted_plain = logic.format_mutation_result(
+        request, logic.RunResult(ok=True, action=logic.GRANT, data=ACK), 'k1',
+    )
+    assert '已添加测试账号：用户 ID=123' in granted_plain
+
+    empty_target = dict(
+        ACK,
+        target_profile={'eims_user_id': 123, 'voice_name': '', 'character_name': ''},
+        dev_tester_profiles=[{'eims_user_id': 123, 'voice_name': '', 'character_name': ''}],
+    )
+    granted_no_name = logic.format_mutation_result(
+        request, logic.RunResult(ok=True, action=logic.GRANT, data=empty_target), 'k1',
+    )
+    assert '已添加测试账号：用户 ID=123' in granted_no_name
+    assert '当前名单：用户 ID=123' in granted_no_name
+
+    other_id_profile = dict(ACK, target_profile=PROFILE_456)
+    mismatched = logic.format_mutation_result(
+        request,
+        logic.RunResult(ok=True, action=logic.GRANT, data=other_id_profile),
+        'k1',
+        nickname='',
+    )
+    assert '已添加测试账号：用户 ID=123' in mismatched
+
+    superseded_data = dict(
+        ACK,
+        superseded=True,
+        items=[123, 456],
+        target_profile=PROFILE_123,
+        dev_tester_profiles=[PROFILE_123, PROFILE_456],
+    )
+    superseded = logic.format_mutation_result(
+        request,
+        logic.RunResult(ok=True, action=logic.GRANT, data=superseded_data, superseded=True),
+        'k3',
+    )
+    assert '已被后续变更替代' in superseded
+    assert '目标账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=123）' in superseded
+    assert (
+        '当前名单：-vVv-三坑地产-夜殇大宝贝（用户 ID=123）、'
+        '-vVv-三坑地产-二号（用户 ID=456）'
+    ) in superseded
+
+    revoked_data = dict(
+        ACK,
+        items=[456],
+        revision=5,
+        written_revision=5,
+        revoked_sessions=2,
+        revoked_tickets=1,
+        operation_id='op-2',
+        target_profile=PROFILE_123,
+        dev_tester_profiles=[PROFILE_456],
+    )
+    revoked = logic.format_mutation_result(
+        logic.Request(logic.REVOKE, 123, '联调结束'),
+        logic.RunResult(ok=True, action=logic.REVOKE, data=revoked_data),
+        'k2',
+    )
+    assert '已移除测试账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=123）' in revoked
+    assert '已撤销活动会话 2 个、票据 1 个' in revoked
+    assert '当前名单：-vVv-三坑地产-二号（用户 ID=456）' in revoked
+
+
+def test_run_runner_lookup_fake_runner_and_timeout_degrade(tmp_path):
+    body = '''import json, sys
+assert sys.argv[1] == 'lookup'
+uid = int(sys.argv[2])
+print(json.dumps({"ok": True, "profile": {
+    "eims_user_id": uid, "voice_name": "合成昵称", "character_name": "合成角色"
+}}, ensure_ascii=False))
+'''
+    runner = _script(tmp_path, 'lookup_runner.py', body)
+    result = logic.run_runner(
+        str(runner), logic.Request(logic.LOOKUP, 123), python=sys.executable,
+    )
+    assert result.ok and result.action == logic.LOOKUP
+    profile = logic.lookup_profile(result, 123)
+    assert profile == logic.Profile(123, '合成昵称', '合成角色')
+    assert logic.profile_nickname(profile) == '合成昵称'
+
+    legacy = _script(
+        tmp_path, 'legacy_runner.py',
+        'import json\nprint(json.dumps({"ok": False, "error": "runner 参数无效"}))\n',
+    )
+    failed = logic.run_runner(
+        str(legacy), logic.Request(logic.LOOKUP, 123), python=sys.executable,
+    )
+    assert not failed.ok and logic.lookup_profile(failed, 123) is None
+
+    sleep_runner = _script(tmp_path, 'sleep_runner.py', FAKE_SLEEP)
+    timed_out = logic.run_runner(
+        str(sleep_runner), logic.Request(logic.LOOKUP, 123),
+        python=sys.executable, timeout=0.2,
+    )
+    assert not timed_out.ok and timed_out.uncertain is False
+    assert logic.lookup_profile(timed_out, 123) is None
 
 
 def test_format_search_and_selection_text():
@@ -470,6 +748,27 @@ def test_audit_record_intent_and_clean_operator_and_line_separators(tmp_path):
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o600
 
 
+def test_audit_record_nickname_and_profile_resolution():
+    operator = logic.Operator(qq_id='123456', nickname='小测', card='测试名片')
+    request = logic.Request(logic.GRANT, 123, '联调')
+    with_nickname = logic.audit_record(
+        operator, 123456789, logic.GRANT, ok=None, request=request,
+        key='k1', phase='intent', nickname='三坑',
+    )
+    assert with_nickname['nickname'] == '三坑'
+    ack = dict(ACK, target_profile=PROFILE_123)
+    from_profile = logic.audit_record(
+        operator, 123456789, logic.GRANT, ok=True, request=request,
+        key='k1', result=logic.RunResult(ok=True, action=logic.GRANT, data=ack),
+    )
+    assert from_profile['nickname'] == PROFILE_123['voice_name']
+    without = logic.audit_record(
+        operator, 123456789, logic.GRANT, ok=True, request=request,
+        key='k1', result=logic.RunResult(ok=True, action=logic.GRANT, data=ACK),
+    )
+    assert without['nickname'] is None
+
+
 def test_pending_confirms_ttl_restore_and_isolation():
     now = [100.0]
     pending = logic.PendingConfirms(ttl=60, retry_ttl=600, clock=lambda: now[0])
@@ -484,13 +783,15 @@ def test_pending_confirms_ttl_restore_and_isolation():
     assert pending.take((123456789, '2')) is None
 
     now[0] = 200.0
-    pending.put((123456789, '3'), request)
+    pending.put((123456789, '3'), request, nickname='合成昵称')
     op = pending.take((123456789, '3'))
     op.key = 'qqbot-grant-k'
+    assert op.nickname == '合成昵称'
     pending.restore((123456789, '3'), op)
     now[0] += 300
     retried = pending.take((123456789, '3'))
     assert retried is not None and retried.key == 'qqbot-grant-k'
+    assert retried.nickname == '合成昵称'
     pending.restore((123456789, '3'), retried)
     now[0] += 601
     assert pending.take((123456789, '3')) is None
