@@ -1,4 +1,4 @@
-"""Ybbubble-Ops：仅限指定 QQ 群的测试人员名单运维插件。
+"""Ybbubble-Ops：仅限指定 QQ 群的测试人员名单与账号封禁运维插件。
 
 私聊和其他群一律静默；目标群、受信任本地 runner 路径与解释器都由部署机
 本地 env（`local/bot.env` 或 `nonebot/.env`）提供，仓库不包含任何群号或
@@ -9,19 +9,23 @@
   `ybbubble_ops_logic.py` 顶部说明）；
 - `QQBOT_OPS_PYTHON`：可选，运行 runner 的解释器路径，默认当前解释器。
 
-指令：
+指令（`.ops dev` 沿用群内原有权限；`.ops ban/unban/ban list` 仅限
+`driver.config.superusers` 热加载名单里的超级管理员）：
 - `.ops dev list`：只读查询当前名单与修订号；runner 返回昵称资料时显示
   `昵称（用户 ID）`，旧 runner 无资料时回退纯用户 ID；
 - `.ops dev add <用户 ID> <原因>`：先通过只读 `lookup` 查询昵称后预览添加（查询失败仅回退 ID）；
 - `.ops dev add <昵称> <原因>`：按 YBBubble 昵称搜索候选，回复编号列表，
   同一操作人在 60 秒内发送 `.ops dev select <序号>` 选择后再确认；
 - `.ops dev remove <用户 ID> <原因>`：查询昵称后预览移除；
-- `.ops dev confirm`：确认待处理的添加/移除操作。
+- `.ops dev confirm` / `.ops confirm`：确认待处理的添加/移除/封禁/解封操作；
+- `.ops ban <用户 ID> <原因> --days N|--permanent`：仅超管，lookup 昵称后预览封禁；
+- `.ops unban <用户 ID> <原因>`：仅超管，lookup 昵称后预览解封；
+- `.ops ban list [用户 ID]`：仅超管，只读查询封禁记录。
 
 提交结果未知时待确认状态保留 600 秒，可再次 `confirm` 复用原幂等键重试。
 
-每次实际查询、添加、移除都会在 `data/ybbubble_ops_audit.jsonl` 记录操作人
-QQ id、昵称与群名片，并写入机器人日志（`[ybbubble_ops]` 前缀）。
+每次实际查询、添加、移除、封禁、解封都会在 `data/ybbubble_ops_audit.jsonl`
+记录操作人 QQ id、昵称与群名片，并写入机器人日志（`[ybbubble_ops]` 前缀）。
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-from nonebot import logger, on_command
+from nonebot import get_driver, logger, on_command
 from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, Message, MessageEvent
 from nonebot.params import CommandArg
 from muicebot.plugin import PluginMetadata
@@ -49,10 +53,12 @@ except ImportError:  # 不是从 nonebot 目录启动的，把工程根补进 sy
 
 __plugin_meta__ = PluginMetadata(
     name='Ybbubble-Ops',
-    description='YBBubble 运维：查询与增删测试人员名单（仅限指定群）',
+    description='YBBubble 运维：测试人员名单与账号封禁（仅限指定群，封禁仅超管）',
     usage=(
         '.ops dev list | .ops dev add <用户 ID|昵称> <原因> | '
-        '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm'
+        '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm | '
+        '.ops ban <用户 ID> <原因> --days N|--permanent | .ops unban <用户 ID> <原因> | '
+        '.ops ban list [用户 ID] | .ops confirm'
     ),
 )
 
@@ -70,6 +76,10 @@ gate_logic.register_help_rows([
     ('ops dev select <序号>', '60 秒内选择昵称搜索结果，随后发送 confirm 提交（仅指定群）'),
     ('ops dev remove <用户 ID> <原因>', '预览移除测试账号，60 秒内发送 confirm 提交（仅指定群）'),
     ('ops dev confirm', '确认并提交待处理的添加/移除操作（仅指定群）'),
+    ('ops ban <用户 ID> <原因> --days N|--permanent', '预览封禁账号，60 秒内发送 .ops confirm 提交（仅超管、仅指定群）'),
+    ('ops unban <用户 ID> <原因>', '预览解封账号，60 秒内发送 .ops confirm 提交（仅超管、仅指定群）'),
+    ('ops ban list [用户 ID]', '查看封禁记录（仅超管、仅指定群）'),
+    ('ops confirm', '确认并提交待处理的添加/移除/封禁/解封操作（封禁/解封仅超管）'),
 ])
 
 
@@ -86,6 +96,15 @@ def _operator(event: MessageEvent) -> logic.Operator:
         nickname=logic.clean_display(_sender_field(sender, 'nickname')),
         card=logic.clean_display(_sender_field(sender, 'card')),
     )
+
+
+SUPERUSER_DENIED_TEXT = '仅超级管理员可以使用该命令。'
+
+
+def _is_superuser(event: MessageEvent) -> bool:
+    """读取运行时 superusers 集合（由 plugins/superusers 按 superusers.json 热加载）。"""
+    users = getattr(get_driver().config, 'superusers', None) or ()
+    return str(event.get_user_id()) in {str(user) for user in users}
 
 
 def _log(prefix: str, operator: logic.Operator, extra: str = '') -> None:
@@ -118,7 +137,10 @@ async def _record(
         suffix = '\n（本地审计日志写入失败，请管理员检查机器人日志。）'
         logger.exception(f'[ybbubble_ops] 审计日志写入失败：{type(exc).__name__}')
     if result is not None and not result.ok and result.raw_stderr:
-        logger.warning(f'[ybbubble_ops] runner 原始错误输出：{result.raw_stderr[:800]}')
+        logger.warning(
+            f'[ybbubble_ops] runner 原始错误输出（已脱敏/截断）：'
+            f'{logic.sanitize_log_text(result.raw_stderr)}'
+        )
     extra = ''
     if request is not None:
         if request.user_id:
@@ -229,6 +251,26 @@ async def _show(bot: Bot, event: GroupMessageEvent, operator: logic.Operator) ->
         await bot.send(event, logic.format_list_result(result) + suffix)
 
 
+async def _show_bans(
+    bot: Bot, event: GroupMessageEvent, operator: logic.Operator, request: logic.Request
+) -> None:
+    if _SLOT.locked():
+        await bot.send(event, logic.BUSY_TEXT)
+        return
+    async with _SLOT:
+        result = await asyncio.to_thread(
+            logic.run_runner, _RUNNER, request, python=_PYTHON,
+        )
+        suffix = await _record(
+            operator, event.group_id, logic.BAN_LIST, ok=result.ok, request=request,
+            result=result, error='' if result.ok else result.error,
+        )
+        await bot.send(
+            event,
+            logic.format_ban_list_result(result, request.user_id) + suffix,
+        )
+
+
 async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator) -> None:
     if _SLOT.locked():
         await bot.send(event, logic.BUSY_TEXT)
@@ -239,7 +281,12 @@ async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator)
         await bot.send(event, logic.CONFIRM_EXPIRED_TEXT)
         return
     request = operation.request
-    # 结果未知的重试必须复用原幂等键和原参数，避免重复追加授权/撤销。
+    if request.action in logic.ACCOUNT_MUTATION_ACTIONS and not _is_superuser(event):
+        _PENDING.restore(pending_key, operation, retry=False)
+        _log(f'denied:{request.action}', operator, ' confirm')
+        await bot.send(event, SUPERUSER_DENIED_TEXT)
+        return
+    # 结果未知的重试必须复用原幂等键和原参数，避免重复追加授权/撤销/封禁。
     if operation.key is None:
         operation.key = logic.new_key(request.action)
     operation_key = operation.key
@@ -269,9 +316,14 @@ async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator)
         resolved_nickname = logic.target_nickname(
             result, request.user_id, fallback=operation.nickname,
         )
-        reply = logic.format_mutation_result(
-            request, result, operation_key, nickname=resolved_nickname,
-        )
+        if request.action in logic.ACCOUNT_MUTATION_ACTIONS:
+            reply = logic.format_ban_result(
+                request, result, operation_key, nickname=resolved_nickname,
+            )
+        else:
+            reply = logic.format_mutation_result(
+                request, result, operation_key, nickname=resolved_nickname,
+            )
         suffix = await _record(
             operator, event.group_id, request.action, ok=result.ok, request=request,
             key=operation_key, result=result, error='' if result.ok else result.error,
@@ -304,8 +356,14 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
         await bot.send(event, logic.USAGE)
         return
     operator = _operator(event)
+    if request.action in logic.ACCOUNT_ACTIONS and not _is_superuser(event):
+        _log(f'denied:{request.action}', operator)
+        await bot.send(event, SUPERUSER_DENIED_TEXT)
+        return
     if request.action == logic.LIST:
         await _show(bot, event, operator)
+    elif request.action == logic.BAN_LIST:
+        await _show_bans(bot, event, operator, request)
     elif request.action == logic.CONFIRM:
         await _confirm(bot, event, operator)
     elif request.action == logic.SEARCH:

@@ -1,0 +1,645 @@
+"""本地 runner 新封禁动作测试：只 mock 本地策略 CLI，不连生产 SSH、不真实封禁。"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+RUNNER_PATH = ROOT / 'local-sync' / 'ybbubble_ops_runner.py'
+if not RUNNER_PATH.is_file():  # 兼容只拷贝了 nonebot 目录的环境
+    RUNNER_PATH = Path(__file__).resolve().parents[1] / 'local-sync' / 'ybbubble_ops_runner.py'
+
+
+def _load_runner():
+    spec = importlib.util.spec_from_file_location('ybbubble_ops_runner_under_test', RUNNER_PATH)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+runner = _load_runner()
+
+TS = 1767268800
+PROFILE = {'eims_user_id': 123, 'voice_name': '三坑', 'character_name': '夜殇'}
+BAN_OK = {
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-ban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-ban-1',
+    'ban': {
+        'ban_id': 'ban-uuid-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': TS,
+        'expires_at': TS + 7 * 86400,
+        'lifted_at': None,
+        'created_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+    },
+    'target_profile': PROFILE,
+    'revoked_sessions': 2,
+    'revoked_tickets': 1,
+    'debug_token': 'SECRET-TOKEN',
+}
+UNBAN_OK = {
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-unban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-unban-1',
+    'ban': {
+        'ban_id': 'ban-uuid-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': TS,
+        'expires_at': TS + 7 * 86400,
+        'lifted_at': TS + 3600,
+        'created_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+        'lifted_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+        'lift_reason': '申诉通过',
+    },
+    'target_profile': PROFILE,
+}
+LIST_OK = {
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-ban-list',
+    'outcome': 'ok',
+    'items': [BAN_OK['ban'], dict(UNBAN_OK['ban'], ban_id='ban-uuid-2')],
+    'total': 2,
+    'active_only': False,
+    'target_profile': PROFILE,
+}
+BAN_EXPIRES_ISO = datetime.fromtimestamp(
+    BAN_OK['ban']['expires_at'], tz=timezone.utc
+).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+FAKE_POLICY = '''import json, os, sys
+argv = sys.argv[1:]
+record = os.environ.get("FAKE_RECORD")
+if record:
+    with open(record, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(argv, ensure_ascii=False) + "\\n")
+payload = os.environ.get("FAKE_RESPONSE", "")
+if payload:
+    print(payload)
+stderr_payload = os.environ.get("FAKE_RESPONSE_STDERR", "")
+if stderr_payload:
+    sys.stderr.write(stderr_payload)
+stderr = os.environ.get("FAKE_STDERR", "")
+if stderr:
+    sys.stderr.write(stderr)
+sys.exit(int(os.environ.get("FAKE_RC", "0")))
+'''
+
+
+@pytest.fixture
+def policy(tmp_path, monkeypatch, capsys):
+    script = tmp_path / 'fake-policy.py'
+    script.write_text(FAKE_POLICY, encoding='utf-8')
+    record = tmp_path / 'argv.jsonl'
+    monkeypatch.setenv('OPS_POLICY_SCRIPT', str(script))
+    monkeypatch.setenv('OPS_SSH_HOST', 'loopback-alias')
+    monkeypatch.setenv('OPS_PYTHON', sys.executable)
+    monkeypatch.delenv('OPS_SSH_IDENTITY', raising=False)
+    monkeypatch.setenv('FAKE_RECORD', str(record))
+    monkeypatch.delenv('FAKE_RESPONSE', raising=False)
+    monkeypatch.delenv('FAKE_RESPONSE_STDERR', raising=False)
+    monkeypatch.delenv('FAKE_STDERR', raising=False)
+    monkeypatch.setenv('FAKE_RC', '0')
+
+    class Policy:
+        record_path = record
+
+        @staticmethod
+        def call(args, *, response=None, response_stderr=None, rc=0, stderr=''):
+            if response is not None:
+                monkeypatch.setenv(
+                    'FAKE_RESPONSE',
+                    response if isinstance(response, str) else json.dumps(response, ensure_ascii=False),
+                )
+            else:
+                monkeypatch.delenv('FAKE_RESPONSE', raising=False)
+            if response_stderr is not None:
+                monkeypatch.setenv(
+                    'FAKE_RESPONSE_STDERR',
+                    response_stderr if isinstance(response_stderr, str)
+                    else json.dumps(response_stderr, ensure_ascii=False),
+                )
+            else:
+                monkeypatch.delenv('FAKE_RESPONSE_STDERR', raising=False)
+            monkeypatch.setenv('FAKE_RC', str(rc))
+            monkeypatch.setenv('FAKE_STDERR', stderr)
+            capsys.readouterr()
+            runner.main(args)
+            out = capsys.readouterr().out
+            parsed = json.loads(out)
+            return parsed
+
+        @staticmethod
+        def calls():
+            if not record.exists():
+                return []
+            return [
+                json.loads(line)
+                for line in record.read_text(encoding='utf-8').splitlines()
+                if line.strip()
+            ]
+
+    return Policy
+
+
+def test_runner_ban_argv_timed_permanent_and_identity(policy, monkeypatch):
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏广告', 'qqbot-ban-1'],
+        response=BAN_OK,
+    )
+    assert out['ok'] is True and out['action'] == 'account-ban'
+    assert out['ban']['ban_id'] == 'ban-uuid-1' and out['operation_id'] == 'op-ban-1'
+    assert out['revoked_sessions'] == 2 and out['revoked_tickets'] == 1
+    assert out['idempotent_replay'] is False
+    assert out['target_profile'] == PROFILE
+    assert 'SECRET-TOKEN' not in json.dumps(out, ensure_ascii=False)
+    assert 'debug_token' not in out
+    assert policy.calls()[-1] == [
+        '--ssh', 'loopback-alias',
+        'account-ban',
+        '--user-id=123',
+        '--reason=刷屏广告',
+        f'--expires-at={BAN_EXPIRES_ISO}',
+        '--apply',
+        '--key=qqbot-ban-1',
+    ]
+    assert '--channel' not in policy.calls()[-1]
+
+    permanent = dict(BAN_OK, ban=dict(BAN_OK['ban'], expires_at=None))
+    out = policy.call(['ban', '123', '-', '永久封禁', 'qqbot-ban-2'], response=permanent)
+    assert out['ok'] is True and out['ban']['expires_at'] is None
+    assert policy.calls()[-1] == [
+        '--ssh', 'loopback-alias',
+        'account-ban',
+        '--user-id=123',
+        '--reason=永久封禁',
+        '--permanent',
+        '--apply',
+        '--key=qqbot-ban-2',
+    ]
+
+    monkeypatch.setenv('OPS_SSH_IDENTITY', '/tmp/test-key')
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '原因', 'qqbot-ban-3'],
+        response=BAN_OK,
+    )
+    assert out['ok'] is True
+    assert policy.calls()[-1][:4] == ['--ssh', 'loopback-alias', '-i', '/tmp/test-key']
+
+
+def test_runner_unban_and_ban_list_argv(policy):
+    out = policy.call(['unban', '123', '申诉通过', 'qqbot-unban-1'], response=UNBAN_OK)
+    assert out['ok'] is True and out['action'] == 'account-unban'
+    assert out['ban']['lift_reason'] == '申诉通过'
+    assert policy.calls()[-1] == [
+        '--ssh', 'loopback-alias',
+        'account-unban',
+        '--user-id=123',
+        '--reason=申诉通过',
+        '--apply',
+        '--key=qqbot-unban-1',
+    ]
+
+    out = policy.call(['ban-list'], response=LIST_OK)
+    assert out['ok'] is True and out['action'] == 'account-ban-list'
+    assert out['total'] == 2 and out['active_only'] is False
+    assert len(out['items']) == 2
+    assert policy.calls()[-1] == [
+        '--ssh', 'loopback-alias',
+        'account-ban-list',
+        '--all',
+        '--limit=20',
+    ]
+    filtered = dict(LIST_OK, items=[BAN_OK['ban']], total=1, target_profile=PROFILE)
+    out = policy.call(['ban-list', '123'], response=filtered)
+    assert out['ok'] is True and out['target_profile'] == PROFILE
+    assert policy.calls()[-1] == [
+        '--ssh', 'loopback-alias',
+        'account-ban-list',
+        '--user-id=123',
+        '--all',
+        '--limit=20',
+    ]
+
+
+def test_runner_rejected_unknown_and_malformed_responses(policy):
+    # 服务端形状的 rejected 可能不带 action：按 protocol+outcome 分类为明确拒绝。
+    rejected_no_action = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'rejected',
+        'error_code': 'ACCOUNT_ALREADY_BANNED',
+        'error': '账号当前已被封禁',
+    }
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=rejected_no_action, rc=1,
+    )
+    assert out == {
+        'ok': False,
+        'outcome': 'rejected',
+        'error': '账号当前已被封禁',
+        'error_code': 'ACCOUNT_ALREADY_BANNED',
+        'uncertain': False,
+    }
+    # rejected JSON 打到 stderr 且退出码为 1 时也要能解析，不丢失结构化响应。
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'],
+        response_stderr=rejected_no_action, rc=1,
+    )
+    assert out['ok'] is False and out['outcome'] == 'rejected' and out['uncertain'] is False
+    assert out['error_code'] == 'ACCOUNT_ALREADY_BANNED'
+    # stdout 前面混有日志行时仍能提取 JSON。
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'],
+        response='2026-12-31 log line\n' + json.dumps(rejected_no_action, ensure_ascii=False),
+        rc=1,
+    )
+    assert out['outcome'] == 'rejected' and out['uncertain'] is False
+    code_only = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'rejected',
+        'error_code': 'ACCOUNT_NOT_FOUND',
+    }
+    out = policy.call(['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=code_only, rc=1)
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error'] == '目标账号不存在' and out['error_code'] == 'ACCOUNT_NOT_FOUND'
+    # 服务端结构化拒绝错误中的敏感细节也会脱敏。
+    secret_rejected = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'rejected',
+        'error_code': 'FORBIDDEN',
+        'error': 'SSH --ssh loopback-alias token=SECRET123 连接失败',
+    }
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=secret_rejected, rc=1,
+    )
+    assert out['outcome'] == 'rejected' and out['uncertain'] is False
+    assert 'SECRET123' not in out['error'] and 'loopback-alias' not in out['error']
+    assert 'token=SECRET' not in out['error']
+    # action 存在但不匹配时拒绝为格式无效，而不是当作成功。
+    wrong_action = dict(rejected_no_action, action='account-unban')
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=wrong_action, rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['outcome'] == 'unknown' and out['error'] == '内部策略响应格式无效'
+
+    unknown = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'unknown',
+        'error': '提交后连接断开',
+    }
+    out = policy.call(['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k2'], response=unknown, rc=1)
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['outcome'] == 'unknown' and out['error'] == '提交后连接断开'
+
+    malformed = dict(BAN_OK)
+    malformed.pop('operation_id')
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k3'], response=malformed,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['outcome'] == 'unknown' and out['error'] == '内部策略响应格式无效'
+    bad_list = dict(LIST_OK, total=1)
+    out = policy.call(['ban-list'], response=bad_list)
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error'] == '内部策略响应格式无效'
+    bad_action = dict(UNBAN_OK, action='account-ban')
+    out = policy.call(['unban', '123', '原因', 'k4'], response=bad_action)
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['error'] == '内部策略响应格式无效'
+
+
+def test_runner_ban_response_bound_to_request(policy):
+    # 永久封禁必须返回 expires_at=None；临时封禁必须精确回显发送的到期时间。
+    out = policy.call(['ban', '123', '-', '刷屏', 'k1'], response=BAN_OK)
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['error'] == '内部策略响应格式无效'
+    permanent_ok = dict(BAN_OK, ban=dict(BAN_OK['ban'], expires_at=None))
+    out = policy.call(['ban', '123', '-', '刷屏', 'k1'], response=permanent_ok)
+    assert out['ok'] is True and out['ban']['expires_at'] is None
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=permanent_ok,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    wrong_expires = dict(
+        BAN_OK, ban=dict(BAN_OK['ban'], expires_at=BAN_OK['ban']['expires_at'] + 1),
+    )
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=wrong_expires,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    lifted_ban = dict(
+        BAN_OK,
+        ban=dict(BAN_OK['ban'], lifted_at=BAN_OK['ban']['created_at'] + 60),
+    )
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=lifted_ban,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    not_lifted = dict(UNBAN_OK, ban=dict(UNBAN_OK['ban'], lifted_at=None))
+    out = policy.call(['unban', '123', '原因', 'k2'], response=not_lifted)
+    assert out['ok'] is False and out['uncertain'] is True
+    # 时间戳上界（253402300799）。
+    overflow = dict(BAN_OK, ban=dict(BAN_OK['ban'], created_at=253402300800, expires_at=None))
+    out = policy.call(['ban', '123', '-', '刷屏', 'k1'], response=overflow)
+    assert out['ok'] is False and out['uncertain'] is True
+
+
+def test_runner_transport_failures_and_timeout(policy, monkeypatch):
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'],
+        response='not-json',
+        stderr='操作未完成：SSH 连接失败 --ssh loopback-alias token=SECRET-XYZ',
+        rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['outcome'] == 'unknown'
+    assert out['error'] == runner.GENERIC_UNKNOWN_ERROR
+    for secret in ('SSH 连接失败', 'loopback-alias', 'SECRET-XYZ', 'token='):
+        assert secret not in out['error']
+    out = policy.call(
+        ['ban-list'], response='', stderr='操作未完成：连接失败 --ssh loopback-alias', rc=2,
+    )
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error'] == runner.GENERIC_OPERATION_ERROR
+    assert 'loopback-alias' not in out['error']
+
+    def _timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=['policy'], timeout=120)
+
+    monkeypatch.setattr(runner.subprocess, 'run', _timeout)
+    for args, uncertain in (
+        (['ban', '123', '-', '刷屏', 'k1'], True),
+        (['unban', '123', '原因', 'k1'], True),
+        (['ban-list'], False),
+    ):
+        out = policy.call(args)
+        assert out['ok'] is False and out['uncertain'] is uncertain, args
+        if args[0] == 'ban-list':
+            assert '超时' in out['error']
+        else:
+            assert '超时或结果未知' in out['error'] and '.ops ban list' in out['error']
+            assert out['outcome'] == 'unknown'
+    monkeypatch.undo()
+    monkeypatch.setenv('OPS_SSH_HOST', 'bad host!')
+    out = policy.call(['ban', '123', '-', '刷屏', 'k1'])
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error'] == '运维配置异常，请联系管理员。'
+    assert 'SSH' not in out['error']
+
+
+@pytest.mark.parametrize(
+    'args',
+    [
+        ['ban'],
+        ['ban', '0', '-', '刷屏', 'k'],
+        ['ban', '01', '-', '刷屏', 'k'],
+        ['ban', '2147483648', '-', '刷屏', 'k'],
+        ['ban', '123', '2027-01-01 00:00:00', '刷屏', 'k'],
+        ['ban', '123', '2027-13-40T25:00:00Z', '刷屏', 'k'],
+        ['ban', '123', '1969-12-31T23:59:59Z', '刷屏', 'k'],
+        ['ban', '123', '10000-01-01T00:00:00Z', '刷屏', 'k'],
+        ['ban', '123', '-', '', 'k'],
+        ['ban', '123', '-', '   ', 'k'],
+        ['ban', '123', '-', 'a\x00b', 'k'],
+        ['ban', '123', '-', 'a\nb', 'k'],
+        ['ban', '123', '-', 'x' * 501, 'k'],
+        ['ban', '123', '-', '刷屏', 'bad key'],
+        ['ban', '123', '-', '刷屏', 'k', 'extra'],
+        ['unban'],
+        ['unban', '0', '原因', 'k'],
+        ['unban', '123', '', 'k'],
+        ['unban', '123', 'a\tb', 'k'],
+        ['unban', '123', 'x' * 501, 'k'],
+        ['unban', '123', '原因', 'bad key'],
+        ['ban-list', '0'],
+        ['ban-list', '123', 'extra'],
+        ['unknown-action'],
+    ],
+)
+def test_runner_rejects_invalid_arguments_without_calling_cli(policy, args):
+    out = policy.call(args, response=BAN_OK)
+    assert out['ok'] is False and out['uncertain'] is False
+    assert policy.calls() == []
+
+
+def test_runner_keeps_legacy_dev_commands(policy):
+    snapshot = {
+        'protocol': 'ybb-policy-v1',
+        'channel': 'dev',
+        'dev_testers': [123],
+        'dev_revision': 2,
+    }
+    out = policy.call(['list'], response=snapshot)
+    assert out == {'ok': True, 'items': [123], 'revision': 2}
+    assert policy.calls()[-1] == [
+        '--ssh', 'loopback-alias', '--channel', 'dev', 'show',
+    ]
+    ack = {
+        'protocol': 'ybb-policy-v1',
+        'channel': 'dev',
+        'dev_testers': [123],
+        'dev_revision': 3,
+        'written_revision': 3,
+        'superseded': False,
+        'operation_id': 'op-dev-1',
+        'revoked_sessions': 0,
+        'revoked_tickets': 0,
+    }
+    out = policy.call(['grant', '123', '客户端联调', 'qqbot-grant-1'], response=ack)
+    assert out['ok'] is True and out['operation_id'] == 'op-dev-1'
+    assert policy.calls()[-1] == [
+        '--ssh', 'loopback-alias', '--channel', 'dev',
+        'dev-grant',
+        '--user-id=123',
+        '--reason=客户端联调',
+        '--apply',
+        '--key=qqbot-grant-1',
+    ]
+
+
+def test_runner_dev_cli_failure_keeps_redacted_business_reason(policy):
+    cases = (
+        (['list'], '名单已变化'),
+        (['search', '三坑'], '搜索服务拒绝'),
+        (['lookup', '123'], '账号查询失败'),
+        (['grant', '123', '联调', 'qqbot-grant-1'], '幂等键冲突'),
+        (['revoke', '123', '联调', 'qqbot-revoke-1'], '服务器拒绝'),
+    )
+    for args, reason in cases:
+        out = policy.call(
+            args,
+            response='',
+            stderr=(
+                f'Traceback ignored\n操作未完成：{reason} --ssh internal-host '
+                'token=SECRET123 /opt/qqbot/local/secret.key '
+                'https://internal.example/path root@prod 10.0.0.8'
+            ),
+            rc=1,
+        )
+        assert out['ok'] is False
+        assert out['error'].startswith(reason)
+        for secret in (
+            'internal-host', 'SECRET123', '/opt/qqbot/local/secret.key',
+            'internal.example', 'root@prod', '10.0.0.8', 'Traceback',
+        ):
+            assert secret not in out['error'], (args, secret, out['error'])
+    # 没有“操作未完成：”业务原因时回退通用中文错误，原始 stderr 不外泄。
+    out = policy.call(
+        ['grant', '123', '联调', 'qqbot-grant-1'],
+        response='',
+        stderr='Traceback: --ssh internal-host token=SECRET123',
+        rc=1,
+    )
+    assert out['ok'] is False and out['error'] == runner.GENERIC_OPERATION_ERROR
+    assert out['uncertain'] is False
+    # dev 变更的 stderr 重试提示仍能标记 uncertain。
+    out = policy.call(
+        ['grant', '123', '联调', 'qqbot-grant-1'],
+        response='',
+        stderr='操作未完成：幂等键冲突\n如需重试，请复用原幂等键',
+        rc=1,
+    )
+    assert out['error'] == '幂等键冲突' and out['uncertain'] is True
+    # account 动作仍保持通用中文错误，不直接透传 stderr 业务行。
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'qqbot-ban-1'],
+        response='',
+        stderr='操作未完成：账号不存在 --ssh internal-host token=SECRET123',
+        rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['error'] == runner.GENERIC_UNKNOWN_ERROR
+    assert '账号不存在' not in out['error']
+
+
+def test_runner_ban_replay_lifted_allowed_but_non_replay_rejected(policy):
+    lifted_at = BAN_OK['ban']['created_at'] + 3600
+    replay_lifted = dict(
+        BAN_OK,
+        idempotent_replay=True,
+        ban=dict(BAN_OK['ban'], lifted_at=lifted_at),
+    )
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=replay_lifted,
+    )
+    assert out['ok'] is True and out['idempotent_replay'] is True
+    assert out['ban']['lifted_at'] == lifted_at
+    replay_unlifted = dict(BAN_OK, idempotent_replay=True)
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=replay_unlifted,
+    )
+    assert out['ok'] is True and out['ban']['lifted_at'] is None
+    non_replay_lifted = dict(replay_lifted, idempotent_replay=False)
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=non_replay_lifted,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['error'] == '内部策略响应格式无效'
+    permanent_replay_lifted = dict(
+        BAN_OK,
+        idempotent_replay=True,
+        ban=dict(BAN_OK['ban'], expires_at=None, lifted_at=lifted_at),
+    )
+    out = policy.call(
+        ['ban', '123', '-', '刷屏', 'k1'], response=permanent_replay_lifted,
+    )
+    assert out['ok'] is True and out['ban']['expires_at'] is None
+
+
+def test_runner_ban_list_flat_lifted_by_compat(policy):
+    flat_item = {
+        k: v for k, v in BAN_OK['ban'].items() if k != 'created_by'
+    }
+    flat_item.update({
+        'ban_id': 'ban-flat-1',
+        'lifted_at': TS + 3600,
+        'lift_reason': '申诉通过',
+        'created_by_type': 'ssh',
+        'created_by_id': '1001',
+        'lifted_by_type': 'ssh',
+        'lifted_by_id': '2002',
+        'lifted_by_tier': 'ops',
+    })
+    payload = {
+        'protocol': 'ybb-policy-v1',
+        'action': 'account-ban-list',
+        'outcome': 'ok',
+        'items': [flat_item],
+        'total': 1,
+        'active_only': False,
+    }
+    out = policy.call(['ban-list'], response=payload)
+    assert out['ok'] is True
+    item = out['items'][0]
+    assert item['lifted_by'] == {'type': 'ssh', 'id': '2002', 'tier': 'ops'}
+    assert item['lifted_by_type'] == 'ssh' and item['lifted_by_id'] == '2002'
+    assert item['created_by'] == {'type': 'ssh', 'id': '1001', 'tier': None}
+    assert item['created_by_type'] == 'ssh' and item['created_by_id'] == '1001'
+
+    bad_item = dict(flat_item)
+    bad_item.pop('lifted_by_id')
+    out = policy.call(['ban-list'], response=dict(payload, items=[bad_item]))
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error'] == '内部策略响应格式无效'
+
+
+def test_runner_platform_account_error_json_contract(policy):
+    # 平台 CLI 新契约：拒绝/未知输出含 protocol/outcome/error_code/error 的 JSON，
+    # 可能走 stdout 或 stderr，且退出码非零。
+    platform_rejected = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'rejected',
+        'error_code': 'ACCOUNT_ALREADY_BANNED',
+        'error': '账号当前已被封禁',
+    }
+    expected_rejected = {
+        'ok': False,
+        'outcome': 'rejected',
+        'error': '账号当前已被封禁',
+        'error_code': 'ACCOUNT_ALREADY_BANNED',
+        'uncertain': False,
+    }
+    for kwargs in (
+        {'response': platform_rejected, 'rc': 1},
+        {'response_stderr': platform_rejected, 'rc': 1},
+        {'response': json.dumps(platform_rejected, ensure_ascii=False), 'rc': 0},
+    ):
+        out = policy.call(
+            ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], **kwargs
+        )
+        assert out == expected_rejected, kwargs
+
+    platform_unknown = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'unknown',
+        'error_code': 'INTERNAL_ERROR',
+        'error': '提交后连接中断',
+    }
+    for action_args, kwargs in (
+        (['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k2'], {'response': platform_unknown, 'rc': 1}),
+        (['unban', '123', '申诉', 'k3'], {'response_stderr': platform_unknown, 'rc': 2}),
+    ):
+        out = policy.call(action_args, **kwargs)
+        assert out['ok'] is False and out['outcome'] == 'unknown'
+        assert out['uncertain'] is True
+        assert out['error_code'] == 'INTERNAL_ERROR'
+        assert out['error'] == '提交后连接中断'
+
+    list_rejected = dict(platform_rejected, error_code='FORBIDDEN', error='无权查询')
+    out = policy.call(['ban-list'], response_stderr=list_rejected, rc=1)
+    assert out['ok'] is False and out['outcome'] == 'rejected'
+    assert out['uncertain'] is False and out['error_code'] == 'FORBIDDEN'

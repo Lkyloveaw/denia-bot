@@ -872,3 +872,841 @@ def test_pending_confirms_ttl_restore_and_isolation():
     pending.restore((123456789, '3'), retried)
     now[0] += 601
     assert pending.take((123456789, '3')) is None
+
+
+# ---------------------------------------------------------------------------
+# 账号封禁（.ops ban / unban / ban list）纯逻辑测试
+# ---------------------------------------------------------------------------
+
+FIXED_NOW = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
+FIXED_TS = int(FIXED_NOW.timestamp())
+
+BAN_DATA = {
+    'ok': True,
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-ban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-ban-1',
+    'ban': {
+        'ban_id': 'ban-uuid-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': FIXED_TS,
+        'expires_at': FIXED_TS + 7 * 86400,
+        'lifted_at': None,
+        'created_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+    },
+    'target_profile': PROFILE_123,
+    'revoked_sessions': 2,
+    'revoked_tickets': 1,
+}
+
+UNBAN_DATA = {
+    'ok': True,
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-unban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-unban-1',
+    'ban': {
+        'ban_id': 'ban-uuid-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': FIXED_TS,
+        'expires_at': FIXED_TS + 7 * 86400,
+        'lifted_at': FIXED_TS + 3600,
+        'created_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+        'lifted_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+        'lift_reason': '申诉通过',
+    },
+    'target_profile': PROFILE_123,
+}
+
+BAN_LIST_DATA = {
+    'ok': True,
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-ban-list',
+    'outcome': 'ok',
+    'items': [
+        dict(BAN_DATA['ban'], lifted_at=None, expires_at=None, ban_id='ban-active-perm'),
+        dict(BAN_DATA['ban'], lifted_at=None, expires_at=FIXED_TS + 86400, ban_id='ban-active-temp'),
+        dict(
+            BAN_DATA['ban'], lifted_at=None,
+            created_at=FIXED_TS - 3600, expires_at=FIXED_TS - 60,
+            ban_id='ban-expired',
+        ),
+        dict(
+            UNBAN_DATA['ban'],
+            lifted_at=FIXED_TS + 100,
+            ban_id='ban-lifted',
+            lift_reason='申诉通过',
+        ),
+    ],
+    'total': 4,
+    'active_only': False,
+    'target_profile': PROFILE_123,
+}
+
+
+def test_ban_limits():
+    assert logic.MAX_BAN_REASON_LENGTH == 500
+    assert logic.MIN_BAN_DAYS == 1
+    assert logic.MAX_BAN_DAYS == 3650
+
+
+@pytest.mark.parametrize(
+    ('raw', 'expected'),
+    [
+        ('ban 123 刷屏广告 --days 7', logic.Request(
+            logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+        )),
+        ('BAN 2147483647 原因 带空格 --days 3650', logic.Request(
+            logic.BAN, 2147483647, '原因 带空格',
+            expires_at=FIXED_TS + 3650 * 86400, days=3650,
+        )),
+        (' ban  123   刷屏广告  --permanent ', logic.Request(
+            logic.BAN, 123, '刷屏广告', permanent=True,
+        )),
+        ('ban 1 ' + 'a' * 500 + ' --permanent', logic.Request(
+            logic.BAN, 1, 'a' * 500, permanent=True,
+        )),
+        ('unban 123 申诉通过', logic.Request(logic.UNBAN, 123, '申诉通过')),
+        ('UNBAN 123 原因 带空格', logic.Request(logic.UNBAN, 123, '原因 带空格')),
+        ('unban 123 ' + 'b' * 500, logic.Request(logic.UNBAN, 123, 'b' * 500)),
+        ('ban list', logic.Request(logic.BAN_LIST)),
+        ('ban LIST', logic.Request(logic.BAN_LIST)),
+        ('ban list 123', logic.Request(logic.BAN_LIST, 123)),
+        ('confirm', logic.Request(logic.CONFIRM)),
+        (' dev confirm ', logic.Request(logic.CONFIRM)),
+    ],
+)
+def test_parse_ban_commands(raw, expected):
+    assert logic.parse_command(raw, now=FIXED_NOW) == expected
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        'ban',
+        'ban 123',
+        'ban 123 刷屏',
+        'ban 123 刷屏 --days',
+        'ban 123 刷屏 --days 0',
+        'ban 123 刷屏 --days 3651',
+        'ban 123 刷屏 --days -1',
+        'ban 123 刷屏 --days abc',
+        'ban 123 刷屏 --days 07',
+        'ban 123 刷屏 --days 7 extra',
+        'ban 123 刷屏 --permanent extra',
+        'ban 123 刷屏 --days 7 --permanent',
+        'ban 123 刷屏 --permanent --days 7',
+        'ban 123 --days 7',
+        'ban 123 --permanent',
+        'ban 0 刷屏 --permanent',
+        'ban 01 刷屏 --permanent',
+        'ban 2147483648 刷屏 --permanent',
+        'ban -1 刷屏 --permanent',
+        'ban 123 刷屏\x00 --permanent',
+        'ban 123 刷\n屏 --permanent',
+        'ban 123 刷\t屏 --permanent',
+        'ban 123 ' + 'a' * 501 + ' --permanent',
+        'ban list 0',
+        'ban list 123 extra',
+        'ban list --all',
+        'ban 123x 刷屏 --permanent',
+        'unban',
+        'unban 123',
+        'unban 123  ',
+        'unban 0 原因',
+        'unban 123 a\x01b',
+        'unban 123 ' + 'b' * 501,
+        'confirm now',
+        'confirm 123',
+        'dev confirm now',
+    ],
+)
+def test_parse_ban_rejects_invalid(raw):
+    assert logic.parse_command(raw, now=FIXED_NOW) is None
+
+
+def test_ban_reason_trim_and_unban_validation():
+    parsed = logic.parse_command('ban 123   原因 前后有空格   --days 1', now=FIXED_NOW)
+    assert parsed == logic.Request(
+        logic.BAN, 123, '原因 前后有空格', expires_at=FIXED_TS + 86400, days=1,
+    )
+    unban = logic.parse_command('unban 123   原因 带空格  ', now=FIXED_NOW)
+    assert unban == logic.Request(logic.UNBAN, 123, '原因 带空格')
+    assert logic.normalize_ban_reason('  x  ') == 'x'
+    assert logic.normalize_ban_reason('   ') is None
+    assert logic.normalize_ban_reason('a' * 500) == 'a' * 500
+    assert logic.normalize_ban_reason('a' * 501) is None
+    assert logic.normalize_ban_reason('a\x7fb') is None
+    assert logic.normalize_ban_reason('a\u2028b') is None
+
+
+def test_build_runner_argv_ban_actions():
+    runner = '/opt/qqbot/local/runner.py'
+    expires = int(datetime(2027, 1, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp())
+    timed = logic.Request(logic.BAN, 123, '刷屏; $(id)', expires_at=expires, days=7)
+    assert logic.build_runner_argv('py', runner, timed, key='qqbot-ban-1') == [
+        'py', '-I', runner, 'ban', '123', '2027-01-01T00:00:00Z', '刷屏; $(id)', 'qqbot-ban-1',
+    ]
+    permanent = logic.Request(logic.BAN, 123, '刷屏', permanent=True)
+    assert logic.build_runner_argv('py', runner, permanent, key='qqbot-ban-2') == [
+        'py', '-I', runner, 'ban', '123', '-', '刷屏', 'qqbot-ban-2',
+    ]
+    unban = logic.Request(logic.UNBAN, 123, '申诉通过')
+    assert logic.build_runner_argv('py', runner, unban, key='qqbot-unban-1') == [
+        'py', '-I', runner, 'unban', '123', '申诉通过', 'qqbot-unban-1',
+    ]
+    assert logic.build_runner_argv('py', runner, logic.Request(logic.BAN_LIST)) == [
+        'py', '-I', runner, 'ban-list',
+    ]
+    assert logic.build_runner_argv('py', runner, logic.Request(logic.BAN_LIST, 123)) == [
+        'py', '-I', runner, 'ban-list', '123',
+    ]
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, timed)  # 缺 key
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, timed, key='bad key')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.BAN, 0, 'x', permanent=True), key='k')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.BAN, 1, ' ', permanent=True), key='k')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.BAN, 1, 'x'), key='k')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner, logic.Request(logic.BAN, 1, 'x', expires_at=0), key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner, logic.Request(logic.BAN, 1, 'x', expires_at=expires, permanent=True), key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner, logic.Request(logic.UNBAN, 1, 'x', permanent=True), key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.UNBAN, 1, 'x'))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.BAN_LIST, 123), key='k')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.BAN_LIST, 123, 'x'))
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, logic.Request(logic.BAN_LIST, 2147483648))
+
+
+def test_new_key_ban_actions():
+    now = datetime(2026, 12, 31, 8, 9, 10, tzinfo=timezone.utc)
+    assert logic.new_key(logic.BAN, now=now, token='abc') == 'qqbot-ban-20261231T080910Z-abc'
+    assert logic.new_key(logic.UNBAN, now=now, token='abc') == 'qqbot-unban-20261231T080910Z-abc'
+    for action in (logic.BAN, logic.UNBAN):
+        key = logic.new_key(action)
+        assert logic._KEY_RE.fullmatch(key)
+    for action in (logic.LIST, logic.BAN_LIST, logic.SEARCH, logic.CONFIRM):
+        with pytest.raises(ValueError):
+            logic.new_key(action)
+
+
+def test_parse_runner_output_ban_ok_and_strict_validation():
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    ok = logic.parse_runner_output('ban', 0, json.dumps(BAN_DATA), '', request)
+    assert ok.ok and ok.action == logic.BAN and ok.uncertain is False
+    assert ok.data['ban']['ban_id'] == 'ban-uuid-1'
+    assert ok.data['operation_id'] == 'op-ban-1'
+    # 严格校验：旧 dev snapshot 结构不能冒充封禁成功响应。
+    legacy = {'ok': True, 'items': [123], 'revision': 4}
+    legacy_result = logic.parse_runner_output('ban', 0, json.dumps(legacy), '', request)
+    assert not legacy_result.ok and legacy_result.uncertain is True
+
+    bad_payloads = [
+        dict(BAN_DATA, protocol='other'),
+        dict(BAN_DATA, action='account-unban'),
+        dict(BAN_DATA, outcome='ok'),
+        dict(BAN_DATA, idempotent_replay='false'),
+        dict(BAN_DATA, operation_id=''),
+        dict(BAN_DATA, operation_id='op\n1'),
+        dict(BAN_DATA, revoked_sessions=-1),
+        dict(BAN_DATA, revoked_tickets='1'),
+        dict(BAN_DATA, ban='x'),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], ban_id='')),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], eims_user_id=456)),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], eims_user_id=True)),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], reason='')),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], reason='a\x00b')),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], created_at='1700000000')),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], expires_at=FIXED_TS - 1, created_at=FIXED_TS)),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], lifted_at='x')),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], created_by={'type': 'ssh', 'id': '', 'tier': None})),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], lifted_by={'type': 'ssh'})),
+        dict(BAN_DATA, ban=dict(BAN_DATA['ban'], lift_reason='a\x01b')),
+    ]
+    for bad in bad_payloads:
+        result = logic.parse_runner_output('ban', 0, json.dumps(bad), '', request)
+        assert not result.ok and result.uncertain is True, bad
+    # 未传 request 时仍校验结构，但无法核对目标 ID；传入 request 时 ID 必须匹配。
+    other_request = logic.Request(logic.BAN, 456, 'x', permanent=True)
+    mismatch = logic.parse_runner_output('ban', 0, json.dumps(BAN_DATA), '', other_request)
+    assert not mismatch.ok and mismatch.uncertain is True
+
+
+def test_parse_runner_output_unban_ok_and_validation():
+    request = logic.Request(logic.UNBAN, 123, '申诉通过')
+    ok = logic.parse_runner_output('unban', 0, json.dumps(UNBAN_DATA), '', request)
+    assert ok.ok and ok.action == logic.UNBAN and ok.uncertain is False
+    assert ok.data['ban']['lifted_at'] == FIXED_TS + 3600
+    # unban 允许不带 revoked_sessions/revoked_tickets
+    minimal = dict(UNBAN_DATA)
+    assert logic.parse_runner_output('unban', 0, json.dumps(minimal), '', request).ok
+    lifted_none = dict(UNBAN_DATA, ban=dict(UNBAN_DATA['ban'], lifted_at=None))
+    bad = logic.parse_runner_output('unban', 0, json.dumps(lifted_none), '', request)
+    assert not bad.ok and bad.uncertain is True
+    wrong_action = dict(UNBAN_DATA, action='account-ban')
+    assert not logic.parse_runner_output('unban', 0, json.dumps(wrong_action), '', request).ok
+    wrong_id = logic.Request(logic.UNBAN, 456, 'x')
+    assert not logic.parse_runner_output('unban', 0, json.dumps(UNBAN_DATA), '', wrong_id).ok
+
+
+def test_parse_runner_output_ban_list_ok_and_validation():
+    ok = logic.parse_runner_output('ban-list', 0, json.dumps(BAN_LIST_DATA), '')
+    assert ok.ok and ok.action == logic.BAN_LIST and ok.uncertain is False
+    assert len(ok.data['items']) == 4
+    filtered = logic.Request(logic.BAN_LIST, 123)
+    assert logic.parse_runner_output('ban-list', 0, json.dumps(BAN_LIST_DATA), '', filtered).ok
+    wrong_filter = logic.Request(logic.BAN_LIST, 456)
+    bad_filter = logic.parse_runner_output(
+        'ban-list', 0, json.dumps(BAN_LIST_DATA), '', wrong_filter,
+    )
+    assert not bad_filter.ok and bad_filter.uncertain is False
+    bad_payloads = [
+        dict(BAN_LIST_DATA, action='account-ban'),
+        dict(BAN_LIST_DATA, outcome='applied'),
+        dict(BAN_LIST_DATA, items='x'),
+        dict(BAN_LIST_DATA, total='4'),
+        dict(BAN_LIST_DATA, total=3),
+        dict(BAN_LIST_DATA, active_only='no'),
+        dict(BAN_LIST_DATA, items=[dict(BAN_LIST_DATA['items'][0]), dict(BAN_LIST_DATA['items'][0])]),
+        dict(BAN_LIST_DATA, items=[dict(BAN_LIST_DATA['items'][0], eims_user_id=0)]),
+        dict(BAN_LIST_DATA, items=[dict(BAN_LIST_DATA['items'][0], lifted_at='bad')]),
+        dict(BAN_LIST_DATA, items=[dict(BAN_LIST_DATA['items'][0], created_at=False)]),
+    ]
+    for bad in bad_payloads:
+        result = logic.parse_runner_output('ban-list', 0, json.dumps(bad), '')
+        assert not result.ok and result.uncertain is False, bad
+
+
+def test_parse_runner_output_ban_failure_classification():
+    # rejected：明确拒绝，不重试。
+    rejected_payload = {
+        'ok': False,
+        'outcome': 'rejected',
+        'error_code': 'ACCOUNT_ALREADY_BANNED',
+        'error': '账号当前已被封禁',
+        'uncertain': False,
+    }
+    rejected = logic.parse_runner_output('ban', 1, json.dumps(rejected_payload), '')
+    assert not rejected.ok and rejected.uncertain is False
+    assert rejected.error == '账号当前已被封禁'
+    assert rejected.data['error_code'] == 'ACCOUNT_ALREADY_BANNED'
+    # 缺 error 文本时按 error_code 回退中文提示。
+    code_only = logic.parse_runner_output(
+        'unban', 1, json.dumps({'ok': False, 'outcome': 'rejected', 'error_code': 'ACCOUNT_BAN_NOT_FOUND'}), '',
+    )
+    assert not code_only.ok and code_only.uncertain is False
+    assert code_only.error == '未找到有效的封禁记录'
+    # rejected 即使 runner 标了 uncertain 也不重试。
+    forced = logic.parse_runner_output(
+        'ban', 1,
+        json.dumps(dict(rejected_payload, uncertain=True)), '',
+    )
+    assert not forced.ok and forced.uncertain is False
+    # unknown / uncertain：保留 key 重试。
+    unknown = logic.parse_runner_output(
+        'ban', 1, json.dumps({'ok': False, 'outcome': 'unknown', 'error': '提交后连接断开', 'uncertain': True}), '',
+    )
+    assert not unknown.ok and unknown.uncertain is True and unknown.error == '提交后连接断开'
+    uncertain = logic.parse_runner_output(
+        'unban', 1, json.dumps({'ok': False, 'error': '结果未知', 'uncertain': True}), '',
+    )
+    assert not uncertain.ok and uncertain.uncertain is True
+    plain_failed = logic.parse_runner_output(
+        'ban', 1, json.dumps({'ok': False, 'error': '失败', 'uncertain': False}), '',
+    )
+    assert not plain_failed.ok and plain_failed.uncertain is False
+    # malformed / 非零退出：变更动作按结果未知；ban-list 只读不保留重试。
+    assert not logic.parse_runner_output('ban', 0, 'not json', '').ok
+    assert logic.parse_runner_output('ban', 0, 'not json', '').uncertain is True
+    assert logic.parse_runner_output('unban', 7, '', 'Traceback').uncertain is True
+    assert logic.parse_runner_output('ban-list', 7, '', 'Traceback').uncertain is False
+    nonzero_ok = logic.parse_runner_output('ban', 1, json.dumps(BAN_DATA), '')
+    assert not nonzero_ok.ok and nonzero_ok.uncertain is True
+
+
+def test_format_timestamp_explicit_zones():
+    text = logic.format_timestamp(int(datetime(2027, 1, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp()))
+    assert '2027-01-01 00:00:00 UTC' in text
+    assert '本地' in text and 'UTC' in text
+
+
+def test_preview_text_ban_and_unban():
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    preview = logic.preview_text(request, '三坑')
+    assert '即将封禁账号：用户 ID=123（昵称：三坑）' in preview
+    assert '原因：刷屏广告' in preview
+    assert '到期时间：' in preview and 'UTC' in preview and '本地' in preview
+    assert '.ops confirm' in preview and '60 秒' in preview
+    permanent = logic.preview_text(logic.Request(logic.BAN, 123, '刷屏', permanent=True))
+    assert '到期时间：永久' in permanent and '昵称：' not in permanent
+    unban = logic.preview_text(logic.Request(logic.UNBAN, 123, '申诉通过'), '三坑')
+    assert '即将解封账号：用户 ID=123（昵称：三坑）' in unban
+    assert '原因：申诉通过' in unban and '不会恢复' in unban and '.ops confirm' in unban
+    with pytest.raises(ValueError):
+        logic.preview_text(logic.Request(logic.BAN_LIST))
+
+
+def test_format_ban_result_success_failure_and_replay():
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    result = logic.RunResult(ok=True, action=logic.BAN, data=BAN_DATA)
+    text = logic.format_ban_result(request, result, 'qqbot-ban-1')
+    assert '已封禁账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=123）' in text
+    assert '封禁原因：刷屏广告' in text
+    assert '到期时间：' in text and 'UTC' in text
+    assert '封禁 ID：ban-uuid-1' in text and '操作 ID：op-ban-1' in text
+    assert '已撤销活动会话 2 个、票据 1 个' in text
+    assert '幂等重放' not in text
+
+    replay = dict(BAN_DATA, idempotent_replay=True)
+    replay_text = logic.format_ban_result(
+        logic.Request(logic.BAN, 123, '刷屏', permanent=True),
+        logic.RunResult(ok=True, action=logic.BAN, data=replay), 'k',
+    )
+    assert '幂等重放' in replay_text
+    permanent_data = dict(BAN_DATA, ban=dict(BAN_DATA['ban'], expires_at=None))
+    permanent_text = logic.format_ban_result(
+        logic.Request(logic.BAN, 123, '刷屏', permanent=True),
+        logic.RunResult(ok=True, action=logic.BAN, data=permanent_data), 'k',
+    )
+    assert '封禁期限：永久' in permanent_text
+
+    unban_text = logic.format_ban_result(
+        logic.Request(logic.UNBAN, 123, '申诉通过'),
+        logic.RunResult(ok=True, action=logic.UNBAN, data=UNBAN_DATA), 'k',
+    )
+    assert '已解封账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=123）' in unban_text
+    assert '解封原因：申诉通过' in unban_text
+    assert '解封时间：' in unban_text and '说明：解封不会恢复' in unban_text
+
+    failed = logic.format_ban_result(
+        request, logic.RunResult(ok=False, action=logic.BAN, error='连接失败'), 'k1',
+    )
+    assert failed == '操作未完成：连接失败'
+    uncertain = logic.format_ban_result(
+        request,
+        logic.RunResult(ok=False, action=logic.BAN, error='请求超时或结果未知', uncertain=True),
+        'qqbot-ban-x',
+    )
+    assert '操作未完成：请求超时或结果未知' in uncertain
+    assert '.ops ban list 123' in uncertain and '600 秒内' in uncertain
+    assert '复用原操作键 qqbot-ban-x' in uncertain
+    rejected = logic.format_ban_result(
+        request,
+        logic.RunResult(
+            ok=False, action=logic.BAN, error='账号当前已被封禁',
+            data={'outcome': 'rejected', 'error_code': 'ACCOUNT_ALREADY_BANNED'},
+        ),
+        'qqbot-ban-x',
+    )
+    assert rejected == '操作未完成：账号当前已被封禁'
+    assert '复用原操作键' not in rejected
+
+
+def test_format_ban_list_result_status_and_length_limit():
+    text = logic.format_ban_list_result(
+        logic.RunResult(ok=True, action=logic.BAN_LIST, data=BAN_LIST_DATA),
+        now=FIXED_TS + 1000,
+    )
+    assert '封禁记录（共 4 条，含已解封/已到期）：' in text
+    assert '永久封禁（生效中）' in text
+    assert '封禁中（至 ' in text
+    assert '已到期（' in text
+    assert '已解封（' in text
+    assert '原因：刷屏广告' in text
+    assert '操作者 ssh/1001' in text
+    assert '解封原因：申诉通过' in text
+    filtered = logic.format_ban_list_result(
+        logic.RunResult(
+            ok=True, action=logic.BAN_LIST,
+            data=dict(BAN_LIST_DATA, items=BAN_LIST_DATA['items'][:1], total=1, active_only=True),
+        ),
+        user_id=123, now=FIXED_TS + 1000,
+    )
+    assert '封禁记录（用户 ID=123，共 1 条，仅未解封）：' in filtered
+    assert '三坑' in filtered or PROFILE_123['voice_name'] in filtered
+    empty = logic.format_ban_list_result(
+        logic.RunResult(ok=True, action=logic.BAN_LIST, data=dict(BAN_LIST_DATA, items=[], total=0)),
+    )
+    assert '（无记录）' in empty and '共 0 条' in empty
+    failed = logic.format_ban_list_result(
+        logic.RunResult(ok=False, action=logic.BAN_LIST, error='连接失败'),
+    )
+    assert failed == '查询失败：连接失败'
+
+    many_items = [
+        dict(BAN_DATA['ban'], ban_id=f'ban-{i}', eims_user_id=1000 + i, reason='原因' * 80)
+        for i in range(15)
+    ]
+    limited = logic.format_ban_list_result(
+        logic.RunResult(
+            ok=True, action=logic.BAN_LIST,
+            data=dict(BAN_LIST_DATA, items=many_items, total=15),
+        ),
+        now=FIXED_TS + 1000,
+    )
+    assert '10. ' in limited and '11. ' not in limited
+    assert '仅显示前 10 条，其余 5 条' in limited
+    assert len(limited) < 4000
+
+
+def test_audit_record_ban_and_ban_list(tmp_path):
+    operator = logic.Operator(qq_id='123456', nickname='管理', card='超管')
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    intent = logic.audit_record(
+        operator, 123456789, logic.BAN, ok=None, request=request,
+        key='qqbot-ban-1', phase='intent', nickname='三坑',
+    )
+    assert intent['action'] == logic.BAN
+    assert intent['user_id'] == 123 and intent['reason'] == '刷屏广告'
+    assert intent['expires_at'] == FIXED_TS + 7 * 86400
+    assert intent['permanent'] is False
+    assert intent['key'] == 'qqbot-ban-1' and intent['phase'] == 'intent'
+    assert intent['ok'] is None and intent['ban_id'] is None
+    result = logic.audit_record(
+        operator, 123456789, logic.BAN, ok=True, request=request,
+        key='qqbot-ban-1', result=logic.RunResult(ok=True, action=logic.BAN, data=BAN_DATA),
+    )
+    assert result['phase'] == 'result' and result['ok'] is True
+    assert result['nickname'] == PROFILE_123['voice_name']
+    assert result['ban_id'] == 'ban-uuid-1'
+    assert result['result']['operation_id'] == 'op-ban-1'
+    assert result['result']['ban_id'] == 'ban-uuid-1'
+    assert result['result']['outcome'] == 'applied'
+    assert result['result']['idempotent_replay'] is False
+    assert result['result']['revoked_sessions'] == 2
+
+    permanent_request = logic.Request(logic.BAN, 123, '永久封禁', permanent=True)
+    permanent = logic.audit_record(
+        operator, 123456789, logic.BAN, ok=None, request=permanent_request,
+        key='k2', phase='intent',
+    )
+    assert permanent['expires_at'] is None and permanent['permanent'] is True
+
+    rejected = logic.audit_record(
+        operator, 123456789, logic.BAN, ok=False, request=request, key='qqbot-ban-1',
+        result=logic.RunResult(
+            ok=False, action=logic.BAN, error='账号当前已被封禁',
+            data={'ok': False, 'outcome': 'rejected', 'error_code': 'ACCOUNT_ALREADY_BANNED'},
+        ),
+        error='账号当前已被封禁',
+    )
+    assert rejected['ok'] is False
+    assert rejected['result']['outcome'] == 'rejected'
+    assert rejected['result']['error_code'] == 'ACCOUNT_ALREADY_BANNED'
+    assert rejected['error'] == '账号当前已被封禁'
+
+    list_request = logic.Request(logic.BAN_LIST, 123)
+    listed = logic.audit_record(
+        operator, 123456789, logic.BAN_LIST, ok=True, request=list_request,
+        result=logic.RunResult(ok=True, action=logic.BAN_LIST, data=BAN_LIST_DATA),
+    )
+    assert listed['user_id'] == 123
+    assert listed['reason'] is None and listed['expires_at'] is None
+    assert listed['result'] == {'outcome': 'ok', 'total': 4, 'active_only': False}
+    assert listed['nickname'] == PROFILE_123['voice_name']
+    unfiltered = logic.audit_record(
+        operator, 123456789, logic.BAN_LIST, ok=True,
+        request=logic.Request(logic.BAN_LIST),
+        result=logic.RunResult(ok=True, action=logic.BAN_LIST, data=BAN_LIST_DATA),
+    )
+    assert unfiltered['user_id'] is None and unfiltered['nickname'] is None
+
+    target = tmp_path / 'audit.jsonl'
+    logic.write_audit(intent, target)
+    logic.write_audit(result, target)
+    lines = [json.loads(line) for line in target.read_text(encoding='utf-8').splitlines()]
+    assert [line['phase'] for line in lines] == ['intent', 'result']
+    assert all(line['key'] == 'qqbot-ban-1' for line in lines)
+
+
+def test_run_runner_ban_argv_and_uncertain_timeout(tmp_path):
+    body = '''import json, sys
+args = sys.argv[1:]
+assert args[0] == 'ban' and args[1] == '123'
+assert args[3] == '刷屏; $(id)'
+payload = dict(BAN_DATA)
+payload['operation_id'] = json.dumps(args, ensure_ascii=False)
+print(json.dumps(payload, ensure_ascii=False))
+'''.replace('BAN_DATA', repr(BAN_DATA))
+    runner = _script(tmp_path, 'ban_runner.py', body)
+    request = logic.Request(
+        logic.BAN, 123, '刷屏; $(id)',
+        expires_at=BAN_DATA['ban']['expires_at'],
+        days=7,
+    )
+    result = logic.run_runner(str(runner), request, key='qqbot-ban-1', python=sys.executable)
+    assert result.ok
+    argv = json.loads(result.data['operation_id'])
+    assert argv == [
+        'ban', '123', logic.iso_utc(BAN_DATA['ban']['expires_at']),
+        '刷屏; $(id)', 'qqbot-ban-1',
+    ]
+
+    sleep_runner = _script(tmp_path, 'sleep_runner.py', FAKE_SLEEP)
+    for action, request_obj, uncertain in (
+        (logic.BAN, logic.Request(logic.BAN, 1, 'x', permanent=True), True),
+        (logic.UNBAN, logic.Request(logic.UNBAN, 1, 'x'), True),
+        (logic.BAN_LIST, logic.Request(logic.BAN_LIST), False),
+    ):
+        res = logic.run_runner(
+            str(sleep_runner), request_obj, key='k' if action != logic.BAN_LIST else None,
+            python=sys.executable, timeout=0.2,
+        )
+        assert not res.ok and res.uncertain is uncertain, action
+        if action == logic.BAN_LIST:
+            assert '超时' in res.error
+        else:
+            assert '超时或结果未知' in res.error and '.ops ban list' in res.error
+
+
+def test_ban_response_bound_to_request_and_timestamp_bounds():
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    assert logic.parse_runner_output('ban', 0, json.dumps(BAN_DATA), '', request).ok
+    # 永久请求必须返回 expires_at=None。
+    permanent_request = logic.Request(logic.BAN, 123, '刷屏广告', permanent=True)
+    res = logic.parse_runner_output('ban', 0, json.dumps(BAN_DATA), '', permanent_request)
+    assert not res.ok and res.uncertain is True
+    permanent_data = dict(BAN_DATA, ban=dict(BAN_DATA['ban'], expires_at=None))
+    assert logic.parse_runner_output(
+        'ban', 0, json.dumps(permanent_data), '', permanent_request,
+    ).ok
+    # 临时请求必须精确回显预览确定的 expires_at。
+    res = logic.parse_runner_output('ban', 0, json.dumps(permanent_data), '', request)
+    assert not res.ok and res.uncertain is True
+    wrong_expires = dict(
+        BAN_DATA, ban=dict(BAN_DATA['ban'], expires_at=FIXED_TS + 8 * 86400),
+    )
+    res = logic.parse_runner_output('ban', 0, json.dumps(wrong_expires), '', request)
+    assert not res.ok and res.uncertain is True
+    # ban 成功必须 lifted_at 为空；unban 成功必须非空。
+    lifted = dict(
+        BAN_DATA, ban=dict(BAN_DATA['ban'], lifted_at=FIXED_TS + 60),
+    )
+    res = logic.parse_runner_output('ban', 0, json.dumps(lifted), '', request)
+    assert not res.ok and res.uncertain is True
+    unban_request = logic.Request(logic.UNBAN, 123, '申诉通过')
+    not_lifted = dict(UNBAN_DATA, ban=dict(UNBAN_DATA['ban'], lifted_at=None))
+    res = logic.parse_runner_output('unban', 0, json.dumps(not_lifted), '', unban_request)
+    assert not res.ok and res.uncertain is True
+    # 请求动作与校验器不符也拒绝。
+    assert not logic.valid_ban_result(dict(BAN_DATA, ok=True), logic.Request(logic.UNBAN, 123, 'x'))
+    assert not logic.valid_unban_result(dict(UNBAN_DATA, ok=True), request)
+    assert not logic.valid_ban_list_result(dict(BAN_LIST_DATA, ok=True), request)
+
+    # 时间戳上界：≤253402300799。
+    assert logic.MAX_TIMESTAMP == 253402300799
+    boundary_ok = {
+        'ban_id': 'b', 'eims_user_id': 123, 'reason': 'x',
+        'created_at': logic.MAX_TIMESTAMP - 10,
+        'expires_at': logic.MAX_TIMESTAMP,
+        'lifted_at': None,
+    }
+    assert logic.valid_ban_record(boundary_ok)
+    for bad in (
+        dict(boundary_ok, created_at=logic.MAX_TIMESTAMP + 1, expires_at=None),
+        dict(boundary_ok, expires_at=logic.MAX_TIMESTAMP + 1),
+        dict(boundary_ok, lifted_at=logic.MAX_TIMESTAMP + 1),
+        dict(boundary_ok, created_at=-1),
+    ):
+        assert not logic.valid_ban_record(bad), bad
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', '/r.py',
+            logic.Request(logic.BAN, 1, 'x', expires_at=logic.MAX_TIMESTAMP + 1),
+            key='k',
+        )
+    # 解析时 now 极端也会拒绝越界到期时间。
+    assert logic.parse_command(
+        'ban 123 原因 --days 1', now=datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+    ) is None
+
+
+def test_format_timestamp_fallback():
+    normal = int(datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp())
+    assert '2100-01-01 00:00:00 UTC' in logic.format_timestamp(normal)
+    # 上界内但在本机时区换算时可能溢出，异常必须回退“—”。
+    assert logic.format_timestamp(logic.MAX_TIMESTAMP) in ('—',) or 'UTC' in logic.format_timestamp(
+        logic.MAX_TIMESTAMP
+    )
+    for bad in (-1, logic.MAX_TIMESTAMP + 1, 0xFFFFFFFFFFFF, None, '123', True):
+        assert logic.format_timestamp(bad) == '—'
+
+    class BrokenDatetime:
+        @staticmethod
+        def fromtimestamp(*args, **kwargs):
+            raise OverflowError('boom')
+
+    import pytest as _pytest
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(logic, 'datetime', BrokenDatetime)
+        assert logic.format_timestamp(123) == '—'
+
+
+def test_redact_sensitive_and_sanitize_log_text():
+    raw = (
+        'token=SECRET123 --ssh my-internal-host -i /secret/key '
+        'ssh deploy@prod.example https://internal.example/path 10.0.0.5 '
+        '/opt/qqbot/local/secret.key '
+        + 'x' * 500
+    )
+    redacted = logic.redact_sensitive(raw)
+    for secret in ('SECRET123', 'my-internal-host', '/secret/key', 'deploy@prod.example',
+                   'internal.example', '10.0.0.5', '/opt/qqbot/local/secret.key'):
+        assert secret not in redacted, secret
+    cleaned = logic.sanitize_log_text(raw, limit=80)
+    assert len(cleaned) <= 81
+    assert 'SECRET123' not in cleaned and 'my-internal-host' not in cleaned
+    # runner 错误文本也会脱敏，不把 SSH/token 细节发群或写审计。
+    bad = {
+        'ok': False, 'outcome': 'rejected', 'error_code': 'FORBIDDEN',
+        'error': 'token=SECRET123 --ssh my-internal-host 失败',
+    }
+    result = logic.parse_runner_output('ban', 1, json.dumps(bad), '')
+    assert not result.ok and result.uncertain is False
+    assert 'SECRET123' not in result.error and 'my-internal-host' not in result.error
+    dev_bad = {'ok': False, 'error': 'token=SECRET123 --ssh my-internal-host'}
+    dev_result = logic.parse_runner_output('grant', 1, json.dumps(dev_bad), '')
+    assert 'SECRET123' not in dev_result.error and 'my-internal-host' not in dev_result.error
+
+
+def test_ban_replay_lifted_and_non_replay_rule():
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    lifted_at = FIXED_TS + 3600
+    replay_lifted = dict(
+        BAN_DATA,
+        idempotent_replay=True,
+        ban=dict(BAN_DATA['ban'], lifted_at=lifted_at),
+    )
+    result = logic.parse_runner_output('ban', 0, json.dumps(replay_lifted), '', request)
+    assert result.ok and result.data['ban']['lifted_at'] == lifted_at
+    text = logic.format_ban_result(
+        request, logic.RunResult(ok=True, action=logic.BAN, data=replay_lifted), 'k',
+    )
+    assert '幂等重放：该封禁已生效（当前已解封）' in text
+    assert '当前状态：已解封' in text
+
+    replay_unlifted = dict(BAN_DATA, idempotent_replay=True)
+    result = logic.parse_runner_output('ban', 0, json.dumps(replay_unlifted), '', request)
+    assert result.ok
+    unlifted_text = logic.format_ban_result(
+        request, logic.RunResult(ok=True, action=logic.BAN, data=replay_unlifted), 'k',
+    )
+    assert '幂等重放：该封禁已生效' in unlifted_text
+    assert '当前已解封' not in unlifted_text
+
+    # 非重放的成功 ban 响应 lifted_at 非空仍是格式错误/结果未知。
+    non_replay_lifted = dict(replay_lifted, idempotent_replay=False)
+    result = logic.parse_runner_output('ban', 0, json.dumps(non_replay_lifted), '', request)
+    assert not result.ok and result.uncertain is True
+
+    # 永久封禁的重放同样允许已解封当前行，且 expires_at 仍须为 None。
+    permanent_request = logic.Request(logic.BAN, 123, '刷屏广告', permanent=True)
+    permanent_replay = dict(
+        BAN_DATA, idempotent_replay=True,
+        ban=dict(BAN_DATA['ban'], expires_at=None, lifted_at=lifted_at),
+    )
+    assert logic.parse_runner_output(
+        'ban', 0, json.dumps(permanent_replay), '', permanent_request,
+    ).ok
+    permanent_text = logic.format_ban_result(
+        permanent_request,
+        logic.RunResult(ok=True, action=logic.BAN, data=permanent_replay), 'k',
+    )
+    assert '幂等重放：该封禁已生效（当前已解封）' in permanent_text
+    permanent_replay_with_expiry = dict(
+        permanent_replay, ban=dict(permanent_replay['ban'], expires_at=FIXED_TS + 86400),
+    )
+    assert not logic.parse_runner_output(
+        'ban', 0, json.dumps(permanent_replay_with_expiry), '', permanent_request,
+    ).ok
+
+
+def test_ban_flat_operator_fields_validation_and_list_format():
+    lifted_at = FIXED_TS + 3600
+    flat_item = {
+        'ban_id': 'ban-flat-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': FIXED_TS,
+        'expires_at': FIXED_TS + 7 * 86400,
+        'lifted_at': lifted_at,
+        'created_by_type': 'ssh',
+        'created_by_id': '1001',
+        'lifted_by_type': 'ssh',
+        'lifted_by_id': '2002',
+        'lifted_by_tier': 'ops',
+        'lift_reason': '申诉通过',
+    }
+    assert logic.valid_ban_record(flat_item)
+    # 嵌套对象与扁平字段可共存，嵌套优先展示。
+    both = dict(
+        flat_item,
+        lifted_by={'type': 'ssh', 'id': '3003', 'tier': None},
+    )
+    assert logic.valid_ban_record(both)
+    # 扁平字段不完整或非法时拒绝。
+    for bad in (
+        dict(flat_item, lifted_by_type=None, lifted_by_id=None, lifted_by_tier='ops'),
+        dict(flat_item, lifted_by_type='ssh', lifted_by_id=None),
+        dict(flat_item, lifted_by_id=''),
+        dict(flat_item, created_by_id=123),
+        dict(flat_item, lifted_by_tier='x' * 17),
+    ):
+        assert not logic.valid_ban_record(bad), bad
+
+    data = {
+        'ok': True,
+        'protocol': 'ybb-policy-v1',
+        'action': 'account-ban-list',
+        'outcome': 'ok',
+        'items': [flat_item],
+        'total': 1,
+        'active_only': False,
+    }
+    text = logic.format_ban_list_result(
+        logic.RunResult(ok=True, action=logic.BAN_LIST, data=data), now=FIXED_TS + 7200,
+    )
+    assert '操作者 ssh/1001' in text
+    assert '操作者 ssh/2002' in text
+
+    both_data = dict(data, items=[both])
+    both_text = logic.format_ban_list_result(
+        logic.RunResult(ok=True, action=logic.BAN_LIST, data=both_data), now=FIXED_TS + 7200,
+    )
+    assert '操作者 ssh/3003' in both_text
+
+    # runner 直接透传的扁平字段也允许出现在 parse_runner_output 校验中。
+    direct = dict(data, ok=True)
+    assert logic.parse_runner_output('ban-list', 0, json.dumps(direct), '').ok
