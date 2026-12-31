@@ -2508,6 +2508,17 @@ def test_parse_runner_output_ip_failure_classification():
     assert not english.ok and english.uncertain is False
     assert english.error == '该封禁条目非 qqbot 创建，不能通过此处解封'
     assert english.data['error'] == 'entry is not managed by qqbot'
+    unknown_mapped = logic.parse_runner_output(
+        'ipban', 1,
+        json.dumps({
+            'ok': False, 'outcome': 'unknown',
+            'error_code': 'INTERNAL_ERROR', 'error': 'host operation unknown',
+        }),
+        '',
+    )
+    assert not unknown_mapped.ok and unknown_mapped.uncertain is True
+    assert unknown_mapped.error == '主机内部错误'
+    assert unknown_mapped.data['error'] == 'host operation unknown'
     unknown = logic.parse_runner_output(
         'ipban', 1, json.dumps({'ok': False, 'outcome': 'unknown', 'error': '主机结果未知'}), '',
     )
@@ -2832,26 +2843,57 @@ def test_ip_list_legacy_host_manual_entries_and_empty_reason():
         'managed_by': 'host-manual',
         'created_by': {'type': 'host', 'id': '-'},
     }
+    def legacy_net(ban_id, target, family, prefixlen, scope='cidr'):
+        return {
+            'ban_id': ban_id, 'target': target, 'family': family, 'scope': scope,
+            'prefixlen': prefixlen, 'mode': 'permanent', 'reason': '',
+            'created_at': FIXED_TS, 'expires_at': None, 'lifted_at': None,
+            'managed_by': 'host-manual', 'created_by': {'type': 'host', 'id': 'security'},
+        }
+
+    private_legacy = [
+        legacy_net('legacy-10', '10.0.0.0/8', 'ipv4', 8),
+        legacy_net('legacy-192', '192.168.0.0/16', 'ipv4', 16),
+        legacy_net('legacy-cgnat', '100.64.0.0/10', 'ipv4', 10),
+        legacy_net('legacy-ula', 'fc00::/7', 'ipv6', 7),
+        legacy_net('legacy-mapped', '::ffff:203.0.113.7', 'ipv6', 128, 'ip'),
+    ]
     qqbot_entry = dict(IPBAN_LIST_DATA['items'][0])
     legacy_data = {
         'ok': True,
         'protocol': 'ybb-ip-ban-v1',
         'action': 'ip-ban-list',
         'outcome': 'ok',
-        'items': [legacy_v4, legacy_v6, qqbot_entry],
-        'total': 3,
+        'items': [legacy_v4, legacy_v6, *private_legacy, qqbot_entry],
+        'total': 8,
         'active_only': False,
     }
     assert logic.valid_ip_entry(legacy_v4, allow_host_manual_empty_reason=True)
     assert logic.valid_ip_entry(legacy_v6, allow_host_manual_empty_reason=True)
+    for item in private_legacy:
+        assert logic.valid_ip_entry(item, allow_host_manual_empty_reason=True), item
+        assert not logic.valid_ip_entry(item), item
     assert not logic.valid_ip_entry(legacy_v4)
     parsed = logic.parse_runner_output('ipban-list', 0, json.dumps(legacy_data), '')
     assert parsed.ok
     shown = logic.format_ipban_list_result(parsed, now=FIXED_TS)
     assert '203.0.113.10（IPv4 单 IP，/32） · 永久封禁（生效中）' in shown
     assert '2001:db8::1（IPv6 单 IP，/128） · 永久封禁（生效中）' in shown
+    assert '10.0.0.0/8（IPv4 CIDR，/8） · 永久封禁（生效中）' in shown
+    assert '::ffff:cb00:7107（IPv6 单 IP，/128） · 永久封禁（生效中）' in shown
     assert '原因：（空）' in shown
     assert 'managed_by=host-manual' in shown and 'source=host-manual' in shown
+    # qqbot 条目即使为 list 也仍拒绝私网/保留/映射目标。
+    qqbot_private = legacy_net('qq-private', '10.0.0.0/8', 'ipv4', 8)
+    qqbot_private.update({
+        'managed_by': 'qqbot', 'source': 'qqbot',
+        'created_by': {'type': 'ssh', 'id': '1001'},
+    })
+    assert not logic.valid_ip_entry(qqbot_private, allow_host_manual_empty_reason=True)
+    assert not logic.parse_runner_output(
+        'ipban-list', 0,
+        json.dumps(dict(legacy_data, items=[qqbot_private], total=1)), '',
+    ).ok
     # 非 host-manual 条目空原因仍拒绝。
     qqbot_empty_reason = dict(
         qqbot_entry, reason='',

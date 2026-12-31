@@ -527,17 +527,21 @@ def _handle_account_result(
                     result['error_detail'] = raw_text
                 return result
             if outcome == 'unknown':
-                error = data.get('error')
-                text = _redact_sensitive(error).strip()[:500] if isinstance(error, str) else ''
+                code = data.get('error_code')
+                raw_error = data.get('error')
+                raw_text = _redact_sensitive(raw_error).strip()[:500] if isinstance(raw_error, str) else ''
+                mapped = ERROR_CODE_MESSAGES.get(code) if isinstance(code, str) else None
+                error_text = mapped or raw_text or '结果未知，请稍后使用同一操作键重试。'
                 result = {
                     'ok': False,
                     'outcome': 'unknown',
-                    'error': text or '结果未知，请稍后使用同一操作键重试。',
+                    'error': error_text,
                     'uncertain': mutation,
                 }
-                code = data.get('error_code')
                 if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
                     result['error_code'] = code
+                if raw_text and raw_text != error_text:
+                    result['error_detail'] = raw_text
                 return result
             success_outcome = 'ok' if action == 'ban-list' else 'applied'
             if outcome == success_outcome:
@@ -646,6 +650,38 @@ def _parse_ip_target(value: object) -> tuple[dict | None, str]:
     }, ''
 
 
+def _parse_ip_target_legacy(value: object) -> tuple[dict | None, str]:
+    """仅语法校验/规范化（用于 list 的 host-manual legacy 条目，不套保留段与 /24 /64 上限）。"""
+    if not isinstance(value, str):
+        return None, 'IP/CIDR 格式无效'
+    text = value.strip()
+    if not text or text != value or len(text) > IPBAN_TARGET_MAX_LEN:
+        return None, 'IP/CIDR 格式无效'
+    if _CONTROL_RE.search(text) or any(ch.isspace() for ch in text):
+        return None, 'IP/CIDR 不能包含空白或控制字符'
+    if '%' in text:
+        return None, '不支持带 zone 标识的 IPv6 地址'
+    try:
+        network = ipaddress.ip_network(text, strict=True)
+    except ValueError:
+        return None, 'IP/CIDR 格式无效（CIDR 需为规范网段，不能带主机位）'
+    if network.prefixlen == 0:
+        return None, '不允许 /0'
+    family = 'ipv4' if network.version == 4 else 'ipv6'
+    if network.prefixlen == network.max_prefixlen:
+        canonical = str(network.network_address)
+        scope = 'ip'
+    else:
+        canonical = str(network)
+        scope = 'cidr'
+    return {
+        'target': canonical,
+        'family': family,
+        'scope': scope,
+        'prefix': network.prefixlen,
+    }, ''
+
+
 def _valid_ip_meta_string(value: object, limit: int = 32, pattern=None) -> bool:
     if not isinstance(value, str) or not 1 <= len(value) <= limit:
         return False
@@ -662,7 +698,7 @@ def _is_host_manual_entry(item: dict) -> bool:
 
 
 def _ip_network_of_target(target_value: object):
-    parsed, _ = _parse_ip_target(target_value)
+    parsed, _ = _parse_ip_target_legacy(target_value)
     if parsed is None:
         return None
     return ipaddress.ip_network(parsed['target'], strict=True)
@@ -716,7 +752,11 @@ def _sanitize_ip_entry(
         and isinstance(mode, str) and mode in ('temporary', 'permanent')
     ):
         return None
-    parsed, _ = _parse_ip_target(target_value)
+    legacy_host = allow_empty_reason and _is_host_manual_entry(item)
+    if legacy_host:
+        parsed, _ = _parse_ip_target_legacy(target_value)
+    else:
+        parsed, _ = _parse_ip_target(target_value)
     if (
         parsed is None or parsed['family'] != family
         or parsed['prefix'] != prefixlen
@@ -904,17 +944,21 @@ def _handle_ip_result(
                     result['error_detail'] = raw_text
                 return result
             if outcome == 'unknown':
-                error = data.get('error')
-                text = _redact_sensitive(error).strip()[:500] if isinstance(error, str) else ''
+                code = data.get('error_code')
+                raw_error = data.get('error')
+                raw_text = _redact_sensitive(raw_error).strip()[:500] if isinstance(raw_error, str) else ''
+                mapped = ERROR_CODE_MESSAGES.get(code) if isinstance(code, str) else None
+                error_text = mapped or raw_text or '结果未知，请稍后使用同一操作键重试。'
                 result = {
                     'ok': False,
                     'outcome': 'unknown',
-                    'error': text or '结果未知，请稍后使用同一操作键重试。',
+                    'error': error_text,
                     'uncertain': mutation,
                 }
-                code = data.get('error_code')
                 if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
                     result['error_code'] = code
+                if raw_text and raw_text != error_text:
+                    result['error_detail'] = raw_text
                 return result
             success_outcome = 'ok' if action == 'ipban-list' else 'applied'
             if outcome == success_outcome:

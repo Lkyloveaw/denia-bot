@@ -682,6 +682,36 @@ def parse_ip_target(value: object) -> tuple[IpTarget | None, str]:
     return IpTarget(canonical, family, scope, network.prefixlen), ''
 
 
+def parse_ip_target_legacy(value: object) -> tuple[IpTarget | None, str]:
+    """仅做 IP/CIDR 语法校验与规范化（用于 list 的 host-manual legacy 条目）。
+
+    不套用保留/私网/特殊段限制与 /24、/64 写请求上限，也不改变写请求的严格校验。
+    """
+    if not isinstance(value, str):
+        return None, 'IP/CIDR 格式无效'
+    text = value.strip()
+    if not text or text != value or len(text) > IPBAN_TARGET_MAX_LEN:
+        return None, 'IP/CIDR 格式无效'
+    if _CONTROL_RE.search(text) or any(ch.isspace() for ch in text):
+        return None, 'IP/CIDR 不能包含空白或控制字符'
+    if '%' in text:
+        return None, '不支持带 zone 标识的 IPv6 地址'
+    try:
+        network = ipaddress.ip_network(text, strict=True)
+    except ValueError:
+        return None, 'IP/CIDR 格式无效（CIDR 需为规范网段，不能带主机位）'
+    if network.prefixlen == 0:
+        return None, '不允许 /0'
+    family = 'ipv4' if network.version == 4 else 'ipv6'
+    if network.prefixlen == network.max_prefixlen:
+        canonical = str(network.network_address)
+        scope = 'ip'
+    else:
+        canonical = str(network)
+        scope = 'cidr'
+    return IpTarget(canonical, family, scope, network.prefixlen), ''
+
+
 def _split_ipban_reason_mode(text: str) -> tuple[str, int | None, int | None, bool] | None:
     remainder = (text or '').strip()
     tokens = list(_TOKEN_RE.finditer(remainder))
@@ -1392,7 +1422,7 @@ def _is_host_manual_entry(item: dict) -> bool:
 
 
 def _ip_network_of_target(target_value: object):
-    parsed, _ = parse_ip_target(target_value)
+    parsed, _ = parse_ip_target_legacy(target_value)
     if parsed is None:
         return None
     return ipaddress.ip_network(parsed.target, strict=True)
@@ -1447,7 +1477,11 @@ def valid_ip_entry(
         and isinstance(mode, str) and mode in ('temporary', 'permanent')
     ):
         return False
-    parsed, _ = parse_ip_target(target_value)
+    legacy_host = allow_host_manual_empty_reason and _is_host_manual_entry(item)
+    if legacy_host:
+        parsed, _ = parse_ip_target_legacy(target_value)
+    else:
+        parsed, _ = parse_ip_target(target_value)
     if (
         parsed is None or parsed.family != family or parsed.prefix != prefixlen
         or (parsed.scope == 'ip' and scope not in ('ip', 'cidr'))
@@ -1615,7 +1649,7 @@ def parse_runner_output(
             error = data.get('error')
             code = data.get('error_code')
             outcome = data.get('outcome')
-            if outcome == 'rejected' and isinstance(code, str) and code in ERROR_CODE_MESSAGES:
+            if outcome in ('rejected', 'unknown') and isinstance(code, str) and code in ERROR_CODE_MESSAGES:
                 error = ERROR_CODE_MESSAGES[code]
             elif not (isinstance(error, str) and error.strip()):
                 error = ERROR_CODE_MESSAGES.get(code, '') if isinstance(code, str) else ''
@@ -1648,7 +1682,7 @@ def parse_runner_output(
             error = data.get('error')
             code = data.get('error_code')
             outcome = data.get('outcome')
-            if outcome == 'rejected' and isinstance(code, str) and code in ERROR_CODE_MESSAGES:
+            if outcome in ('rejected', 'unknown') and isinstance(code, str) and code in ERROR_CODE_MESSAGES:
                 error = ERROR_CODE_MESSAGES[code]
             elif not (isinstance(error, str) and error.strip()):
                 error = ERROR_CODE_MESSAGES.get(code, '') if isinstance(code, str) else ''
@@ -2055,6 +2089,8 @@ def format_ban_list_result(
 
 def _ip_target_label(target_value: str, scope: str = '', prefix: int | None = None) -> str:
     parsed, _ = parse_ip_target(target_value)
+    if parsed is None:
+        parsed, _ = parse_ip_target_legacy(target_value)
     if parsed is not None:
         info = parsed
     else:

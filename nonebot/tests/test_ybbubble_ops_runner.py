@@ -641,7 +641,8 @@ def test_runner_platform_account_error_json_contract(policy):
         assert out['ok'] is False and out['outcome'] == 'unknown'
         assert out['uncertain'] is True
         assert out['error_code'] == 'INTERNAL_ERROR'
-        assert out['error'] == '提交后连接中断'
+        assert out['error'] == '主机内部错误'
+        assert out['error_detail'] == '提交后连接中断'
 
     list_rejected = dict(platform_rejected, error_code='FORBIDDEN', error='无权查询')
     out = policy.call(['ban-list'], response_stderr=list_rejected, rc=1)
@@ -858,7 +859,8 @@ def test_runner_ip_rejected_unknown_contract_and_binding(policy):
     )
     assert out['ok'] is False and out['outcome'] == 'unknown'
     assert out['uncertain'] is True and out['error_code'] == 'INTERNAL_ERROR'
-    assert out['error'] == '主机结果未知'
+    assert out['error'] == '主机内部错误'
+    assert out['error_detail'] == '主机结果未知'
 
     secret_rejected = {
         'protocol': 'ybb-ip-ban-v1',
@@ -1081,23 +1083,61 @@ def test_runner_ip_legacy_host_manual_list_and_empty_reason(policy):
         'managed_by': 'host-manual',
         'created_by': {'type': 'host', 'id': '-'},
     }
+
+    def legacy_net(ban_id, target, family, prefixlen, scope='cidr'):
+        return {
+            'ban_id': ban_id, 'target': target, 'family': family, 'scope': scope,
+            'prefixlen': prefixlen, 'mode': 'permanent', 'reason': '',
+            'created_at': TS, 'expires_at': None, 'lifted_at': None,
+            'managed_by': 'host-manual', 'created_by': {'type': 'host', 'id': 'security'},
+        }
+
+    private_legacy = [
+        legacy_net('legacy-10', '10.0.0.0/8', 'ipv4', 8),
+        legacy_net('legacy-192', '192.168.0.0/16', 'ipv4', 16),
+        legacy_net('legacy-cgnat', '100.64.0.0/10', 'ipv4', 10),
+        legacy_net('legacy-ula', 'fc00::/7', 'ipv6', 7),
+        legacy_net('legacy-mapped', '::ffff:203.0.113.7', 'ipv6', 128, 'ip'),
+    ]
     qqbot_entry = dict(IPBAN_OK['entry'])
     payload = {
         'protocol': 'ybb-ip-ban-v1',
         'action': 'ip-ban-list',
         'outcome': 'ok',
-        'items': [legacy_v4, legacy_v6, qqbot_entry],
-        'total': 3,
+        'items': [legacy_v4, legacy_v6, *private_legacy, qqbot_entry],
+        'total': 8,
         'active_only': False,
     }
     out = policy.call(['ipban-list'], response=payload)
-    assert out['ok'] is True and out['total'] == 3
+    assert out['ok'] is True and out['total'] == 8
     normalized_v4, normalized_v6 = out['items'][0], out['items'][1]
     assert normalized_v4['target'] == '203.0.113.10'
     assert normalized_v4['scope'] == 'ip' and normalized_v4['prefixlen'] == 32
     assert normalized_v4['reason'] == '' and normalized_v4['managed_by'] == 'host-manual'
     assert normalized_v6['target'] == '2001:db8::1'
     assert normalized_v6['scope'] == 'ip' and normalized_v6['prefixlen'] == 128
+    assert [item['target'] for item in out['items'][2:7]] == [
+        '10.0.0.0/8', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7', '::ffff:cb00:7107',
+    ]
+    # 写请求与 qqbot 条目仍严格拒绝私网/保留/映射地址。
+    out = policy.call(['ipban-list'], response=dict(
+        payload,
+        items=[{**qqbot_entry, 'target': '10.0.0.0/8', 'scope': 'cidr', 'prefixlen': 8}],
+        total=1,
+    ))
+    assert out['ok'] is False and out['uncertain'] is False
+    private_write = dict(
+        IPBAN_OK,
+        entry={
+            **IPBAN_OK['entry'], 'target': '10.0.0.0/8', 'scope': 'cidr', 'prefixlen': 8,
+            'managed_by': 'host-manual', 'source': 'host-manual',
+        },
+    )
+    out = policy.call(
+        ['ipban', '203.0.113.0/24', IP_EXPIRES_ISO, '端口扫描', 'k1'],
+        response=private_write,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
     # H3 + H1：单 IP 过滤返回覆盖它的旧 /24 等条目。
     out = policy.call(['ipban-list', '203.0.113.10'], response=dict(
         payload, items=[legacy_v4], total=1,
