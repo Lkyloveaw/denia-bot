@@ -639,6 +639,19 @@ _IPBAN_FLAGS = (_IPBAN_PERMANENT_FLAG, _IPBAN_HOURS_FLAG, _IPBAN_DAYS_FLAG)
 _REQUESTED_BY_RE = re.compile(r'[A-Za-z0-9._@-]{1,32}')
 
 
+def _canonical_ip_network_text(network) -> str:
+    """跨 Python 版本稳定输出：IPv4-mapped IPv6 统一使用点分 IPv4 尾缀。"""
+    if network.version == 6:
+        mapped = getattr(network.network_address, 'ipv4_mapped', None)
+        if mapped is not None:
+            if network.prefixlen == network.max_prefixlen:
+                return f'::ffff:{mapped}'
+            return f'::ffff:{mapped}/{network.prefixlen}'
+    if network.prefixlen == network.max_prefixlen:
+        return str(network.network_address)
+    return str(network)
+
+
 def parse_ip_target(value: object) -> tuple[IpTarget | None, str]:
     """严格解析并规范化 IP/CIDR；拒绝非法/主机位/zone/保留地址/超宽网段。"""
     if not isinstance(value, str):
@@ -673,12 +686,8 @@ def parse_ip_target(value: object) -> tuple[IpTarget | None, str]:
         )
     ):
         return None, '不允许操作本机/私网/保留/组播/链路本地地址'
-    if network.prefixlen == network.max_prefixlen:
-        canonical = str(network.network_address)
-        scope = 'ip'
-    else:
-        canonical = str(network)
-        scope = 'cidr'
+    canonical = _canonical_ip_network_text(network)
+    scope = 'ip' if network.prefixlen == network.max_prefixlen else 'cidr'
     return IpTarget(canonical, family, scope, network.prefixlen), ''
 
 
@@ -703,12 +712,8 @@ def parse_ip_target_legacy(value: object) -> tuple[IpTarget | None, str]:
     if network.prefixlen == 0:
         return None, '不允许 /0'
     family = 'ipv4' if network.version == 4 else 'ipv6'
-    if network.prefixlen == network.max_prefixlen:
-        canonical = str(network.network_address)
-        scope = 'ip'
-    else:
-        canonical = str(network)
-        scope = 'cidr'
+    canonical = _canonical_ip_network_text(network)
+    scope = 'ip' if network.prefixlen == network.max_prefixlen else 'cidr'
     return IpTarget(canonical, family, scope, network.prefixlen), ''
 
 

@@ -1117,7 +1117,7 @@ def test_runner_ip_legacy_host_manual_list_and_empty_reason(policy):
     assert normalized_v6['target'] == '2001:db8::1'
     assert normalized_v6['scope'] == 'ip' and normalized_v6['prefixlen'] == 128
     assert [item['target'] for item in out['items'][2:7]] == [
-        '10.0.0.0/8', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7', '::ffff:cb00:7107',
+        '10.0.0.0/8', '192.168.0.0/16', '100.64.0.0/10', 'fc00::/7', '::ffff:203.0.113.7',
     ]
     # 写请求与 qqbot 条目仍严格拒绝私网/保留/映射地址。
     out = policy.call(['ipban-list'], response=dict(

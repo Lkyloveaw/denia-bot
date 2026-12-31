@@ -2880,7 +2880,7 @@ def test_ip_list_legacy_host_manual_entries_and_empty_reason():
     assert '203.0.113.10（IPv4 单 IP，/32） · 永久封禁（生效中）' in shown
     assert '2001:db8::1（IPv6 单 IP，/128） · 永久封禁（生效中）' in shown
     assert '10.0.0.0/8（IPv4 CIDR，/8） · 永久封禁（生效中）' in shown
-    assert '::ffff:cb00:7107（IPv6 单 IP，/128） · 永久封禁（生效中）' in shown
+    assert '::ffff:203.0.113.7（IPv6 单 IP，/128） · 永久封禁（生效中）' in shown
     assert '原因：（空）' in shown
     assert 'managed_by=host-manual' in shown and 'source=host-manual' in shown
     # qqbot 条目即使为 list 也仍拒绝私网/保留/映射目标。
