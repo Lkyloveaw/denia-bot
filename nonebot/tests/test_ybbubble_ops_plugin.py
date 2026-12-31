@@ -125,13 +125,13 @@ def test_usage_for_invalid_or_non_text(env):
     bot = AsyncMock()
     with patch.object(logic, 'run_runner') as run_runner:
         run(bot, allowed_event('.ops dev bogus'), 'dev bogus')
-        assert '用法' in reply(bot)
+        assert reply(bot) == logic.USAGE
         run(bot, allowed_event('.ops dev add 0 x'), 'dev add 0 x')
-        assert '用法' in reply(bot)
+        assert reply(bot) == logic.USAGE
         from nonebot.adapters.onebot.v11 import MessageSegment
         message = Message('dev list') + MessageSegment.at('123')
         run(bot, allowed_event('.ops dev list'), message)
-        assert '用法' in reply(bot)
+        assert reply(bot) == logic.USAGE
         run_runner.assert_not_called()
     assert not env.audit.exists()
 
@@ -746,9 +746,9 @@ def test_ban_commands_group_anonymous_and_usage(env, monkeypatch):
         assert '匿名消息' in reply(bot)
         run(bot, allowed_event('.ops ban list', user='80000000'), 'ban list')
         assert '匿名消息' in reply(bot)
-        # 非法参数返回用法。
+        # 非法参数返回清晰分组用法。
         run(bot, allowed_event('.ops ban 123 刷屏'), 'ban 123 刷屏')
-        assert '用法' in reply(bot)
+        assert reply(bot) == logic.USAGE
         run_runner.assert_not_called()
     assert not env.audit.exists()
 
@@ -1112,3 +1112,15 @@ def test_raw_stderr_logged_redacted_and_audit_reply_clean(env):
     raw_audit = json.dumps(records, ensure_ascii=False)
     for secret in ('SECRET123', 'internal-host', '/secret/key', 'internal.example'):
         assert secret not in raw_audit
+
+
+def test_usage_reply_and_plugin_metadata_are_grouped(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev bogus'), 'dev bogus')
+    text = reply(bot)
+    assert text == logic.USAGE
+    assert text.startswith('Ybbubble 运维命令（仅限指定群）\n测试名单（群成员可用）：\n')
+    assert '\n账号封禁（仅超级管理员）：\n' in text
+    assert '\n确认：\n' in text
+    assert ' | ' not in text
+    assert plugin.__plugin_meta__.usage == logic.USAGE

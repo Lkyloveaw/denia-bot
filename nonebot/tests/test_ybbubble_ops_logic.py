@@ -1710,3 +1710,43 @@ def test_ban_flat_operator_fields_validation_and_list_format():
     # runner 直接透传的扁平字段也允许出现在 parse_runner_output 校验中。
     direct = dict(data, ok=True)
     assert logic.parse_runner_output('ban-list', 0, json.dumps(direct), '').ok
+
+
+def test_usage_text_is_grouped_multiline_plain_text():
+    usage = logic.USAGE
+    lines = usage.splitlines()
+    assert lines[0] == 'Ybbubble 运维命令（仅限指定群）'
+    assert '测试名单（群成员可用）：' in lines
+    assert '账号封禁（仅超级管理员）：' in lines
+    assert '确认：' in lines
+    for command in (
+        '.ops dev list',
+        '.ops dev add <用户 ID|昵称> <原因>',
+        '.ops dev select <序号>',
+        '.ops dev remove <用户 ID> <原因>',
+        '.ops dev confirm',
+        '.ops ban <用户 ID> <原因> --days <1-3650>',
+        '.ops ban <用户 ID> <原因> --permanent',
+        '.ops unban <用户 ID> <原因>',
+        '.ops ban list [用户 ID]',
+        '.ops confirm',
+    ):
+        assert command in usage, command
+    assert '群成员可用' in usage and '仅超级管理员' in usage
+    assert '60 秒内' in usage and '600 秒内' in usage and '二次确认' in usage
+    # 纯文本群消息：不用 markdown、不把命令挤成一行管道符拼接。
+    assert ' | ' not in usage
+    assert '**' not in usage and '`' not in usage
+    assert [line for line in lines if line.startswith('  .ops ')] == [
+        '  .ops dev list — 查看测试人员名单',
+        '  .ops dev add <用户 ID|昵称> <原因> — 添加测试人员',
+        '  .ops dev select <序号> — 选择昵称搜索候选',
+        '  .ops dev remove <用户 ID> <原因> — 移除测试人员',
+        '  .ops ban <用户 ID> <原因> --days <1-3650>',
+        '  .ops ban <用户 ID> <原因> --permanent',
+        '  .ops unban <用户 ID> <原因>',
+        '  .ops ban list [用户 ID]',
+        '  .ops confirm — 确认待处理操作（60 秒内，仅本人）',
+        '  .ops dev confirm — 同上（兼容旧写法）',
+    ]
+    assert max(len(line) for line in lines) <= 80
