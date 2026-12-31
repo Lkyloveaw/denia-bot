@@ -725,12 +725,7 @@ def valid_lookup_result(data: object) -> bool:
     )
 
 
-def _valid_operator_ref(value: object) -> bool:
-    if not isinstance(value, dict):
-        return False
-    typ = value.get('type')
-    ident = value.get('id')
-    tier = value.get('tier')
+def _valid_operator_parts(typ: object, ident: object, tier: object) -> bool:
     return (
         isinstance(typ, str) and 0 < len(typ) <= 16 and not _CONTROL_RE.search(typ)
         and isinstance(ident, str) and 0 < len(ident) <= 128 and not _CONTROL_RE.search(ident)
@@ -739,6 +734,37 @@ def _valid_operator_ref(value: object) -> bool:
             or (isinstance(tier, str) and len(tier) <= 16 and not _CONTROL_RE.search(tier))
         )
     )
+
+
+def _valid_operator_ref(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    return _valid_operator_parts(value.get('type'), value.get('id'), value.get('tier'))
+
+
+def _valid_flat_operator_fields(item: dict, prefix: str) -> bool:
+    """兼容平台扁平操作者字段：`<prefix>_type`/`<prefix>_id`/`<prefix>_tier`。"""
+    keys = (prefix + '_type', prefix + '_id', prefix + '_tier')
+    if not any(key in item and item[key] is not None for key in keys):
+        return True
+    return _valid_operator_parts(
+        item.get(prefix + '_type'),
+        item.get(prefix + '_id'),
+        item.get(prefix + '_tier'),
+    )
+
+
+def _record_operator_ref(item: dict, field: str) -> dict | None:
+    """优先取嵌套对象 `created_by`/`lifted_by`，回退扁平字段。"""
+    value = item.get(field)
+    if isinstance(value, dict):
+        return value
+    typ = item.get(field + '_type')
+    ident = item.get(field + '_id')
+    if isinstance(typ, str) and isinstance(ident, str):
+        tier = item.get(field + '_tier')
+        return {'type': typ, 'id': ident, 'tier': tier if isinstance(tier, str) else None}
+    return None
 
 
 def valid_ban_record(item: object, *, user_id: int | None = None) -> bool:
@@ -776,6 +802,8 @@ def valid_ban_record(item: object, *, user_id: int | None = None) -> bool:
     for field in ('created_by', 'lifted_by'):
         if field in item and item[field] is not None and not _valid_operator_ref(item[field]):
             return False
+        if not _valid_flat_operator_fields(item, field):
+            return False
     lift_reason = item.get('lift_reason')
     if lift_reason is not None and not (
         isinstance(lift_reason, str)
@@ -811,7 +839,8 @@ def valid_ban_result(data: object, request: Request | None = None) -> bool:
     ban = data.get('ban')
     if not valid_ban_record(ban, user_id=expected):
         return False
-    if ban.get('lifted_at') is not None:
+    # 幂等重放会返回当前行（可能已被解封/归档）；非重放的成功封禁必须未解封。
+    if ban.get('lifted_at') is not None and data.get('idempotent_replay') is not True:
         return False
     if request is not None:
         if request.permanent:
@@ -1202,7 +1231,14 @@ def format_ban_result(
         lines.append(f'操作 ID：{data.get("operation_id", "—")}')
         lines.append('说明：解封不会恢复已吊销的旧会话与票据。')
     if data.get('idempotent_replay') is True:
-        lines.append('幂等重放：该操作此前已生效，本次未重复执行。')
+        if request.action == BAN and ban.get('lifted_at') is not None:
+            lines.append('幂等重放：该封禁已生效（当前已解封）。')
+            if type(ban.get('lifted_at')) is int:
+                lines.append(f'当前状态：已解封（{format_timestamp(ban["lifted_at"])}）')
+        elif request.action == BAN:
+            lines.append('幂等重放：该封禁已生效（本次未重复执行）。')
+        else:
+            lines.append('幂等重放：该操作此前已生效，本次未重复执行。')
     return '\n'.join(lines)
 
 
@@ -1260,7 +1296,7 @@ def format_ban_list_result(
         created_text = format_timestamp(created_at) if type(created_at) is int else '—'
         lines.append(
             f'   原因：{reason or "（空）"}；创建：{created_text}'
-            f'（操作者 {_operator_ref_text(item.get("created_by"))}）'
+            f'（操作者 {_operator_ref_text(_record_operator_ref(item, "created_by"))}）'
         )
         if item.get('lifted_at') is not None:
             lifted_at = item.get('lifted_at')
@@ -1268,7 +1304,8 @@ def format_ban_list_result(
             lift_reason = clean_display(item.get('lift_reason'), MAX_LIST_REASON_DISPLAY)
             extra = f'；解封原因：{lift_reason}' if lift_reason else ''
             lines.append(
-                f'   解封：{lifted_text}（操作者 {_operator_ref_text(item.get("lifted_by"))}）{extra}'
+                f'   解封：{lifted_text}'
+                f'（操作者 {_operator_ref_text(_record_operator_ref(item, "lifted_by"))}）{extra}'
             )
     hidden = max(total, len(items)) - len(shown)
     if hidden > 0:

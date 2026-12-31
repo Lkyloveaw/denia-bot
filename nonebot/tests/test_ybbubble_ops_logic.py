@@ -1597,3 +1597,116 @@ def test_redact_sensitive_and_sanitize_log_text():
     dev_bad = {'ok': False, 'error': 'token=SECRET123 --ssh my-internal-host'}
     dev_result = logic.parse_runner_output('grant', 1, json.dumps(dev_bad), '')
     assert 'SECRET123' not in dev_result.error and 'my-internal-host' not in dev_result.error
+
+
+def test_ban_replay_lifted_and_non_replay_rule():
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    lifted_at = FIXED_TS + 3600
+    replay_lifted = dict(
+        BAN_DATA,
+        idempotent_replay=True,
+        ban=dict(BAN_DATA['ban'], lifted_at=lifted_at),
+    )
+    result = logic.parse_runner_output('ban', 0, json.dumps(replay_lifted), '', request)
+    assert result.ok and result.data['ban']['lifted_at'] == lifted_at
+    text = logic.format_ban_result(
+        request, logic.RunResult(ok=True, action=logic.BAN, data=replay_lifted), 'k',
+    )
+    assert '幂等重放：该封禁已生效（当前已解封）' in text
+    assert '当前状态：已解封' in text
+
+    replay_unlifted = dict(BAN_DATA, idempotent_replay=True)
+    result = logic.parse_runner_output('ban', 0, json.dumps(replay_unlifted), '', request)
+    assert result.ok
+    unlifted_text = logic.format_ban_result(
+        request, logic.RunResult(ok=True, action=logic.BAN, data=replay_unlifted), 'k',
+    )
+    assert '幂等重放：该封禁已生效' in unlifted_text
+    assert '当前已解封' not in unlifted_text
+
+    # 非重放的成功 ban 响应 lifted_at 非空仍是格式错误/结果未知。
+    non_replay_lifted = dict(replay_lifted, idempotent_replay=False)
+    result = logic.parse_runner_output('ban', 0, json.dumps(non_replay_lifted), '', request)
+    assert not result.ok and result.uncertain is True
+
+    # 永久封禁的重放同样允许已解封当前行，且 expires_at 仍须为 None。
+    permanent_request = logic.Request(logic.BAN, 123, '刷屏广告', permanent=True)
+    permanent_replay = dict(
+        BAN_DATA, idempotent_replay=True,
+        ban=dict(BAN_DATA['ban'], expires_at=None, lifted_at=lifted_at),
+    )
+    assert logic.parse_runner_output(
+        'ban', 0, json.dumps(permanent_replay), '', permanent_request,
+    ).ok
+    permanent_text = logic.format_ban_result(
+        permanent_request,
+        logic.RunResult(ok=True, action=logic.BAN, data=permanent_replay), 'k',
+    )
+    assert '幂等重放：该封禁已生效（当前已解封）' in permanent_text
+    permanent_replay_with_expiry = dict(
+        permanent_replay, ban=dict(permanent_replay['ban'], expires_at=FIXED_TS + 86400),
+    )
+    assert not logic.parse_runner_output(
+        'ban', 0, json.dumps(permanent_replay_with_expiry), '', permanent_request,
+    ).ok
+
+
+def test_ban_flat_operator_fields_validation_and_list_format():
+    lifted_at = FIXED_TS + 3600
+    flat_item = {
+        'ban_id': 'ban-flat-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': FIXED_TS,
+        'expires_at': FIXED_TS + 7 * 86400,
+        'lifted_at': lifted_at,
+        'created_by_type': 'ssh',
+        'created_by_id': '1001',
+        'lifted_by_type': 'ssh',
+        'lifted_by_id': '2002',
+        'lifted_by_tier': 'ops',
+        'lift_reason': '申诉通过',
+    }
+    assert logic.valid_ban_record(flat_item)
+    # 嵌套对象与扁平字段可共存，嵌套优先展示。
+    both = dict(
+        flat_item,
+        lifted_by={'type': 'ssh', 'id': '3003', 'tier': None},
+    )
+    assert logic.valid_ban_record(both)
+    # 扁平字段不完整或非法时拒绝。
+    for bad in (
+        dict(flat_item, lifted_by_type=None, lifted_by_id=None, lifted_by_tier='ops'),
+        dict(flat_item, lifted_by_type='ssh', lifted_by_id=None),
+        dict(flat_item, lifted_by_id=''),
+        dict(flat_item, created_by_id=123),
+        dict(flat_item, lifted_by_tier='x' * 17),
+    ):
+        assert not logic.valid_ban_record(bad), bad
+
+    data = {
+        'ok': True,
+        'protocol': 'ybb-policy-v1',
+        'action': 'account-ban-list',
+        'outcome': 'ok',
+        'items': [flat_item],
+        'total': 1,
+        'active_only': False,
+    }
+    text = logic.format_ban_list_result(
+        logic.RunResult(ok=True, action=logic.BAN_LIST, data=data), now=FIXED_TS + 7200,
+    )
+    assert '操作者 ssh/1001' in text
+    assert '操作者 ssh/2002' in text
+
+    both_data = dict(data, items=[both])
+    both_text = logic.format_ban_list_result(
+        logic.RunResult(ok=True, action=logic.BAN_LIST, data=both_data), now=FIXED_TS + 7200,
+    )
+    assert '操作者 ssh/3003' in both_text
+
+    # runner 直接透传的扁平字段也允许出现在 parse_runner_output 校验中。
+    direct = dict(data, ok=True)
+    assert logic.parse_runner_output('ban-list', 0, json.dumps(direct), '').ok

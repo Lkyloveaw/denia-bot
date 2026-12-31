@@ -246,12 +246,7 @@ def _redact_sensitive(value: object) -> str:
     return text
 
 
-def _sanitize_operator_ref(value: object) -> dict | None:
-    if not isinstance(value, dict):
-        return None
-    typ = value.get('type')
-    ident = value.get('id')
-    tier = value.get('tier')
+def _sanitize_operator_parts(typ: object, ident: object, tier: object) -> dict | None:
     if not (
         isinstance(typ, str) and 0 < len(typ) <= 16 and not _CONTROL_RE.search(typ)
         and isinstance(ident, str) and 0 < len(ident) <= 128 and not _CONTROL_RE.search(ident)
@@ -262,6 +257,22 @@ def _sanitize_operator_ref(value: object) -> dict | None:
     ):
         return None
     return {'type': typ, 'id': ident, 'tier': tier}
+
+
+def _sanitize_operator_ref(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    return _sanitize_operator_parts(value.get('type'), value.get('id'), value.get('tier'))
+
+
+def _sanitize_flat_operator(item: dict, prefix: str) -> tuple[bool, dict | None]:
+    """返回 (是否出现扁平字段, 规范化操作者)；兼容 `<prefix>_type`/`_id`/`_tier`。"""
+    typ = item.get(prefix + '_type')
+    ident = item.get(prefix + '_id')
+    tier = item.get(prefix + '_tier')
+    if typ is None and ident is None and tier is None:
+        return False, None
+    return True, _sanitize_operator_parts(typ, ident, tier)
 
 
 def _valid_ban_record(item: object, user_id: int | None = None) -> dict | None:
@@ -303,6 +314,16 @@ def _valid_ban_record(item: object, user_id: int | None = None) -> dict | None:
             if ref is None:
                 return None
             cleaned[field] = ref
+        flat_present, flat_ref = _sanitize_flat_operator(item, field)
+        if flat_present:
+            if flat_ref is None:
+                return None
+            cleaned[field + '_type'] = flat_ref['type']
+            cleaned[field + '_id'] = flat_ref['id']
+            if flat_ref['tier'] is not None:
+                cleaned[field + '_tier'] = flat_ref['tier']
+            if field not in cleaned:
+                cleaned[field] = flat_ref
     lift_reason = item.get('lift_reason')
     if lift_reason is not None:
         if not (
@@ -389,7 +410,8 @@ def _account_success(
         if ban.get('lifted_at') is None:
             return None
     else:
-        if ban.get('lifted_at') is not None:
+        # 幂等重放会返回当前行（可能已解封/归档）；非重放成功封禁必须未解封。
+        if ban.get('lifted_at') is not None and data['idempotent_replay'] is not True:
             return None
         if expires_at == '-':
             if ban.get('expires_at') is not None:
@@ -458,12 +480,16 @@ def _handle_account_result(
             if outcome == 'unknown':
                 error = data.get('error')
                 text = _redact_sensitive(error).strip()[:500] if isinstance(error, str) else ''
-                return {
+                result = {
                     'ok': False,
                     'outcome': 'unknown',
                     'error': text or '结果未知，请稍后使用同一操作键重试。',
                     'uncertain': mutation,
                 }
+                code = data.get('error_code')
+                if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
+                    result['error_code'] = code
+                return result
             success_outcome = 'ok' if action == 'ban-list' else 'applied'
             if outcome == success_outcome:
                 result = _account_success(action, data, user_id, expires_at)

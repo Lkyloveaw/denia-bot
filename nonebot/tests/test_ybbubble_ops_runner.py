@@ -524,3 +524,122 @@ def test_runner_dev_cli_failure_keeps_redacted_business_reason(policy):
     assert out['ok'] is False and out['uncertain'] is True
     assert out['error'] == runner.GENERIC_UNKNOWN_ERROR
     assert '账号不存在' not in out['error']
+
+
+def test_runner_ban_replay_lifted_allowed_but_non_replay_rejected(policy):
+    lifted_at = BAN_OK['ban']['created_at'] + 3600
+    replay_lifted = dict(
+        BAN_OK,
+        idempotent_replay=True,
+        ban=dict(BAN_OK['ban'], lifted_at=lifted_at),
+    )
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=replay_lifted,
+    )
+    assert out['ok'] is True and out['idempotent_replay'] is True
+    assert out['ban']['lifted_at'] == lifted_at
+    replay_unlifted = dict(BAN_OK, idempotent_replay=True)
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=replay_unlifted,
+    )
+    assert out['ok'] is True and out['ban']['lifted_at'] is None
+    non_replay_lifted = dict(replay_lifted, idempotent_replay=False)
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], response=non_replay_lifted,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['error'] == '内部策略响应格式无效'
+    permanent_replay_lifted = dict(
+        BAN_OK,
+        idempotent_replay=True,
+        ban=dict(BAN_OK['ban'], expires_at=None, lifted_at=lifted_at),
+    )
+    out = policy.call(
+        ['ban', '123', '-', '刷屏', 'k1'], response=permanent_replay_lifted,
+    )
+    assert out['ok'] is True and out['ban']['expires_at'] is None
+
+
+def test_runner_ban_list_flat_lifted_by_compat(policy):
+    flat_item = {
+        k: v for k, v in BAN_OK['ban'].items() if k != 'created_by'
+    }
+    flat_item.update({
+        'ban_id': 'ban-flat-1',
+        'lifted_at': TS + 3600,
+        'lift_reason': '申诉通过',
+        'created_by_type': 'ssh',
+        'created_by_id': '1001',
+        'lifted_by_type': 'ssh',
+        'lifted_by_id': '2002',
+        'lifted_by_tier': 'ops',
+    })
+    payload = {
+        'protocol': 'ybb-policy-v1',
+        'action': 'account-ban-list',
+        'outcome': 'ok',
+        'items': [flat_item],
+        'total': 1,
+        'active_only': False,
+    }
+    out = policy.call(['ban-list'], response=payload)
+    assert out['ok'] is True
+    item = out['items'][0]
+    assert item['lifted_by'] == {'type': 'ssh', 'id': '2002', 'tier': 'ops'}
+    assert item['lifted_by_type'] == 'ssh' and item['lifted_by_id'] == '2002'
+    assert item['created_by'] == {'type': 'ssh', 'id': '1001', 'tier': None}
+    assert item['created_by_type'] == 'ssh' and item['created_by_id'] == '1001'
+
+    bad_item = dict(flat_item)
+    bad_item.pop('lifted_by_id')
+    out = policy.call(['ban-list'], response=dict(payload, items=[bad_item]))
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error'] == '内部策略响应格式无效'
+
+
+def test_runner_platform_account_error_json_contract(policy):
+    # 平台 CLI 新契约：拒绝/未知输出含 protocol/outcome/error_code/error 的 JSON，
+    # 可能走 stdout 或 stderr，且退出码非零。
+    platform_rejected = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'rejected',
+        'error_code': 'ACCOUNT_ALREADY_BANNED',
+        'error': '账号当前已被封禁',
+    }
+    expected_rejected = {
+        'ok': False,
+        'outcome': 'rejected',
+        'error': '账号当前已被封禁',
+        'error_code': 'ACCOUNT_ALREADY_BANNED',
+        'uncertain': False,
+    }
+    for kwargs in (
+        {'response': platform_rejected, 'rc': 1},
+        {'response_stderr': platform_rejected, 'rc': 1},
+        {'response': json.dumps(platform_rejected, ensure_ascii=False), 'rc': 0},
+    ):
+        out = policy.call(
+            ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k1'], **kwargs
+        )
+        assert out == expected_rejected, kwargs
+
+    platform_unknown = {
+        'protocol': 'ybb-policy-v1',
+        'outcome': 'unknown',
+        'error_code': 'INTERNAL_ERROR',
+        'error': '提交后连接中断',
+    }
+    for action_args, kwargs in (
+        (['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'k2'], {'response': platform_unknown, 'rc': 1}),
+        (['unban', '123', '申诉', 'k3'], {'response_stderr': platform_unknown, 'rc': 2}),
+    ):
+        out = policy.call(action_args, **kwargs)
+        assert out['ok'] is False and out['outcome'] == 'unknown'
+        assert out['uncertain'] is True
+        assert out['error_code'] == 'INTERNAL_ERROR'
+        assert out['error'] == '提交后连接中断'
+
+    list_rejected = dict(platform_rejected, error_code='FORBIDDEN', error='无权查询')
+    out = policy.call(['ban-list'], response_stderr=list_rejected, rc=1)
+    assert out['ok'] is False and out['outcome'] == 'rejected'
+    assert out['uncertain'] is False and out['error_code'] == 'FORBIDDEN'
