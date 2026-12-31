@@ -137,7 +137,10 @@ async def _record(
         suffix = '\n（本地审计日志写入失败，请管理员检查机器人日志。）'
         logger.exception(f'[ybbubble_ops] 审计日志写入失败：{type(exc).__name__}')
     if result is not None and not result.ok and result.raw_stderr:
-        logger.warning(f'[ybbubble_ops] runner 原始错误输出：{result.raw_stderr[:800]}')
+        logger.warning(
+            f'[ybbubble_ops] runner 原始错误输出（已脱敏/截断）：'
+            f'{logic.sanitize_log_text(result.raw_stderr)}'
+        )
     extra = ''
     if request is not None:
         if request.user_id:

@@ -64,6 +64,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 MAX_USER_ID = 2_147_483_647
+MAX_TIMESTAMP = 253402300799
 MAX_REASON_LENGTH = 200
 MAX_BAN_REASON_LENGTH = 500
 MIN_BAN_DAYS = 1
@@ -119,6 +120,16 @@ SELECTION_EXPIRED_TEXT = (
 _KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 # 控制字符与 Unicode 行分隔符：拒绝进入 reason，展示字段替换为空格，避免伪造行/污染 JSONL。
 _CONTROL_RE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
+_REDACTIONS = (
+    (re.compile(r'(?i)(token|password|passwd|secret|authorization|api[_-]?key)\s*[=:]\s*\S+'), r'\1=[redacted]'),
+    (re.compile(r'(?i)(bearer|basic)\s+\S+'), r'\1 [redacted]'),
+    (re.compile(r'(?i)(--ssh|-i|-o)\s+\S+'), r'\1 [redacted]'),
+    (re.compile(r'(?i)\bssh\s+(?:-[^\s]+\s+)*[^\s]+'), 'ssh [redacted]'),
+    (re.compile(r'https?://\S+'), '[url]'),
+    (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), '[ip]'),
+    (re.compile(r'\b[\w.+-]+@[\w.-]+\b'), '[host]'),
+    (re.compile(r'\b[A-Za-z0-9/_+=.-]{32,}\b'), '[redacted]'),
+)
 _TOKEN_RE = re.compile(r'\S+')
 _BAN_PERMANENT_FLAG = '--permanent'
 _BAN_DAYS_FLAG = '--days'
@@ -193,6 +204,22 @@ def _word(value: str) -> str:
 def clean_display(value: object, limit: int = 200) -> str:
     """清理昵称/名片里的控制字符与行分隔符并限制长度。"""
     return _CONTROL_RE.sub(' ', str(value or '')).strip()[:limit]
+
+
+def redact_sensitive(value: object) -> str:
+    """脱敏日志/错误文本中的 token、SSH 参数、URL、IP 与主机名。"""
+    text = _CONTROL_RE.sub(' ', str(value or ''))
+    for pattern, replacement in _REDACTIONS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+def sanitize_log_text(value: object, limit: int = 400) -> str:
+    """本地日志用：脱敏后截断，避免原始 stderr 泄漏细节。"""
+    text = redact_sensitive(value).strip()
+    if len(text) > limit:
+        return text[:limit] + '…'
+    return text
 
 
 def _profile_from_mapping(value: object) -> Profile | None:
@@ -399,6 +426,8 @@ def _parse_ban_request(rest: str, now: datetime | float | int | None) -> Request
     if permanent:
         return Request(BAN, user_id, reason, permanent=True)
     expires_at = _timestamp(now) + days * 86400
+    if not 1 <= expires_at <= MAX_TIMESTAMP:
+        return None
     return Request(BAN, user_id, reason, expires_at=expires_at, days=days)
 
 
@@ -565,7 +594,7 @@ def build_runner_argv(
                 raise ValueError('permanent ban takes no expires_at')
             expires = '-'
         else:
-            if type(request.expires_at) is not int or request.expires_at <= 0:
+            if type(request.expires_at) is not int or not 1 <= request.expires_at <= MAX_TIMESTAMP:
                 raise ValueError('invalid expires_at')
             expires = iso_utc(request.expires_at)
         argv.extend((BAN, str(request.user_id), expires, reason, key))
@@ -731,14 +760,14 @@ def valid_ban_record(item: object, *, user_id: int | None = None) -> bool:
         and 1 <= len(reason) <= MAX_BAN_REASON_LENGTH
         and bool(reason.strip())
         and not _CONTROL_RE.search(reason)
-        and type(created_at) is int and created_at >= 0
+        and type(created_at) is int and 0 <= created_at <= MAX_TIMESTAMP
         and (
             expires_at is None
-            or (type(expires_at) is int and expires_at > created_at)
+            or (type(expires_at) is int and created_at < expires_at <= MAX_TIMESTAMP)
         )
         and (
             lifted_at is None
-            or (type(lifted_at) is int and lifted_at >= created_at)
+            or (type(lifted_at) is int and created_at <= lifted_at <= MAX_TIMESTAMP)
         )
     ):
         return False
@@ -774,9 +803,20 @@ def _valid_account_common(data: object, action_name: str, outcome_name: str) -> 
 def valid_ban_result(data: object, request: Request | None = None) -> bool:
     if not _valid_account_common(data, 'account-ban', 'applied'):
         return False
-    expected = request.user_id if request is not None else None
-    if not valid_ban_record(data.get('ban'), user_id=expected):
+    if request is not None and request.action != BAN:
         return False
+    expected = request.user_id if request is not None else None
+    ban = data.get('ban')
+    if not valid_ban_record(ban, user_id=expected):
+        return False
+    if ban.get('lifted_at') is not None:
+        return False
+    if request is not None:
+        if request.permanent:
+            if ban.get('expires_at') is not None:
+                return False
+        elif request.expires_at is None or ban.get('expires_at') != request.expires_at:
+            return False
     return all(
         type(data.get(field)) is int and data[field] >= 0
         for field in ('revoked_sessions', 'revoked_tickets')
@@ -785,6 +825,8 @@ def valid_ban_result(data: object, request: Request | None = None) -> bool:
 
 def valid_unban_result(data: object, request: Request | None = None) -> bool:
     if not _valid_account_common(data, 'account-unban', 'applied'):
+        return False
+    if request is not None and request.action != UNBAN:
         return False
     expected = request.user_id if request is not None else None
     ban = data.get('ban')
@@ -800,6 +842,8 @@ def valid_unban_result(data: object, request: Request | None = None) -> bool:
 
 def valid_ban_list_result(data: object, request: Request | None = None) -> bool:
     if not isinstance(data, dict):
+        return False
+    if request is not None and request.action != BAN_LIST:
         return False
     if not (
         data.get('ok') is True
@@ -861,6 +905,7 @@ def parse_runner_output(
             if not (isinstance(error, str) and error.strip()):
                 error = ERROR_CODE_MESSAGES.get(code, '') if isinstance(code, str) else ''
             error = error.strip() if isinstance(error, str) and error.strip() else '运维命令执行失败'
+            error = sanitize_log_text(error, 500) or '运维命令执行失败'
             outcome = data.get('outcome')
             if outcome == 'rejected':
                 uncertain = False
@@ -891,6 +936,7 @@ def parse_runner_output(
     if type(data) is dict and data.get('ok') is False:
         error = data.get('error')
         error = error.strip() if isinstance(error, str) and error.strip() else '运维命令执行失败'
+        error = sanitize_log_text(error, 500) or '运维命令执行失败'
         uncertain = bool(data.get('uncertain')) if mutation else False
         return RunResult(
             ok=False, action=action, error=error[:500], returncode=returncode,
@@ -1083,9 +1129,14 @@ def format_mutation_result(
 
 
 def format_timestamp(timestamp: int) -> str:
-    """同时输出 UTC 与本地时间并明确标注时区，避免跨时区误读。"""
-    utc_dt = datetime.fromtimestamp(timestamp, tz=timezone.utc)
-    local_dt = datetime.fromtimestamp(timestamp).astimezone()
+    """同时输出 UTC 与本地时间并明确标注时区；越界/异常回退为“—”。"""
+    if type(timestamp) is not int or not 0 <= timestamp <= MAX_TIMESTAMP:
+        return '—'
+    try:
+        utc_dt = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+        local_dt = datetime.fromtimestamp(timestamp).astimezone()
+    except (OverflowError, OSError, ValueError):
+        return '—'
     offset = local_dt.utcoffset() or timedelta(0)
     total_minutes = int(offset.total_seconds() // 60)
     sign = '+' if total_minutes >= 0 else '-'

@@ -719,7 +719,7 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
   - 新动作**不向策略 CLI 传 `--channel`**；runner 校验 `protocol/action/outcome`、`operation_id`、`idempotent_replay`、`ban` 关键字段、`items/total/active_only` 与 `target_profile`（展示可选），只透传白名单字段；`outcome=rejected` 标记 `uncertain=false`，`outcome=unknown`/超时/异常标记 `uncertain=true`（ban-list 只读不标记重试）。
 - **部署同步**：部署机 `/opt/qqbot/local/ybbubble_ops_runner.py` 必须替换为仓库 `local-sync/ybbubble_ops_runner.py` 的新版本，且 `/opt/qqbot/local/ybbubble_ops_policy/` 下的 `client-version-policy.py` 需由运维从平台仓库同步到支持 `account-ban` / `account-unban` / `account-ban-list` 的版本（后端侧先用 `YBB_ACCOUNT_BAN_OPERATOR_IDS` 配置允许的 operator）。替换前备份旧 runner；不新增 `QQBOT_OPS_*` 环境变量，沿用现有 `QQBOT_OPS_ALLOWED_GROUP` / `QQBOT_OPS_RUNNER` / `QQBOT_OPS_PYTHON` 与 `local/bot.env`。
 
-**审计**：封禁/解封在调用 runner 前写入 `intent`（写失败拒绝执行），随后写 `result`；除既有字段外记录 `expires_at` / `permanent`、`ban_id`，`result` 摘要含 `outcome`、`idempotent_replay`、`operation_id`、`ban_id`、`error_code`、`revoked_sessions`、`revoked_tickets`（封禁列表含 `total`/`active_only`）。日志与群回复不暴露 token 或 SSH 细节，runner 原始 stderr 只进本地日志。
+**审计**：封禁/解封在调用 runner 前写入 `intent`（写失败拒绝执行），随后写 `result`；除既有字段外记录 `expires_at` / `permanent`、`ban_id`，`result` 摘要含 `outcome`、`idempotent_replay`、`operation_id`、`ban_id`、`error_code`、`revoked_sessions`、`revoked_tickets`（封禁列表含 `total`/`active_only`）。日志与群回复不暴露 token 或 SSH 细节，runner 原始 stderr 经脱敏与截断后只进本地日志；SSH/传输类错误统一映射为通用中文运维错误。封禁成功响应需与请求绑定校验（永久 ⇔ `expires_at` 为空、临时必须等于预览确定的 `expires_at`、ban 成功 `lifted_at` 为空、unban 成功 `lifted_at` 非空），平台响应若缺少 `action` 按 `protocol + outcome` 分类，`rejected`/`unknown` JSON 无论在 stdout 还是 stderr 都会解析。
 
 **本地测试**：
 

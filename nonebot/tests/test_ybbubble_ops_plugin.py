@@ -1032,3 +1032,83 @@ def test_confirm_alias_dispatches_dev_pending_too(env):
         assert args == (str(env.runner), logic.Request(logic.GRANT, 123, '联调'))
         assert kwargs['key'].startswith('qqbot-grant-')
     assert '已添加测试账号：用户 ID=123' in reply(bot)
+
+
+def test_regular_member_dev_still_works_and_ban_commands_are_denied(env):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.LIST, data=LIST_DATA
+    )) as run_runner:
+        run(bot, allowed_event('.ops dev list', user='999999'), 'dev list')
+        run_runner.assert_called_once_with(
+            str(env.runner), logic.Request(logic.LIST), python=sys.executable,
+        )
+    assert '测试人员名单（修订号 3）' in reply(bot)
+    assert audit_lines(env.audit)[-1]['operator_qq'] == '999999'
+
+    # 普通群员仍可预览并确认 dev 添加（沿用原行为）。
+    run(bot, allowed_event('.ops dev add 123 联调', user='999999'), 'dev add 123 联调')
+    assert '即将添加测试账号：用户 ID=123' in reply(bot)
+    ack = dict(ACK_BASE)
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )) as confirm:
+        run(bot, allowed_event('.ops dev confirm', user='999999'), 'dev confirm')
+        confirm.assert_called_once()
+        assert confirm.call_args.kwargs['key'].startswith('qqbot-grant-')
+    assert '已添加测试账号：用户 ID=123' in reply(bot)
+    assert audit_lines(env.audit)[-1]['operator_qq'] == '999999'
+
+    # 同一普通群员执行封禁/解封/封禁列表全部被拒且不触发 runner。
+    with patch.object(logic, 'run_runner') as denied:
+        for text in (
+            '.ops ban 123 刷屏 --permanent',
+            '.ops ban 123 刷屏 --days 1',
+            '.ops unban 123 申诉通过',
+            '.ops ban list',
+            '.ops ban list 123',
+        ):
+            run(bot, allowed_event(text, user='999999'), text[5:])
+            assert reply(bot) == plugin.SUPERUSER_DENIED_TEXT
+        denied.assert_not_called()
+    # 普通群员也不能确认别人（或自己失去超管前）的封禁 pending。
+    run(bot, allowed_event('.ops ban 123 刷屏 --permanent', user='123456'), 'ban 123 刷屏 --permanent')
+    assert '即将封禁账号' in reply(bot)
+    with patch.object(logic, 'run_runner') as denied:
+        run(bot, allowed_event('.ops confirm', user='999999'), 'confirm')
+        denied.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+
+def test_raw_stderr_logged_redacted_and_audit_reply_clean(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops ban 123 刷屏 --permanent'), 'ban 123 刷屏 --permanent')
+    failure = logic.RunResult(
+        ok=False,
+        action=logic.BAN,
+        error='运维命令执行失败，请稍后重试或联系管理员。',
+        uncertain=True,
+        raw_stderr=(
+            'Traceback token=SECRET123 --ssh internal-host -i /secret/key '
+            'https://internal.example/path ' + 'x' * 1000
+        ),
+    )
+    with patch.object(plugin, 'logger') as mock_logger, \
+            patch.object(logic, 'run_runner', return_value=failure):
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+    logged = '\n'.join(str(call) for call in mock_logger.warning.call_args_list)
+    assert 'SECRET123' not in logged and 'internal-host' not in logged
+    assert '/secret/key' not in logged and 'internal.example' not in logged
+    assert 'redacted' in logged
+    # 单条日志截断（脱敏后最多 400 字符加省略号），不倾倒完整 stderr。
+    assert mock_logger.warning.call_args_list
+    warning_text = str(mock_logger.warning.call_args_list[-1])
+    assert len(warning_text) < 600
+    text = reply(bot)
+    for secret in ('SECRET123', 'internal-host', '/secret/key', 'internal.example'):
+        assert secret not in text
+    records = audit_lines(env.audit)
+    assert records[-1]['phase'] == 'result'
+    raw_audit = json.dumps(records, ensure_ascii=False)
+    for secret in ('SECRET123', 'internal-host', '/secret/key', 'internal.example'):
+        assert secret not in raw_audit

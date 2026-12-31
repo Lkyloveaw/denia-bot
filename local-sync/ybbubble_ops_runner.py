@@ -28,11 +28,12 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 PROTOCOL = 'ybb-policy-v1'
 MAX_USER_ID = 2_147_483_647
+MAX_TIMESTAMP = 253402300799
 MAX_VOICE_NAME = 192
 MAX_CHARACTER_NAME = 128
 MAX_DEV_REASON = 200
@@ -43,6 +44,18 @@ _CONTROL_RE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
 _ISO_UTC_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 RETRY_HINT = '如需重试，请复用原幂等键'
 BAN_LIST_ACTIONS = ('ban', 'unban', 'ban-list')
+GENERIC_OPERATION_ERROR = '运维命令执行失败，请稍后重试或联系管理员。'
+GENERIC_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ban list 核对封禁状态。'
+_REDACTIONS = (
+    (re.compile(r'(?i)(token|password|passwd|secret|authorization|api[_-]?key)\s*[=:]\s*\S+'), r'\1=[redacted]'),
+    (re.compile(r'(?i)(bearer|basic)\s+\S+'), r'\1 [redacted]'),
+    (re.compile(r'(?i)(--ssh|-i|-o)\s+\S+'), r'\1 [redacted]'),
+    (re.compile(r'(?i)\bssh\s+(?:-[^\s]+\s+)*[^\s]+'), 'ssh [redacted]'),
+    (re.compile(r'https?://\S+'), '[url]'),
+    (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), '[ip]'),
+    (re.compile(r'\b[\w.+-]+@[\w.-]+\b'), '[host]'),
+    (re.compile(r'\b[A-Za-z0-9/_+=.-]{32,}\b'), '[redacted]'),
+)
 ERROR_CODE_MESSAGES = {
     'VALIDATION_ERROR': '请求参数无效',
     'FORBIDDEN': '无权执行该封禁操作',
@@ -79,13 +92,6 @@ def _emit(data: dict) -> None:
 
 def _fail(error: str, *, uncertain: bool = False) -> None:
     _emit({'ok': False, 'error': error, 'uncertain': uncertain})
-
-
-def _error_from_stderr(stderr: str, returncode: int) -> str:
-    for line in reversed([ln.strip() for ln in stderr.splitlines() if ln.strip()]):
-        if line.startswith('操作未完成：'):
-            return line.removeprefix('操作未完成：').strip() or '运维命令执行失败'
-    return f'运维命令执行失败（退出码 {returncode}）'
 
 
 def _gate(data: dict) -> dict:
@@ -231,6 +237,13 @@ def _search_items(data: object, query: str) -> dict | None:
     }
 
 
+def _redact_sensitive(value: object) -> str:
+    text = _CONTROL_RE.sub(' ', str(value or ''))
+    for pattern, replacement in _REDACTIONS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
 def _sanitize_operator_ref(value: object) -> dict | None:
     if not isinstance(value, dict):
         return None
@@ -269,9 +282,9 @@ def _valid_ban_record(item: object, user_id: int | None = None) -> dict | None:
         and 1 <= len(reason) <= MAX_BAN_REASON
         and bool(reason.strip())
         and not _CONTROL_RE.search(reason)
-        and type(created_at) is int and created_at >= 0
-        and (expires_at is None or (type(expires_at) is int and expires_at > created_at))
-        and (lifted_at is None or (type(lifted_at) is int and lifted_at >= created_at))
+        and type(created_at) is int and 0 <= created_at <= MAX_TIMESTAMP
+        and (expires_at is None or (type(expires_at) is int and created_at < expires_at <= MAX_TIMESTAMP))
+        and (lifted_at is None or (type(lifted_at) is int and created_at <= lifted_at <= MAX_TIMESTAMP))
     ):
         return None
     cleaned = {
@@ -311,11 +324,14 @@ def _sanitize_target_profile(data: object, user_id: int | None) -> dict | None:
     return profile
 
 
-def _account_success(action: str, data: dict, user_id: int | None) -> dict | None:
+def _account_success(
+    action: str, data: dict, user_id: int | None, expires_at: str = ''
+) -> dict | None:
     if data.get('protocol') != PROTOCOL:
         return None
+    data_action = data.get('action')
     if action == 'ban-list':
-        if data.get('action') != 'account-ban-list' or data.get('outcome') != 'ok':
+        if (data_action is not None and data_action != 'account-ban-list') or data.get('outcome') != 'ok':
             return None
         raw_items = data.get('items')
         total = data.get('total')
@@ -353,7 +369,7 @@ def _account_success(action: str, data: dict, user_id: int | None) -> dict | Non
             result['target_profile'] = profile
         return result
     expected_action = 'account-ban' if action == 'ban' else 'account-unban'
-    if data.get('action') != expected_action or data.get('outcome') != 'applied':
+    if (data_action is not None and data_action != expected_action) or data.get('outcome') != 'applied':
         return None
     operation_id = data.get('operation_id')
     if not (
@@ -367,8 +383,19 @@ def _account_success(action: str, data: dict, user_id: int | None) -> dict | Non
     ban = _valid_ban_record(data.get('ban'), user_id)
     if ban is None:
         return None
-    if action == 'unban' and ban.get('lifted_at') is None:
-        return None
+    if action == 'unban':
+        if ban.get('lifted_at') is None:
+            return None
+    else:
+        if ban.get('lifted_at') is not None:
+            return None
+        if expires_at == '-':
+            if ban.get('expires_at') is not None:
+                return None
+        else:
+            expected_expires = _expires_timestamp(expires_at)
+            if expected_expires is None or ban.get('expires_at') != expected_expires:
+                return None
     result = {
         'ok': True,
         'protocol': PROTOCOL,
@@ -393,16 +420,16 @@ def _account_success(action: str, data: dict, user_id: int | None) -> dict | Non
 
 def _clean_account_error(value: object, code: object) -> str:
     if isinstance(value, str):
-        text = _CONTROL_RE.sub(' ', value).strip()
+        text = _redact_sensitive(value).strip()[:500]
         if text:
-            return text[:500]
+            return text
     if isinstance(code, str):
         return ERROR_CODE_MESSAGES.get(code, '操作被拒绝')
     return '操作被拒绝'
 
 
 def _handle_account_result(
-    action: str, user_id: int | None, data: object, returncode: int, stderr: str
+    action: str, user_id: int | None, expires_at: str, data: object, returncode: int
 ) -> dict:
     mutation = action in ('ban', 'unban')
     expected_action = {
@@ -410,48 +437,74 @@ def _handle_account_result(
         'unban': 'account-unban',
         'ban-list': 'account-ban-list',
     }[action]
-    if (
-        isinstance(data, dict)
-        and data.get('protocol') == PROTOCOL
-        and data.get('action') == expected_action
-    ):
-        outcome = data.get('outcome')
-        if outcome == 'rejected':
-            result = {
-                'ok': False,
-                'outcome': 'rejected',
-                'error': _clean_account_error(data.get('error'), data.get('error_code')),
-                'uncertain': False,
-            }
-            code = data.get('error_code')
-            if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
-                result['error_code'] = code
-            return result
-        if outcome == 'unknown':
-            error = data.get('error')
-            text = _CONTROL_RE.sub(' ', error).strip() if isinstance(error, str) else ''
-            return {
-                'ok': False,
-                'outcome': 'unknown',
-                'error': text[:500] or '结果未知，请稍后使用同一操作键重试。',
-                'uncertain': mutation,
-            }
-        success_outcome = 'ok' if action == 'ban-list' else 'applied'
-        if outcome == success_outcome:
-            result = _account_success(action, data, user_id)
-            if result is not None and returncode == 0:
+    if isinstance(data, dict) and data.get('protocol') == PROTOCOL:
+        data_action = data.get('action')
+        action_matches = data_action is None or data_action == expected_action
+        if action_matches:
+            outcome = data.get('outcome')
+            if outcome == 'rejected':
+                result = {
+                    'ok': False,
+                    'outcome': 'rejected',
+                    'error': _clean_account_error(data.get('error'), data.get('error_code')),
+                    'uncertain': False,
+                }
+                code = data.get('error_code')
+                if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
+                    result['error_code'] = code
                 return result
-            return {
-                'ok': False,
-                'outcome': 'unknown' if mutation else 'malformed',
-                'error': '内部策略响应格式无效',
-                'uncertain': mutation,
-            }
+            if outcome == 'unknown':
+                error = data.get('error')
+                text = _redact_sensitive(error).strip()[:500] if isinstance(error, str) else ''
+                return {
+                    'ok': False,
+                    'outcome': 'unknown',
+                    'error': text or '结果未知，请稍后使用同一操作键重试。',
+                    'uncertain': mutation,
+                }
+            success_outcome = 'ok' if action == 'ban-list' else 'applied'
+            if outcome == success_outcome:
+                result = _account_success(action, data, user_id, expires_at)
+                if result is not None and returncode == 0:
+                    return result
+        return {
+            'ok': False,
+            'outcome': 'unknown' if mutation else 'malformed',
+            'error': '内部策略响应格式无效',
+            'uncertain': mutation,
+        }
+    if mutation:
+        return {
+            'ok': False,
+            'outcome': 'unknown',
+            'error': GENERIC_UNKNOWN_ERROR,
+            'uncertain': True,
+        }
     return {
         'ok': False,
-        'error': _error_from_stderr(stderr, returncode),
-        'uncertain': mutation,
+        'error': GENERIC_OPERATION_ERROR,
+        'uncertain': False,
     }
+
+
+def _extract_json_object(*texts: str) -> dict | None:
+    for text in texts:
+        raw = (text or '').strip()
+        if not raw:
+            continue
+        candidates = [raw, *[line.strip() for line in reversed(raw.splitlines()) if line.strip().startswith('{')]]
+        start = raw.find('{')
+        end = raw.rfind('}')
+        if 0 <= start < end:
+            candidates.append(raw[start:end + 1])
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+    return None
 
 
 def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *, query: str = '', expires_at: str = '') -> dict:
@@ -460,9 +513,9 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
     identity = _setting('OPS_SSH_IDENTITY')
     python = _setting('OPS_PYTHON') or sys.executable
     if not script or not Path(script).is_absolute() or not Path(script).is_file():
-        return {'ok': False, 'error': '内部策略脚本未配置或不可用', 'uncertain': False}
+        return {'ok': False, 'error': '运维配置异常，请联系管理员。', 'uncertain': False}
     if not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*', ssh_host):
-        return {'ok': False, 'error': '内部 SSH 别名未配置或无效', 'uncertain': False}
+        return {'ok': False, 'error': '运维配置异常，请联系管理员。', 'uncertain': False}
     if action in BAN_LIST_ACTIONS:
         argv = [python, '-I', script, '--ssh', ssh_host]
         if identity:
@@ -536,18 +589,11 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             'uncertain': action != 'list',
         }
     except OSError:
-        return {'ok': False, 'error': '无法启动内部策略脚本', 'uncertain': False}
-    data = None
-    raw = (proc.stdout or '').strip()
-    if raw:
-        try:
-            data = json.loads(raw)
-        except ValueError:
-            data = None
+        return {'ok': False, 'error': GENERIC_OPERATION_ERROR, 'uncertain': False}
     if action in BAN_LIST_ACTIONS:
-        return _handle_account_result(
-            action, user_id, data, proc.returncode, proc.stderr or ''
-        )
+        data = _extract_json_object(proc.stdout or '', proc.stderr or '')
+        return _handle_account_result(action, user_id, expires_at, data, proc.returncode)
+    data = _extract_json_object(proc.stdout or '')
     uncertain = action != 'list' and RETRY_HINT in (proc.stderr or '')
     if action == 'list':
         snapshot = _valid_snapshot(data)
@@ -560,7 +606,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             return result
         return {
             'ok': False,
-            'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+            'error': GENERIC_OPERATION_ERROR,
             'uncertain': False,
         }
     if action == 'search':
@@ -569,7 +615,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             return found
         return {
             'ok': False,
-            'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+            'error': GENERIC_OPERATION_ERROR,
             'uncertain': False,
         }
     if action == 'lookup':
@@ -578,7 +624,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             return {'ok': True, 'profile': profile}
         return {
             'ok': False,
-            'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+            'error': GENERIC_OPERATION_ERROR,
             'uncertain': False,
         }
     snapshot = _valid_snapshot(data)
@@ -614,7 +660,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
         return result
     return {
         'ok': False,
-        'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+        'error': GENERIC_OPERATION_ERROR,
         'uncertain': uncertain,
     }
 
@@ -633,16 +679,19 @@ def _valid_reason(reason: str, limit: int) -> str | None:
     return reason
 
 
-def _valid_expires_at(value: str) -> bool:
-    if value == '-':
-        return True
+def _expires_timestamp(value: str) -> int | None:
     if not _ISO_UTC_RE.fullmatch(value or ''):
-        return False
+        return None
     try:
-        datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ')
+        parsed = datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
     except ValueError:
-        return False
-    return True
+        return None
+    timestamp = int(parsed.timestamp())
+    return timestamp if 1 <= timestamp <= MAX_TIMESTAMP else None
+
+
+def _valid_expires_at(value: str) -> bool:
+    return value == '-' or _expires_timestamp(value) is not None
 
 
 def main(argv: list[str]) -> int:

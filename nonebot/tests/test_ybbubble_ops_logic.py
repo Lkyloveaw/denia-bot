@@ -1459,14 +1459,15 @@ print(json.dumps(payload, ensure_ascii=False))
     runner = _script(tmp_path, 'ban_runner.py', body)
     request = logic.Request(
         logic.BAN, 123, '刷屏; $(id)',
-        expires_at=int(datetime(2027, 1, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp()),
+        expires_at=BAN_DATA['ban']['expires_at'],
         days=7,
     )
     result = logic.run_runner(str(runner), request, key='qqbot-ban-1', python=sys.executable)
     assert result.ok
     argv = json.loads(result.data['operation_id'])
     assert argv == [
-        'ban', '123', '2027-01-01T00:00:00Z', '刷屏; $(id)', 'qqbot-ban-1',
+        'ban', '123', logic.iso_utc(BAN_DATA['ban']['expires_at']),
+        '刷屏; $(id)', 'qqbot-ban-1',
     ]
 
     sleep_runner = _script(tmp_path, 'sleep_runner.py', FAKE_SLEEP)
@@ -1484,3 +1485,114 @@ print(json.dumps(payload, ensure_ascii=False))
             assert '超时' in res.error
         else:
             assert '超时或结果未知' in res.error and '.ops ban list' in res.error
+
+
+def test_ban_response_bound_to_request_and_timestamp_bounds():
+    request = logic.Request(
+        logic.BAN, 123, '刷屏广告', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    assert logic.parse_runner_output('ban', 0, json.dumps(BAN_DATA), '', request).ok
+    # 永久请求必须返回 expires_at=None。
+    permanent_request = logic.Request(logic.BAN, 123, '刷屏广告', permanent=True)
+    res = logic.parse_runner_output('ban', 0, json.dumps(BAN_DATA), '', permanent_request)
+    assert not res.ok and res.uncertain is True
+    permanent_data = dict(BAN_DATA, ban=dict(BAN_DATA['ban'], expires_at=None))
+    assert logic.parse_runner_output(
+        'ban', 0, json.dumps(permanent_data), '', permanent_request,
+    ).ok
+    # 临时请求必须精确回显预览确定的 expires_at。
+    res = logic.parse_runner_output('ban', 0, json.dumps(permanent_data), '', request)
+    assert not res.ok and res.uncertain is True
+    wrong_expires = dict(
+        BAN_DATA, ban=dict(BAN_DATA['ban'], expires_at=FIXED_TS + 8 * 86400),
+    )
+    res = logic.parse_runner_output('ban', 0, json.dumps(wrong_expires), '', request)
+    assert not res.ok and res.uncertain is True
+    # ban 成功必须 lifted_at 为空；unban 成功必须非空。
+    lifted = dict(
+        BAN_DATA, ban=dict(BAN_DATA['ban'], lifted_at=FIXED_TS + 60),
+    )
+    res = logic.parse_runner_output('ban', 0, json.dumps(lifted), '', request)
+    assert not res.ok and res.uncertain is True
+    unban_request = logic.Request(logic.UNBAN, 123, '申诉通过')
+    not_lifted = dict(UNBAN_DATA, ban=dict(UNBAN_DATA['ban'], lifted_at=None))
+    res = logic.parse_runner_output('unban', 0, json.dumps(not_lifted), '', unban_request)
+    assert not res.ok and res.uncertain is True
+    # 请求动作与校验器不符也拒绝。
+    assert not logic.valid_ban_result(dict(BAN_DATA, ok=True), logic.Request(logic.UNBAN, 123, 'x'))
+    assert not logic.valid_unban_result(dict(UNBAN_DATA, ok=True), request)
+    assert not logic.valid_ban_list_result(dict(BAN_LIST_DATA, ok=True), request)
+
+    # 时间戳上界：≤253402300799。
+    assert logic.MAX_TIMESTAMP == 253402300799
+    boundary_ok = {
+        'ban_id': 'b', 'eims_user_id': 123, 'reason': 'x',
+        'created_at': logic.MAX_TIMESTAMP - 10,
+        'expires_at': logic.MAX_TIMESTAMP,
+        'lifted_at': None,
+    }
+    assert logic.valid_ban_record(boundary_ok)
+    for bad in (
+        dict(boundary_ok, created_at=logic.MAX_TIMESTAMP + 1, expires_at=None),
+        dict(boundary_ok, expires_at=logic.MAX_TIMESTAMP + 1),
+        dict(boundary_ok, lifted_at=logic.MAX_TIMESTAMP + 1),
+        dict(boundary_ok, created_at=-1),
+    ):
+        assert not logic.valid_ban_record(bad), bad
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', '/r.py',
+            logic.Request(logic.BAN, 1, 'x', expires_at=logic.MAX_TIMESTAMP + 1),
+            key='k',
+        )
+    # 解析时 now 极端也会拒绝越界到期时间。
+    assert logic.parse_command(
+        'ban 123 原因 --days 1', now=datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+    ) is None
+
+
+def test_format_timestamp_fallback():
+    normal = int(datetime(2100, 1, 1, tzinfo=timezone.utc).timestamp())
+    assert '2100-01-01 00:00:00 UTC' in logic.format_timestamp(normal)
+    # 上界内但在本机时区换算时可能溢出，异常必须回退“—”。
+    assert logic.format_timestamp(logic.MAX_TIMESTAMP) in ('—',) or 'UTC' in logic.format_timestamp(
+        logic.MAX_TIMESTAMP
+    )
+    for bad in (-1, logic.MAX_TIMESTAMP + 1, 0xFFFFFFFFFFFF, None, '123', True):
+        assert logic.format_timestamp(bad) == '—'
+
+    class BrokenDatetime:
+        @staticmethod
+        def fromtimestamp(*args, **kwargs):
+            raise OverflowError('boom')
+
+    import pytest as _pytest
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(logic, 'datetime', BrokenDatetime)
+        assert logic.format_timestamp(123) == '—'
+
+
+def test_redact_sensitive_and_sanitize_log_text():
+    raw = (
+        'token=SECRET123 --ssh my-internal-host -i /secret/key '
+        'ssh deploy@prod.example https://internal.example/path 10.0.0.5 '
+        + 'x' * 500
+    )
+    redacted = logic.redact_sensitive(raw)
+    for secret in ('SECRET123', 'my-internal-host', '/secret/key', 'deploy@prod.example',
+                   'internal.example', '10.0.0.5'):
+        assert secret not in redacted, secret
+    cleaned = logic.sanitize_log_text(raw, limit=80)
+    assert len(cleaned) <= 81
+    assert 'SECRET123' not in cleaned and 'my-internal-host' not in cleaned
+    # runner 错误文本也会脱敏，不把 SSH/token 细节发群或写审计。
+    bad = {
+        'ok': False, 'outcome': 'rejected', 'error_code': 'FORBIDDEN',
+        'error': 'token=SECRET123 --ssh my-internal-host 失败',
+    }
+    result = logic.parse_runner_output('ban', 1, json.dumps(bad), '')
+    assert not result.ok and result.uncertain is False
+    assert 'SECRET123' not in result.error and 'my-internal-host' not in result.error
+    dev_bad = {'ok': False, 'error': 'token=SECRET123 --ssh my-internal-host'}
+    dev_result = logic.parse_runner_output('grant', 1, json.dumps(dev_bad), '')
+    assert 'SECRET123' not in dev_result.error and 'my-internal-host' not in dev_result.error
