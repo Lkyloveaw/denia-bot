@@ -99,7 +99,7 @@ class HelpCoverageTest(unittest.TestCase):
             '记忆 查看', '记忆 忘记', '记忆 纠正',
             '查看状态', '状态卡', '查看集群状态', '状态卡诊断', '测试通知', '立即检测', '预览日报', '预览周报',
             'ops dev list', 'ops dev add', 'ops dev select', 'ops dev remove', 'ops dev confirm',
-            'ops ban', 'ops unban', 'ops ban list', 'ops confirm',
+            'ops ban', 'ops ban select', 'ops unban', 'ops ban list', 'ops select', 'ops confirm',
             '地震列表', '气象预警', '台风', '海啸', '灾害源状态',
         )
         missing = [cmd for cmd in expected if not self.covered(cmd)]

@@ -693,21 +693,23 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
 
 插件 `ybbubble_ops` 仅在 `QQBOT_OPS_ALLOWED_GROUP` 指定的单个群开放；配置与启用方式见 README「Ybbubble-Ops 运维插件」。仓库只保留占位/合成示例（如用户 ID `10000001`、昵称 `示例昵称`），真实群号与 runner 路径只在部署机本地 env。
 
-**权限**：`.ops dev ...` 保留原行为（允许群内成员可用）；`.ops ban` / `.ops unban` / `.ops ban list` 仅 `driver.config.superusers` 内的超级管理员可执行（由 `plugins/superusers` 按 `data/superusers.json` 热加载，面板「超级管理员」维护），普通群员收到明确拒绝且不暴露内部信息；非允许群/私聊保持静默；匿名消息与占位账号 `80000000` 一律拒绝。
+**权限**：`.ops dev` 与 `.ops ban` / `.ops unban` / `.ops ban list` / `.ops confirm` 均允许指定群内所有普通成员使用（无超级管理员限制）；非允许群/私聊保持静默；匿名消息与占位账号 `80000000` 一律拒绝；插件配置（允许群、runner 路径等）检查与 60 秒二次确认、幂等、审计保持不变。
 
 **输出与昵称显示**：
 
 - `.ops dev list`：runner 响应含 `dev_tester_profiles` 时按 `items` 每人一行显示 `YBB 昵称（用户 ID=10000001）`；昵称优先 `voice_name`，空则 `character_name`，再空显示 `（无昵称）`；某个 ID 缺 profile 时回退 `用户 ID=xxx`。旧 runner 无该字段时保持原格式 `测试人员名单（修订号 N）：10000001、10000002`。
 - `.ops dev add/remove <用户 ID> <原因>`：预览前调用只读 runner `lookup <用户 ID>` 查询昵称，预览显示 `用户 ID=10000001（昵称：示例昵称）`；lookup 失败、超时（15 秒）、忙或旧 runner 不支持时静默回退只显示用户 ID，不阻塞预览。
-- `.ops dev select <序号>`：预览沿用搜索结果里的候选 `nickname`，为空时回退 `character_name`，再空回退用户 ID。
+- `.ops dev select <序号>`：预览沿用搜索结果里的候选 `nickname`，为空时回退 `character_name`，再空回退用户 ID；`.ops select <序号>` 作为通用写法兼容 dev 与封禁候选。
 - `.ops dev confirm` / `.ops confirm` 的成功/已被后续变更替代结果：优先使用响应中的 `target_profile` 与 `dev_tester_profiles` 显示 `昵称（用户 ID=10000001）`，否则回退预览时查到的昵称或用户 ID。审计日志在已知时额外记录目标 `nickname`。
 
-**账号封禁命令（仅超级管理员 + 允许群）**：
+**账号封禁命令（群成员可用，仅限允许群）**：
 
 - `.ops ban <用户 ID> <原因> --days <1-3650>` 或 `.ops ban <用户 ID> <原因> --permanent`：`--days` 与 `--permanent` 必须显式二选一；原因必填，去首尾空白后 1–500 字符并拒绝控制字符。预览通过只读 `lookup` 显示目标昵称/ID（失败回退 ID）、原因、到期时间（同时标注 UTC 与本地时区）或永久；60 秒内由同一操作人发送 `.ops confirm` 确认后才执行，确认时复用预览确定的 `expires_at` 与同一幂等键（`new_key`）。
+- `.ops ban <昵称> <原因> --days <1-3650>` / `--permanent`：按昵称模糊搜索（含空格昵称可用引号）；纯数字目标按用户 ID 解析，非法纯数字直接拒绝而不当昵称搜索。复用 runner `search <昵称>`（最多 20 个候选），回复编号候选列表（昵称/角色名/用户 ID）并提示 60 秒内由同一操作人发送 `.ops ban select <序号>`（兼容 `.ops select <序号>`）选择；候选按操作人与群隔离，过期需重新搜索，新的搜索会替换/清除旧候选。选择后构造 BAN Request：永久或按选择时当前时间 + 天数计算 `expires_at`，完整保留搜索时的原因与时长，预览昵称/ID、原因与到期时间（UTC+本地）或永久后再 `.ops confirm` 提交。
 - `.ops unban <用户 ID> <原因>`：同样预览 + `.ops confirm`；解封不会恢复已吊销的旧会话与票据。
 - `.ops ban list [用户 ID]`：只读直接执行，可按用户 ID 过滤；展示生效中/永久/到期/已解封状态、原因、操作者与时间，最多显示前 10 条并提示用用户 ID 过滤以控制输出长度。
 - 结果未知（runner 返回 `outcome=unknown` / `uncertain`、超时、非法输出）：待确认状态保留 600 秒，同一操作人再次 `.ops confirm` 会复用同一幂等键与原到期时间重试；明确拒绝（`outcome=rejected`，如账号不存在、已被封禁、无有效封禁、幂等键冲突）给出中文提示、不自动重试并清除 pending；成功后清除 pending。
+- 审计：昵称搜索以 `search` 记录查询关键字与原因，选中后预览不落审计，`.ops confirm` 时按目标用户 ID、昵称、原因、到期时间/永久、幂等键与封禁 ID 写入 intent/result。
 
 **runner 契约扩展（向后兼容）**：
 

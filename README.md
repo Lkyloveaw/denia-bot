@@ -98,7 +98,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 | `weather` | 天气查询 + 显式配置的定时推送 |
 | `media_parser` | 多平台链接解析（在 AstrBot 原插件基础上适配到 NoneBot2） |
 | `bilibili` | B站动态订阅：按会话订阅 UP 主动态并推送卡片（仅主人增删）、关键词搜索；逻辑在 `nonebot/bilibili/`，面板展示订阅与投递状态并可增删接收目标。详见 `docs/OPERATIONS.md` §8.10 |
-| `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单查询与增删，以及仅超级管理员可用的账号封禁/解封/封禁列表查询（二次确认，展示 YBB 昵称并回退用户 ID，本地审计记录操作人 QQ id 与昵称） |
+| `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单、账号封禁/解封/封禁列表查询与昵称搜索选择（群成员可用，二次确认，展示 YBB 昵称并回退用户 ID，本地审计记录操作人 QQ id 与昵称） |
 | `grafana_alert` | Grafana 告警轮询：后台轮询 Grafana Alertmanager 当前告警，推送到配置的 QQ 群，支持 4 小时重复提醒与恢复通知（详见 `docs/OPERATIONS.md` §8.13） |
 
 管理面板：`nonebot/dashboard.py`（FastAPI + 单页 HTML），提供群话题、天气推送、主人设置、B站动态接收目标等管理接口。
@@ -140,7 +140,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 ## Ybbubble-Ops 运维插件（测试人员名单与账号封禁）
 
-插件仅允许在 `QQBOT_OPS_ALLOWED_GROUP` 配置的单一 QQ 群中使用；私聊与其他群一律静默。`.ops dev` 命令该群全员可用；`.ops ban` / `.ops unban` / `.ops ban list` 仅 `driver.config.superusers` 中的超级管理员可用（由管理面板「超级管理员」页写入 `data/superusers.json` 并热加载；普通群员会收到明确拒绝，不暴露内部信息）。
+插件仅允许在 `QQBOT_OPS_ALLOWED_GROUP` 配置的单一 QQ 群中使用；私聊与其他群一律静默。`.ops dev` 与 `.ops ban` / `.ops unban` / `.ops ban list` 命令该群所有普通成员（非匿名、非占位账号 `80000000`）均可使用，无超级管理员限制。
 
 名单管理（群内可用）：
 
@@ -151,12 +151,13 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 - `.ops dev remove <用户 ID> <原因>`（别名 `revoke` / `移除`）：同新增，先只读 lookup 查询昵称再预览，不立即写入。
 - `.ops dev confirm` / `.ops confirm`（别名 `确认`）：由同一操作人在 60 秒内确认后，调用受信任本地 runner 提交。超时或换人确认均不提交。成功、已被后续变更替代等结果会优先使用 runner 返回的 `target_profile`/`dev_tester_profiles` 展示 `昵称（用户 ID）`，缺昵称时回退用户 ID。
 
-账号封禁（仅超级管理员，同样仅限该群）：
+账号封禁（群成员可用，同样仅限该群）：
 
 - `.ops ban <用户 ID> <原因> --days <1-3650>`：临时封禁；`--days` 与 `--permanent` 必须显式二选一，原因必填（去首尾空白后 1–500 字符，拒绝控制字符）。预览通过只读 `lookup` 显示目标昵称/ID（失败回退 ID）、原因与到期时间（同时标注 UTC 与本地时间）；60 秒内由同一操作人发送 `.ops confirm` 确认后才调用 runner，确认时复用预览时确定的 `expires_at` 与同一幂等键。
 - `.ops ban <用户 ID> <原因> --permanent`：永久封禁，预览显示 `到期时间：永久`。
+- `.ops ban <昵称> <原因> --days <1-3650>` / `--permanent`：按昵称模糊搜索（含空格昵称可用引号，如 `.ops ban "昵称 带空格" 刷屏 --days 7`）；纯数字目标按用户 ID 解析，非法纯数字直接拒绝而不会当作昵称搜索。搜索返回编号候选（昵称/角色名/用户 ID），同一操作人在 60 秒内发送 `.ops ban select <序号>`（兼容 `.ops select <序号>`）选择目标，随后预览昵称/ID、原因与到期时间（选择时按当前时间+天数计算 `expires_at`）或永久，再 `.ops confirm` 提交；搜索的时长与原因完整保留到选择与确认。
 - `.ops unban <用户 ID> <原因>`：预览目标昵称/ID 与原因，经 `.ops confirm` 确认后解封；不会恢复已吊销的旧会话与票据。
-- `.ops ban list [用户 ID]`：只读直接执行（仍需超管与允许群），可按用户 ID 过滤；显示生效中/永久/到期/已解封状态、原因、操作者与时间（操作者兼容平台嵌套 `lifted_by` 对象与扁平 `lifted_by_type`/`lifted_by_id` 字段），最多显示前 10 条并提示可用用户 ID 过滤。
+- `.ops ban list [用户 ID]`：只读直接执行（仅限允许群），可按用户 ID 过滤；显示生效中/永久/到期/已解封状态、原因、操作者与时间（操作者兼容平台嵌套 `lifted_by` 对象与扁平 `lifted_by_type`/`lifted_by_id` 字段），最多显示前 10 条并提示可用用户 ID 过滤。
 - 幂等重放：同一幂等键重试封禁成功时若 `idempotent_replay=true` 且原封禁已被解封/归档（`ban.lifted_at` 非空），仍按成功处理并提示“幂等重放：该封禁已生效（当前已解封）”；非重放的封禁成功必须 `lifted_at` 为空，解封成功必须 `lifted_at` 非空。
 - 封禁类操作若结果未知（runner 返回 `outcome=unknown` / `uncertain`、超时或异常输出），待确认状态保留 600 秒，同一操作人再次发送 `.ops confirm` 会复用**原幂等键与原到期时间**重试；明确拒绝（`outcome=rejected`，如目标不存在/已封禁/无有效封禁）给出中文提示、不自动重试并清除待确认状态；成功后清除。
 

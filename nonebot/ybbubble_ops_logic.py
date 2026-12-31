@@ -107,9 +107,10 @@ USAGE = (
     '  .ops dev add <用户 ID|昵称> <原因> — 添加测试人员\n'
     '  .ops dev select <序号> — 选择昵称搜索候选\n'
     '  .ops dev remove <用户 ID> <原因> — 移除测试人员\n'
-    '账号封禁（仅超级管理员）：\n'
-    '  .ops ban <用户 ID> <原因> --days <1-3650>\n'
-    '  .ops ban <用户 ID> <原因> --permanent\n'
+    '账号封禁（群成员可用）：\n'
+    '  .ops ban <用户 ID|昵称> <原因> --days <1-3650>\n'
+    '  .ops ban <用户 ID|昵称> <原因> --permanent\n'
+    '  .ops ban select <序号> — 选择封禁昵称搜索候选（.ops select <序号> 亦可）\n'
     '  .ops unban <用户 ID> <原因>\n'
     '  .ops ban list [用户 ID]\n'
     '确认：\n'
@@ -125,7 +126,8 @@ CONFIRM_EXPIRED_TEXT = (
 )
 SELECTION_EXPIRED_TEXT = (
     '没有待选择的搜索结果，或选择已超时（60 秒）。'
-    '请重新发送 .ops dev add <昵称> <原因> 搜索。'
+    '请重新发送 .ops dev add <昵称> <原因> 或 '
+    '.ops ban <昵称> <原因> --days/--permanent 搜索。'
 )
 
 _KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
@@ -154,6 +156,9 @@ _CONFIRM_WORDS = frozenset({'confirm', 'ok', '确认'})
 _SELECT_WORDS = frozenset({'select', 'pick', 'choose', '选择', '选'})
 
 
+KIND_ANY = 'any'
+
+
 @dataclass(frozen=True)
 class Request:
     action: str
@@ -164,6 +169,7 @@ class Request:
     expires_at: int | None = None
     permanent: bool = False
     days: int | None = None
+    kind: str = ''
 
 
 @dataclass(frozen=True)
@@ -204,6 +210,9 @@ class SearchSelection:
     query: str
     reason: str
     candidates: tuple[dict, ...]
+    action: str = GRANT
+    days: int | None = None
+    permanent: bool = False
 
 
 def utc_now() -> str:
@@ -395,18 +404,56 @@ def iso_utc(timestamp: int) -> str:
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
 
-def _parse_ban_request(rest: str, now: datetime | float | int | None) -> Request | None:
-    """解析 `<用户 ID> <原因> --days N|--permanent`；到期时间在预览时确定。"""
+def make_ban_request(
+    user_id: int,
+    reason: str,
+    *,
+    days: int | None = None,
+    permanent: bool = False,
+    now: datetime | float | int | None = None,
+) -> Request | None:
+    """构造封禁 Request：永久或按 days 从现在计算 expires_at；参数非法返回 None。"""
+    if type(user_id) is not int or not 1 <= user_id <= MAX_USER_ID:
+        return None
+    normalized = normalize_ban_reason(reason)
+    if normalized is None:
+        return None
+    if permanent:
+        if days is not None:
+            return None
+        return Request(BAN, user_id, normalized, permanent=True)
+    if type(days) is not int or not MIN_BAN_DAYS <= days <= MAX_BAN_DAYS:
+        return None
+    expires_at = _timestamp(now) + days * 86400
+    if not 1 <= expires_at <= MAX_TIMESTAMP:
+        return None
+    return Request(BAN, user_id, normalized, expires_at=expires_at, days=days)
+
+
+def _split_ban_target_rest(rest: str) -> tuple[str, str, bool] | None:
+    """拆分 `<目标> <原因与时长>`；带引号的目标（昵称）可含空格。"""
     text = (rest or '').strip()
     if not text:
         return None
-    head = text.split(None, 1)
-    if len(head) != 2:
+    if text[0] in ('"', "'"):
+        quote = text[0]
+        end = text.find(quote, 1)
+        if end == -1:
+            return None
+        target = text[1:end]
+        remainder = text[end + 1:]
+        if remainder and not remainder[0].isspace():
+            return None
+        remainder = remainder.strip()
+        return (target, remainder, True) if remainder else None
+    parts = text.split(None, 1)
+    if len(parts) != 2:
         return None
-    user_id = parse_user_id(head[0])
-    if user_id is None:
-        return None
-    remainder = head[1].strip()
+    return parts[0], parts[1], False
+
+
+def _split_ban_reason_mode(text: str) -> tuple[str, int | None, bool] | None:
+    remainder = (text or '').strip()
     tokens = list(_TOKEN_RE.finditer(remainder))
     flags = [
         (index, match.group())
@@ -436,12 +483,37 @@ def _parse_ban_request(rest: str, now: datetime | float | int | None) -> Request
     reason = normalize_ban_reason(remainder[:reason_end])
     if reason is None:
         return None
-    if permanent:
-        return Request(BAN, user_id, reason, permanent=True)
-    expires_at = _timestamp(now) + days * 86400
-    if not 1 <= expires_at <= MAX_TIMESTAMP:
+    return reason, days, permanent
+
+
+def _parse_ban_request(rest: str, now: datetime | float | int | None) -> Request | None:
+    """解析 `<用户 ID|昵称> <原因> --days N|--permanent`。
+
+    纯数字目标走用户 ID 直连封禁（非法 ID 直接拒绝，不当作昵称搜索）；其他目标
+    或带引号目标返回 kind=ban 的昵称搜索请求，由插件搜索候选后选择再构造 BAN Request。
+    """
+    split = _split_ban_target_rest(rest)
+    if split is None:
         return None
-    return Request(BAN, user_id, reason, expires_at=expires_at, days=days)
+    target, mode_text, quoted = split
+    parsed_mode = _split_ban_reason_mode(mode_text)
+    if parsed_mode is None:
+        return None
+    reason, days, permanent = parsed_mode
+    if not quoted and re.fullmatch(r'[+-]?[0-9]+', target):
+        user_id = parse_user_id(target)
+        if user_id is None:
+            return None
+        return make_ban_request(
+            user_id, reason, days=days, permanent=permanent, now=now,
+        )
+    query = normalize_search_query(target)
+    if query is None:
+        return None
+    return Request(
+        SEARCH, reason=reason, query=query,
+        permanent=permanent, days=days, kind=BAN,
+    )
 
 
 def _parse_unban_request(rest: str) -> Request | None:
@@ -488,9 +560,22 @@ def parse_command(
         tokens = remainder.split(None, 1)
         if not tokens:
             return None
-        if _word(tokens[0]) == 'list':
+        verb = _word(tokens[0])
+        if verb == 'list':
             return _parse_ban_list_request(remainder)
+        if verb == 'select':
+            tail = remainder.split(None, 2)
+            if len(tail) != 2:
+                return None
+            index = parse_selection_index(tail[1])
+            return Request(SELECT, index=index, kind=BAN) if index is not None else None
         return _parse_ban_request(remainder, now)
+    if first == 'select':
+        parts = text.split(None, 2)
+        if len(parts) != 2:
+            return None
+        index = parse_selection_index(parts[1])
+        return Request(SELECT, index=index, kind=KIND_ANY) if index is not None else None
     if first != 'dev':
         return None
     parts = text.split(None, 2)
@@ -1081,7 +1166,15 @@ def format_list_result(result: RunResult) -> str:
     return '\n'.join(lines)
 
 
-def format_search_result(result: RunResult, query: str, reason: str) -> str:
+def format_search_result(
+    result: RunResult,
+    query: str,
+    reason: str,
+    *,
+    select_command: str = '.ops dev select',
+    reason_label: str = '添加原因',
+    extra_hint: str = '',
+) -> str:
     if not result.ok:
         return _failure('查询失败', result.error)
     data = result.data or {}
@@ -1108,8 +1201,8 @@ def format_search_result(result: RunResult, query: str, reason: str) -> str:
     if data.get('truncated'):
         lines.append(f'仅显示前 {len(items)} 个，请补充更精确的昵称关键字。')
     lines.append(
-        f'请在 {CONFIRM_TTL_SECONDS} 秒内由同一操作人发送 .ops dev select <序号> 选择目标'
-        f'（添加原因：{reason}）。'
+        f'请在 {CONFIRM_TTL_SECONDS} 秒内由同一操作人发送 {select_command} <序号> 选择目标'
+        f'（{reason_label}：{reason}{extra_hint}）。'
     )
     lines.extend(_gate_hint(data))
     return '\n'.join(lines)
@@ -1426,7 +1519,7 @@ def audit_record(
         'action': action,
         'user_id': target_id,
         'nickname': resolved_nickname or None,
-        'reason': request.reason if mutable else None,
+        'reason': request.reason if (mutable or action == SEARCH) else None,
         'expires_at': (
             request.expires_at
             if request is not None and request.action == BAN and not request.permanent
