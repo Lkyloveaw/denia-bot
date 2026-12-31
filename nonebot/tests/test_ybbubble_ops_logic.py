@@ -977,6 +977,26 @@ def test_ban_limits():
         ('ban list', logic.Request(logic.BAN_LIST)),
         ('ban LIST', logic.Request(logic.BAN_LIST)),
         ('ban list 123', logic.Request(logic.BAN_LIST, 123)),
+        ('ban 三坑 刷屏广告 --days 7', logic.Request(
+            logic.SEARCH, reason='刷屏广告', query='三坑',
+            days=7, kind=logic.BAN,
+        )),
+        ('ban "昵称 带 空格" 联调 --permanent', logic.Request(
+            logic.SEARCH, reason='联调', query='昵称 带 空格',
+            permanent=True, kind=logic.BAN,
+        )),
+        ('ban "12345" 原因 --days 1', logic.Request(
+            logic.SEARCH, reason='原因', query='12345',
+            days=1, kind=logic.BAN,
+        )),
+        ('ban 123x 刷屏 --permanent', logic.Request(
+            logic.SEARCH, reason='刷屏', query='123x',
+            permanent=True, kind=logic.BAN,
+        )),
+        ('ban select 1', logic.Request(logic.SELECT, index=1, kind=logic.BAN)),
+        ('BAN SELECT 2', logic.Request(logic.SELECT, index=2, kind=logic.BAN)),
+        ('select 1', logic.Request(logic.SELECT, index=1, kind=logic.KIND_ANY)),
+        ('SELECT 2', logic.Request(logic.SELECT, index=2, kind=logic.KIND_ANY)),
         ('confirm', logic.Request(logic.CONFIRM)),
         (' dev confirm ', logic.Request(logic.CONFIRM)),
     ],
@@ -1014,7 +1034,25 @@ def test_parse_ban_commands(raw, expected):
         'ban list 0',
         'ban list 123 extra',
         'ban list --all',
-        'ban 123x 刷屏 --permanent',
+        'ban 三坑 刷屏',
+        'ban 三坑 刷屏 --days 0',
+        'ban 三坑 刷屏 --days 3651',
+        'ban 三坑 刷屏 --days 7 --permanent',
+        'ban "昵称 带 空格" 刷屏',
+        'ban "unterminated 刷屏 --permanent',
+        'ban "a b"刷屏 --permanent',
+        'ban "' + 'x' * 65 + '" 刷屏 --permanent',
+        'ban 三坑 刷屏 --days 7 extra',
+        'ban select',
+        'ban select 0',
+        'ban select 01',
+        'ban select abc',
+        'ban select 1 2',
+        'select',
+        'select 0',
+        'select 01',
+        'select abc',
+        'select 1 2',
         'unban',
         'unban 123',
         'unban 123  ',
@@ -1717,7 +1755,7 @@ def test_usage_text_is_grouped_multiline_plain_text():
     lines = usage.splitlines()
     assert lines[0] == 'Ybbubble 运维命令（仅限指定群）'
     assert '测试名单（群成员可用）：' in lines
-    assert '账号封禁（仅超级管理员）：' in lines
+    assert '账号封禁（群成员可用）：' in lines
     assert '确认：' in lines
     for command in (
         '.ops dev list',
@@ -1725,14 +1763,16 @@ def test_usage_text_is_grouped_multiline_plain_text():
         '.ops dev select <序号>',
         '.ops dev remove <用户 ID> <原因>',
         '.ops dev confirm',
-        '.ops ban <用户 ID> <原因> --days <1-3650>',
-        '.ops ban <用户 ID> <原因> --permanent',
+        '.ops ban <用户 ID|昵称> <原因> --days <1-3650>',
+        '.ops ban <用户 ID|昵称> <原因> --permanent',
+        '.ops ban select <序号>',
         '.ops unban <用户 ID> <原因>',
         '.ops ban list [用户 ID]',
         '.ops confirm',
     ):
         assert command in usage, command
-    assert '群成员可用' in usage and '仅超级管理员' in usage
+    assert usage.count('群成员可用') >= 2
+    assert '仅超级管理员' not in usage and '仅超管' not in usage
     assert '60 秒内' in usage and '600 秒内' in usage and '二次确认' in usage
     # 纯文本群消息：不用 markdown、不把命令挤成一行管道符拼接。
     assert ' | ' not in usage
@@ -1742,11 +1782,60 @@ def test_usage_text_is_grouped_multiline_plain_text():
         '  .ops dev add <用户 ID|昵称> <原因> — 添加测试人员',
         '  .ops dev select <序号> — 选择昵称搜索候选',
         '  .ops dev remove <用户 ID> <原因> — 移除测试人员',
-        '  .ops ban <用户 ID> <原因> --days <1-3650>',
-        '  .ops ban <用户 ID> <原因> --permanent',
+        '  .ops ban <用户 ID|昵称> <原因> --days <1-3650>',
+        '  .ops ban <用户 ID|昵称> <原因> --permanent',
+        '  .ops ban select <序号> — 选择封禁昵称搜索候选（.ops select <序号> 亦可）',
         '  .ops unban <用户 ID> <原因>',
         '  .ops ban list [用户 ID]',
         '  .ops confirm — 确认待处理操作（60 秒内，仅本人）',
         '  .ops dev confirm — 同上（兼容旧写法）',
     ]
     assert max(len(line) for line in lines) <= 80
+
+
+def test_make_ban_request_and_ban_search_formatting():
+    assert logic.make_ban_request(123, ' 刷屏 ', days=7, now=FIXED_NOW) == logic.Request(
+        logic.BAN, 123, '刷屏', expires_at=FIXED_TS + 7 * 86400, days=7,
+    )
+    assert logic.make_ban_request(123, '刷屏', permanent=True) == logic.Request(
+        logic.BAN, 123, '刷屏', permanent=True,
+    )
+    assert logic.make_ban_request(0, 'x', permanent=True) is None
+    assert logic.make_ban_request(123, '   ', permanent=True) is None
+    assert logic.make_ban_request(123, 'x', days=0) is None
+    assert logic.make_ban_request(123, 'x', days=3651) is None
+    assert logic.make_ban_request(123, 'x', days=1, permanent=True) is None
+    assert logic.make_ban_request(123, 'x', now=FIXED_NOW) is None
+    assert logic.make_ban_request(
+        123, 'x', days=1, now=datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+    ) is None
+
+    result = logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA)
+    shown = logic.format_search_result(
+        result, '三坑', '刷屏广告',
+        select_command='.ops ban select',
+        reason_label='封禁原因',
+        extra_hint='；封禁时长：7 天',
+    )
+    assert '1. -vVv-三坑地产-夜殇大宝贝（角色名：夜殇） · 用户 ID=201' in shown
+    assert '.ops ban select <序号>' in shown
+    assert '.ops dev select' not in shown
+    assert '（封禁原因：刷屏广告；封禁时长：7 天）。' in shown
+    permanent = logic.format_search_result(
+        result, '三坑', '刷屏',
+        select_command='.ops ban select',
+        reason_label='封禁原因',
+        extra_hint='；封禁期限：永久',
+    )
+    assert '（封禁原因：刷屏；封禁期限：永久）。' in permanent
+    # 默认（dev）输出保持原样。
+    default = logic.format_search_result(result, '三坑', '联调')
+    assert '.ops dev select <序号>' in default and '（添加原因：联调）。' in default
+
+    selection = logic.SearchSelection('三坑', '刷屏', (SEARCH_DATA['items'][0],))
+    assert selection.action == logic.GRANT and selection.days is None and selection.permanent is False
+    ban_selection = logic.SearchSelection(
+        '三坑', '刷屏', (SEARCH_DATA['items'][0],), action=logic.BAN, days=7,
+    )
+    assert ban_selection.action == logic.BAN and ban_selection.days == 7
+    assert 'ops ban' in logic.SELECTION_EXPIRED_TEXT
