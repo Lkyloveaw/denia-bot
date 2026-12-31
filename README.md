@@ -98,7 +98,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 | `weather` | 天气查询 + 显式配置的定时推送 |
 | `media_parser` | 多平台链接解析（在 AstrBot 原插件基础上适配到 NoneBot2） |
 | `bilibili` | B站动态订阅：按会话订阅 UP 主动态并推送卡片（仅主人增删）、关键词搜索；逻辑在 `nonebot/bilibili/`，面板展示订阅与投递状态并可增删接收目标。详见 `docs/OPERATIONS.md` §8.10 |
-| `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单、账号封禁/解封/封禁列表查询与昵称搜索选择（群成员可用，二次确认，展示 YBB 昵称并回退用户 ID，本地审计记录操作人 QQ id 与昵称） |
+| `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单、账号封禁/解封/封禁列表与昵称搜索选择，以及 CrowdSec IP/CIDR 封禁/解封/列表查询（群成员可用，二次确认，展示 YBB 昵称并回退用户 ID，本地审计记录操作人 QQ id 与昵称） |
 | `grafana_alert` | Grafana 告警轮询：后台轮询 Grafana Alertmanager 当前告警，推送到配置的 QQ 群，支持 4 小时重复提醒与恢复通知（详见 `docs/OPERATIONS.md` §8.13） |
 
 管理面板：`nonebot/dashboard.py`（FastAPI + 单页 HTML），提供群话题、天气推送、主人设置、B站动态接收目标等管理接口。
@@ -140,7 +140,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 ## Ybbubble-Ops 运维插件（测试人员名单与账号封禁）
 
-插件仅允许在 `QQBOT_OPS_ALLOWED_GROUP` 配置的单一 QQ 群中使用；私聊与其他群一律静默。`.ops dev` 与 `.ops ban` / `.ops unban` / `.ops ban list` 命令该群所有普通成员（非匿名、非占位账号 `80000000`）均可使用，无超级管理员限制。
+插件仅允许在 `QQBOT_OPS_ALLOWED_GROUP` 配置的单一 QQ 群中使用；私聊与其他群一律静默。`.ops dev`、`.ops ban` / `.ops unban` / `.ops ban list` 与 `.ops ipban` / `.ops ipunban` / `.ops ipban list` 命令该群所有普通成员（非匿名、非占位账号 `80000000`）均可使用，无超级管理员限制。
 
 名单管理（群内可用）：
 
@@ -162,15 +162,23 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 - 幂等重放：同一幂等键重试封禁成功时若 `idempotent_replay=true` 且原封禁已被解封/归档（`ban.lifted_at` 非空），仍按成功处理并提示“幂等重放：该封禁已生效（当前已解封）”；非重放的封禁成功必须 `lifted_at` 为空，解封成功必须 `lifted_at` 非空。
 - 封禁类操作若结果未知（runner 返回 `outcome=unknown` / `uncertain`、超时或异常输出），待确认状态保留 600 秒，同一操作人再次发送 `.ops confirm` 会复用**原幂等键与原到期时间**重试；明确拒绝（`outcome=rejected`，如目标不存在/已封禁/无有效封禁）给出中文提示、不自动重试并清除待确认状态；成功后清除。
 
+IP 封禁（CrowdSec；群成员可用，同样仅限该群，不走昵称 lookup）：
+
+- `.ops ipban <IP|CIDR> <原因> --hours <1-8760>`：临时封禁 N 小时；`--hours` / `--days` / `--permanent` 必须显式三选一，原因必填（去首尾空白后 1–500 字符，拒绝控制字符）。目标须为合法 IPv4/IPv6 或规范 CIDR（拒绝 host bits、zone、空白/控制字符（含 C1 `\x80-\x9f`）、本机/私网/`CGNAT`/`ULA`/基准/保留/组播/链路本地/特殊用途段如 `64:ff9b::/96`、`::/96`、`192.88.99.0/24`、`2001::/32`、`2002::/16` 等；显式允许 TEST-NET/文档测试段 `192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`、`2001:db8::/64` 等；IPv4 CIDR 最宽 `/24`，IPv6 CIDR 最宽 `/64`）。预览显示规范化目标与 family/scope/prefix、原因、临时封禁时长与到期时间（UTC + 本地时间）；60 秒内由同一操作人发送 `.ops confirm` 确认后才调用 runner，确认复用预览确定的 `expires_at` 与幂等键。
+- `.ops ipban <IP|CIDR> <原因> --days <1-3650>`：临时封禁 N 天；`.ops ipban <IP|CIDR> <原因> --permanent`：永久封禁（显式 `--permanent`，预览明显提示）。
+- `.ops ipunban <IP|CIDR> <原因>`：预览目标、原因与“仅解封 qqbot 创建的条目、不影响主机/安全既有封禁”的说明，经 `.ops confirm` 确认后解封；不能解封 host/security 等非 qqbot 条目。解封响应中的 `entry` 允许被请求 CIDR 包含（如解封 `/24` 返回其中的 `/32` 条目），按 IP 网络包含/重叠关系校验。
+- `.ops ipban list [IP|CIDR]`：只读直接执行（仅限允许群），可按目标过滤（过滤与返回条目按 IP 网络包含/重叠关系匹配，如单 IP 查询返回覆盖它的 `/24`、`/24` 查询返回其中的 `/32`）；兼容旧 host-manual 条目空原因、旧 `/32`、`/128` + `scope=cidr` 等价规范表示以及旧条目中的私网/保留/IPv4-mapped 目标（如 `10/8`、`192.168/16`、`100.64/10`、`fc00::/7`、`::ffff:x`，仅对 host-manual 做语法校验/规范化，不套用写请求保留段与 `/24`、`/64` 上限；qqbot 条目与写请求仍严格拒绝）；展示生效中/永久/临时到期/已解封状态、原因、模式、操作者、创建/解封时间及 `managed_by`/`source`/`requested_by` 等来源信息，最多显示前 10 条并提示用目标过滤。
+- 结果未知（`outcome=unknown` / `uncertain`、超时或异常输出）保留待确认 600 秒，同一操作人再次 `.ops confirm` 复用原幂等键与原 `expires_at` 重试；`rejected`（如 `IP_ALREADY_BANNED`、`IP_OVERLAPS_EXISTING`、`IP_COVERED_BY_BROADER`、`IP_NOT_QQBOT_MANAGED`、`IP_BAN_NOT_FOUND` 等）优先按 `error_code` 映射中文提示、不自动重试并清除 pending；`unknown` 同样优先按 `error_code` 映射中文文案并保留 `uncertain` 供重试（helper 原文放 `error_detail` 仅脱敏写入本地日志）；成功后清除。
+
 在部署机 `local/bot.env`（或被 Git 忽略的 `nonebot/.env`）配置后重启机器人，并确保面板的「Ybbubble-Ops」插件已启用：
 
 - `QQBOT_OPS_ALLOWED_GROUP`：必填，唯一允许使用插件的群号；
 - `QQBOT_OPS_RUNNER`：必填，受信任本地 Python runner 的绝对路径；
 - `QQBOT_OPS_PYTHON`：可选，运行 runner 的解释器路径，默认使用机器人当前解释器。
 
-插件以参数数组调用 runner（`python -I <runner> list`、`python -I <runner> search <昵称>`、`python -I <runner> lookup <用户 ID>`、`python -I <runner> grant|revoke <用户 ID> <原因> <幂等键>`、`python -I <runner> ban <用户 ID> <到期时间 UTC ISO|-> <原因> <幂等键>`、`python -I <runner> unban <用户 ID> <原因> <幂等键>` 或 `python -I <runner> ban-list [用户 ID]`），不经过 shell；runner 与允许群号只来自部署机配置。新增封禁动作要求部署机的本地 runner 与本地策略 CLI（`client-version-policy.py`）同步更新（见 `docs/OPERATIONS.md` §8.14）；旧 runner 不支持封禁动作时不会误用 dev 校验，封禁类动作按失败/结果未知处理。runner 契约（入参与输出 JSON 字段）见 `nonebot/ybbubble_ops_logic.py` 顶部说明：dev 的 `dev_tester_profiles`、`target_profile` 与 `lookup` 均为可选扩展，旧 runner 仅返回既有字段仍兼容。`lookup` 只用于预览前展示昵称（超时 15 秒），失败/超时不会阻塞或阻断预览与确认。匿名消息和占位账号 `80000000` 会被拒绝，无法确认真实操作人。若提交结果未知（runner 报告 `uncertain` / `outcome=unknown`、非法输出或超时），待确认状态会保留 600 秒：同一操作人在期限内再次发送 `.ops confirm`（或 `.ops dev confirm`）会复用**原操作键和原参数**重试；先用 `.ops dev list` 或 `.ops ban list` 核对当前状态。明确拒绝或成功后待确认状态清除。
+插件以参数数组调用 runner（`python -I <runner> list`、`python -I <runner> search <昵称>`、`python -I <runner> lookup <用户 ID>`、`python -I <runner> grant|revoke <用户 ID> <原因> <幂等键>`、`python -I <runner> ban <用户 ID> <到期时间 UTC ISO|-> <原因> <幂等键>`、`python -I <runner> unban <用户 ID> <原因> <幂等键>`、`python -I <runner> ban-list [用户 ID]`、`python -I <runner> ipban <IP|CIDR> <到期时间 UTC ISO|-> <原因> <幂等键>`、`python -I <runner> ipunban <IP|CIDR> <原因> <幂等键>` 或 `python -I <runner> ipban-list [IP|CIDR]`），不经过 shell；runner 与允许群号只来自部署机配置。新增封禁动作要求部署机的本地 runner 与本地策略 CLI（`client-version-policy.py` / `ip-ban-policy.py`）同步更新（见 `docs/OPERATIONS.md` §8.14）；旧 runner 不支持封禁动作时不会误用 dev 校验，封禁类动作按失败/结果未知处理。IP 动作由 runner 读取部署机本地 `OPS_IPBAN_SCRIPT`（`ip-ban-policy.py` 绝对路径）、`OPS_IPBAN_SSH_HOST`（受限 SSH 别名）与可选 `OPS_IPBAN_IDENTITY`（私钥路径），通过固定命令 `ybb-ip-ban-v1` 调用主机 helper；IP 封禁/解封确认时 runner 会经环境变量向策略 CLI 透传 `--requested-by=qq-<操作人 QQ>`（仅审计标签，不参与授权）；仓库与文档不含真实群号、密钥、主机地址或测试 IP。runner 契约（入参与输出 JSON 字段）见 `nonebot/ybbubble_ops_logic.py` 顶部说明：dev 的 `dev_tester_profiles`、`target_profile` 与 `lookup` 均为可选扩展，旧 runner 仅返回既有字段仍兼容。`lookup` 只用于预览前展示昵称（超时 15 秒），失败/超时不会阻塞或阻断预览与确认。匿名消息和占位账号 `80000000` 会被拒绝，无法确认真实操作人。若提交结果未知（runner 报告 `uncertain` / `outcome=unknown`、非法输出或超时），待确认状态会保留 600 秒：同一操作人在期限内再次发送 `.ops confirm`（或 `.ops dev confirm`）会复用**原操作键和原参数**重试；先用 `.ops dev list`、`.ops ban list` 或 `.ops ipban list` 核对当前状态。明确拒绝或成功后待确认状态清除。
 
-每次实际查询、搜索、添加、移除、封禁、解封都会追加写入 `nonebot/data/ybbubble_ops_audit.jsonl`（权限强制 `0600`，随数据目录一并备份），包含时间、阶段（`intent` / `result`）、群号、操作人 QQ id、昵称、群名片、操作、目标用户 ID、目标 YBB 昵称（`nickname`，已知时记录）、原因、到期时间（`expires_at` / `permanent`，封禁时记录）、封禁 ID（`ban_id`）、搜索关键字（`query`）、幂等键、结果与错误；变更操作在调用 runner **之前**先写入 `intent` 记录，写入失败则不执行变更，随后追加 `result` 记录。同时写入机器人日志（`[ybbubble_ops]` 前缀）；runner 原始 stderr 经脱敏与截断后只进本地日志。错误映射：`.ops dev` 动作会保留策略 CLI stderr 中 `操作未完成：<原因>` 的业务提示（返回前脱敏 token/SSH/URL/IP/路径并截断）；封禁类动作只展示平台结构化 `rejected` 业务错误或通用中文错误。配置异常统一为“运维配置异常，请联系管理员。”，超时使用各动作的中文超时提示，其余 SSH/传输/解析错误统一为“运维命令执行失败，请稍后重试或联系管理员。”（封禁/解封结果未知时提示先用 `.ops ban list` 核对并用原操作键重试）；日志与群回复不包含 token 或 SSH 细节。JSONL 会对 Unicode 行分隔符转义，保证一条记录一行。
+每次实际查询、搜索、添加、移除、封禁、解封、IP 封禁/解封都会追加写入 `nonebot/data/ybbubble_ops_audit.jsonl`（权限强制 `0600`，随数据目录一并备份），包含时间、阶段（`intent` / `result`）、群号、操作人 QQ id、昵称、群名片、操作、目标用户 ID（账号）或目标 IP/CIDR（`target` / `scope` / `prefix`）、目标 YBB 昵称（`nickname`，已知时记录）、原因、模式/时长（`mode` / `duration`）、到期时间（`expires_at` / `permanent`）、封禁 ID（`ban_id`）、操作 ID（`operation_id`）、结果/错误码（`outcome` / `error_code`）、搜索关键字（`query`）、幂等键、结果与错误；变更操作在调用 runner **之前**先写入 `intent` 记录，写入失败则不执行变更，随后追加 `result` 记录。同时写入机器人日志（`[ybbubble_ops]` 前缀）；runner 原始 stderr 经脱敏与截断后只进本地日志。错误映射：`.ops dev` 动作会保留策略 CLI stderr 中 `操作未完成：<原因>` 的业务提示（返回前脱敏 token/SSH/URL/IP/路径并截断）；封禁类动作只展示平台结构化 `rejected` 业务错误或按 `error_code` 映射的中文错误（helper 原始错误文案仅脱敏记录本地日志）。配置异常统一为“运维配置异常，请联系管理员。”，超时使用各动作的中文超时提示，其余 SSH/传输/解析错误统一为“运维命令执行失败，请稍后重试或联系管理员。”（封禁/解封结果未知时提示先用 `.ops ban list` 核对并用原操作键重试）；日志与群回复不包含 token 或 SSH 细节。JSONL 会对 Unicode 行分隔符转义，保证一条记录一行。
 
 ## Grafana 告警 QQ 通知
 

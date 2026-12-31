@@ -23,12 +23,17 @@
 - `.ops unban <用户 ID> <原因>`：查询昵称后预览解封；
 - `.ops unban <昵称> <原因>`：按昵称搜索候选，同一操作人 60 秒内发送
   `.ops unban select <序号>`（或 `.ops select <序号>`）选择后预览解封；
-- `.ops ban list [用户 ID]`：只读查询封禁记录。
+- `.ops ban list [用户 ID]`：只读查询封禁记录；
+- `.ops ipban <IP|CIDR> <原因> --hours N|--days N|--permanent`：预览封禁 IP/CIDR
+  （时长显式三选一；IPv4 最宽 /24、IPv6 最宽 /64）；60 秒内 `.ops confirm` 提交；
+- `.ops ipunban <IP|CIDR> <原因>`：预览解封 IP/CIDR 后 `.ops confirm` 提交；
+- `.ops ipban list [IP|CIDR]`：只读查询 IP 封禁条目。
 
 提交结果未知时待确认状态保留 600 秒，可再次 `confirm` 复用原幂等键重试。
 
-每次实际查询、添加、移除、封禁、解封都会在 `data/ybbubble_ops_audit.jsonl`
-记录操作人 QQ id、昵称与群名片，并写入机器人日志（`[ybbubble_ops]` 前缀）。
+每次实际查询、添加、移除、封禁、解封、IP 封禁/解封都会在
+`data/ybbubble_ops_audit.jsonl` 记录操作人 QQ id、昵称与群名片，并写入机器人日志
+（`[ybbubble_ops]` 前缀）。
 """
 
 from __future__ import annotations
@@ -56,7 +61,7 @@ except ImportError:  # 不是从 nonebot 目录启动的，把工程根补进 sy
 
 __plugin_meta__ = PluginMetadata(
     name='Ybbubble-Ops',
-    description='YBBubble 运维：测试人员名单与账号封禁（仅限指定群，群成员可用）',
+    description='YBBubble 运维：测试人员名单、账号封禁与 IP 封禁（仅限指定群，群成员可用）',
     usage=logic.USAGE,
 )
 
@@ -80,7 +85,10 @@ gate_logic.register_help_rows([
     ('ops unban select <序号>', '60 秒内选择解封昵称搜索候选，随后发送 .ops confirm 提交（仅指定群）'),
     ('ops ban list [用户 ID]', '查看封禁记录（群成员可用、仅指定群）'),
     ('ops select <序号>', '60 秒内选择最近的昵称搜索候选（dev/封禁/解封，仅指定群）'),
-    ('ops confirm', '确认并提交待处理的添加/移除/封禁/解封操作（仅指定群）'),
+    ('ops ipban <IP|CIDR> <原因> --hours N|--days N|--permanent', '预览封禁 IP/CIDR，60 秒内发送 .ops confirm 提交（群成员可用、仅指定群；IPv4 最宽 /24、IPv6 最宽 /64）'),
+    ('ops ipunban <IP|CIDR> <原因>', '预览解封 IP/CIDR，60 秒内发送 .ops confirm 提交（群成员可用、仅指定群）'),
+    ('ops ipban list [IP|CIDR]', '查看 IP 封禁记录（群成员可用、仅指定群）'),
+    ('ops confirm', '确认并提交待处理的添加/移除/账号封禁与解封/IP 封禁与解封操作（仅指定群）'),
 ])
 
 
@@ -133,10 +141,26 @@ async def _record(
             f'[ybbubble_ops] runner 原始错误输出（已脱敏/截断）：'
             f'{logic.sanitize_log_text(result.raw_stderr)}'
         )
+    if result is not None and not result.ok and isinstance(result.data, dict):
+        detail = result.data.get('error_detail')
+        if not (isinstance(detail, str) and detail.strip()):
+            raw_error = result.data.get('error')
+            if (
+                isinstance(raw_error, str) and raw_error.strip()
+                and raw_error.strip() != result.error
+            ):
+                detail = raw_error
+        if isinstance(detail, str) and detail.strip():
+            logger.warning(
+                f'[ybbubble_ops] runner 业务错误原文（已脱敏/截断）：'
+                f'{logic.sanitize_log_text(detail)}'
+            )
     extra = ''
     if request is not None:
         if request.user_id:
             extra += f' user_id={request.user_id}'
+        if request.target:
+            extra += f' target={request.target}'
         if request.query:
             extra += f' query={request.query}'
     if nickname:
@@ -311,6 +335,26 @@ async def _show_bans(
         )
 
 
+async def _show_ipbans(
+    bot: Bot, event: GroupMessageEvent, operator: logic.Operator, request: logic.Request
+) -> None:
+    if _SLOT.locked():
+        await bot.send(event, logic.BUSY_TEXT)
+        return
+    async with _SLOT:
+        result = await asyncio.to_thread(
+            logic.run_runner, _RUNNER, request, python=_PYTHON,
+        )
+        suffix = await _record(
+            operator, event.group_id, logic.IPBAN_LIST, ok=result.ok, request=request,
+            result=result, error='' if result.ok else result.error,
+        )
+        await bot.send(
+            event,
+            logic.format_ipban_list_result(result, request.target or None) + suffix,
+        )
+
+
 async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator) -> None:
     if _SLOT.locked():
         await bot.send(event, logic.BUSY_TEXT)
@@ -332,26 +376,37 @@ async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator)
             request=request, key=operation_key, phase='intent',
             nickname=operation.nickname,
         )
+        subject = (
+            f' user_id={request.user_id}' if request.user_id is not None
+            else (f' target={request.target}' if request.target else '')
+        )
         try:
             await asyncio.to_thread(logic.write_audit, intent)
         except Exception as exc:  # noqa: BLE001 - 审计失败必须阻断变更
             logger.exception(f'[ybbubble_ops] 变更前审计写入失败：{type(exc).__name__}')
-            _log('intent-failed', operator, f' user_id={request.user_id} key={operation_key}')
+            _log('intent-failed', operator, f'{subject} key={operation_key}')
             _PENDING.restore(pending_key, operation)
             await bot.send(event, '操作未执行：本地审计日志写入失败，请管理员检查后重试。')
             return
         _log(
             f'intent:{request.action}', operator,
-            f' user_id={request.user_id} key={operation_key}'
+            f'{subject} key={operation_key}'
             + (f' nickname={operation.nickname}' if operation.nickname else ''),
         )
+        run_kwargs = {'key': operation_key, 'python': _PYTHON}
+        if request.action in logic.IP_MUTATION_ACTIONS:
+            requested_by = f'qq-{operator.qq_id}'
+            if logic._REQUESTED_BY_RE.fullmatch(requested_by):
+                run_kwargs['requested_by'] = requested_by
         result = await asyncio.to_thread(
-            logic.run_runner, _RUNNER, request, key=operation_key, python=_PYTHON,
+            logic.run_runner, _RUNNER, request, **run_kwargs,
         )
         resolved_nickname = logic.target_nickname(
             result, request.user_id, fallback=operation.nickname,
         )
-        if request.action in logic.ACCOUNT_MUTATION_ACTIONS:
+        if request.action in logic.IP_MUTATION_ACTIONS:
+            reply = logic.format_ipban_result(request, result, operation_key)
+        elif request.action in logic.ACCOUNT_MUTATION_ACTIONS:
             reply = logic.format_ban_result(
                 request, result, operation_key, nickname=resolved_nickname,
             )
@@ -395,6 +450,8 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
         await _show(bot, event, operator)
     elif request.action == logic.BAN_LIST:
         await _show_bans(bot, event, operator, request)
+    elif request.action == logic.IPBAN_LIST:
+        await _show_ipbans(bot, event, operator, request)
     elif request.action == logic.CONFIRM:
         await _confirm(bot, event, operator)
     elif request.action == logic.SEARCH:
@@ -405,8 +462,13 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
         profile = await _lookup_profile(request.user_id) if request.user_id is not None else None
         nickname = logic.profile_nickname(profile)
         _PENDING.put((event.group_id, operator.qq_id), request, nickname=nickname)
+        target_extra = ''
+        if request.user_id is not None:
+            target_extra += f' user_id={request.user_id}'
+        if request.target:
+            target_extra += f' target={request.target}'
         _log(
             f'pending:{request.action}', operator,
-            f' user_id={request.user_id}' + (f' nickname={nickname}' if nickname else ''),
+            target_extra + (f' nickname={nickname}' if nickname else ''),
         )
         await bot.send(event, logic.preview_text(request, nickname))

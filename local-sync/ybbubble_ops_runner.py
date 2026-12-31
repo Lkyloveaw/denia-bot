@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -32,20 +33,55 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 PROTOCOL = 'ybb-policy-v1'
+IPBAN_PROTOCOL = 'ybb-ip-ban-v1'
 MAX_USER_ID = 2_147_483_647
 MAX_TIMESTAMP = 253402300799
+IPBAN_TARGET_MAX_LEN = 64
+IPV4_MIN_PREFIX = 24
+IPV6_MIN_PREFIX = 64
+IP_RESERVED_NETWORKS = tuple(
+    ipaddress.ip_network(value)
+    for value in (
+        '0.0.0.0/8',
+        '10.0.0.0/8',
+        '100.64.0.0/10',
+        '127.0.0.0/8',
+        '169.254.0.0/16',
+        '172.16.0.0/12',
+        '192.0.0.0/24',
+        '192.88.99.0/24',
+        '192.168.0.0/16',
+        '198.18.0.0/15',
+        '224.0.0.0/4',
+        '240.0.0.0/4',
+        '::/128',
+        '::1/128',
+        '::/96',
+        '::ffff:0:0/96',
+        '64:ff9b::/96',
+        '100::/64',
+        '2001::/32',
+        '2001:2::/48',
+        '2002::/16',
+        'fc00::/7',
+        'fe80::/10',
+        'ff00::/8',
+    )
+)
 MAX_VOICE_NAME = 192
 MAX_CHARACTER_NAME = 128
 MAX_DEV_REASON = 200
 MAX_BAN_REASON = 500
 BAN_LIST_LIMIT = 20
 KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
-_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 _ISO_UTC_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 RETRY_HINT = '如需重试，请复用原幂等键'
 BAN_LIST_ACTIONS = ('ban', 'unban', 'ban-list')
+IPBAN_ACTIONS = ('ipban', 'ipunban', 'ipban-list')
 GENERIC_OPERATION_ERROR = '运维命令执行失败，请稍后重试或联系管理员。'
 GENERIC_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ban list 核对封禁状态。'
+GENERIC_IP_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ipban list 核对封禁状态。'
 _REDACTIONS = (
     (re.compile(r'(?i)(token|password|passwd|secret|authorization|api[_-]?key)\s*[=:]\s*\S+'), r'\1=[redacted]'),
     (re.compile(r'(?i)(bearer|basic)\s+\S+'), r'\1 [redacted]'),
@@ -65,6 +101,13 @@ ERROR_CODE_MESSAGES = {
     'ACCOUNT_ALREADY_BANNED': '账号当前已被封禁',
     'ACCOUNT_BAN_NOT_FOUND': '未找到有效的封禁记录',
     'IDEMPOTENCY_KEY_CONFLICT': '幂等键与已有操作冲突',
+    'IP_ALREADY_BANNED': '该 IP/CIDR 已处于封禁中',
+    'IP_OVERLAPS_EXISTING': '该 IP/CIDR 与现有封禁范围重叠',
+    'IP_COVERED_BY_BROADER': '该 IP/CIDR 被更宽的封禁条目覆盖，请先解封更宽条目',
+    'IP_BAN_NOT_FOUND': '未找到对应的 IP 封禁条目',
+    'IP_NOT_QQBOT_MANAGED': '该封禁条目非 qqbot 创建，不能通过此处解封',
+    'HOST_OPERATION_FAILED': '主机封禁操作失败',
+    'INTERNAL_ERROR': '主机内部错误',
 }
 
 
@@ -467,28 +510,38 @@ def _handle_account_result(
         if action_matches:
             outcome = data.get('outcome')
             if outcome == 'rejected':
+                code = data.get('error_code')
+                raw_error = data.get('error')
+                raw_text = _redact_sensitive(raw_error).strip()[:500] if isinstance(raw_error, str) else ''
+                mapped = ERROR_CODE_MESSAGES.get(code) if isinstance(code, str) else None
+                error_text = mapped or _clean_account_error(raw_error, code)
                 result = {
                     'ok': False,
                     'outcome': 'rejected',
-                    'error': _clean_account_error(data.get('error'), data.get('error_code')),
+                    'error': error_text,
                     'uncertain': False,
                 }
-                code = data.get('error_code')
                 if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
                     result['error_code'] = code
+                if raw_text and raw_text != error_text:
+                    result['error_detail'] = raw_text
                 return result
             if outcome == 'unknown':
-                error = data.get('error')
-                text = _redact_sensitive(error).strip()[:500] if isinstance(error, str) else ''
+                code = data.get('error_code')
+                raw_error = data.get('error')
+                raw_text = _redact_sensitive(raw_error).strip()[:500] if isinstance(raw_error, str) else ''
+                mapped = ERROR_CODE_MESSAGES.get(code) if isinstance(code, str) else None
+                error_text = mapped or raw_text or '结果未知，请稍后使用同一操作键重试。'
                 result = {
                     'ok': False,
                     'outcome': 'unknown',
-                    'error': text or '结果未知，请稍后使用同一操作键重试。',
+                    'error': error_text,
                     'uncertain': mutation,
                 }
-                code = data.get('error_code')
                 if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
                     result['error_code'] = code
+                if raw_text and raw_text != error_text:
+                    result['error_detail'] = raw_text
                 return result
             success_outcome = 'ok' if action == 'ban-list' else 'applied'
             if outcome == success_outcome:
@@ -547,16 +600,441 @@ def _extract_json_object(*texts: str) -> dict | None:
     return None
 
 
-def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *, query: str = '', expires_at: str = '') -> dict:
-    script = _setting('OPS_POLICY_SCRIPT')
-    ssh_host = _setting('OPS_SSH_HOST')
-    identity = _setting('OPS_SSH_IDENTITY')
+_REQUESTED_BY_RE = re.compile(r'[A-Za-z0-9._@-]{1,32}')
+
+
+def _canonical_ip_network_text(network) -> str:
+    if network.version == 6:
+        mapped = getattr(network.network_address, 'ipv4_mapped', None)
+        if mapped is not None:
+            if network.prefixlen == network.max_prefixlen:
+                return f'::ffff:{mapped}'
+            return f'::ffff:{mapped}/{network.prefixlen}'
+    if network.prefixlen == network.max_prefixlen:
+        return str(network.network_address)
+    return str(network)
+
+
+def _parse_ip_target(value: object) -> tuple[dict | None, str]:
+    if not isinstance(value, str):
+        return None, 'IP/CIDR 格式无效'
+    text = value.strip()
+    if not text or text != value or len(text) > IPBAN_TARGET_MAX_LEN:
+        return None, 'IP/CIDR 格式无效'
+    if _CONTROL_RE.search(text) or any(ch.isspace() for ch in text):
+        return None, 'IP/CIDR 不能包含空白或控制字符'
+    if '%' in text:
+        return None, '不支持带 zone 标识的 IPv6 地址'
+    try:
+        network = ipaddress.ip_network(text, strict=True)
+    except ValueError:
+        return None, 'IP/CIDR 格式无效（CIDR 需为规范网段，不能带主机位）'
+    if network.version == 4:
+        family = 'ipv4'
+        min_prefix = IPV4_MIN_PREFIX
+        label = 'IPv4'
+    else:
+        family = 'ipv6'
+        min_prefix = IPV6_MIN_PREFIX
+        label = 'IPv6'
+    if network.prefixlen < min_prefix:
+        return None, f'{label} CIDR 最宽仅支持 /{min_prefix}（收到 /{network.prefixlen}）'
+    if (
+        network.is_unspecified or network.is_loopback or network.is_multicast
+        or network.is_link_local or network.is_reserved
+        or any(
+            reserved.version == network.version and reserved.overlaps(network)
+            for reserved in IP_RESERVED_NETWORKS
+        )
+    ):
+        return None, '不允许操作本机/私网/保留/组播/链路本地地址'
+    canonical = _canonical_ip_network_text(network)
+    scope = 'ip' if network.prefixlen == network.max_prefixlen else 'cidr'
+    return {
+        'target': canonical,
+        'family': family,
+        'scope': scope,
+        'prefix': network.prefixlen,
+    }, ''
+
+
+def _parse_ip_target_legacy(value: object) -> tuple[dict | None, str]:
+    """仅语法校验/规范化（用于 list 的 host-manual legacy 条目，不套保留段与 /24 /64 上限）。"""
+    if not isinstance(value, str):
+        return None, 'IP/CIDR 格式无效'
+    text = value.strip()
+    if not text or text != value or len(text) > IPBAN_TARGET_MAX_LEN:
+        return None, 'IP/CIDR 格式无效'
+    if _CONTROL_RE.search(text) or any(ch.isspace() for ch in text):
+        return None, 'IP/CIDR 不能包含空白或控制字符'
+    if '%' in text:
+        return None, '不支持带 zone 标识的 IPv6 地址'
+    try:
+        network = ipaddress.ip_network(text, strict=True)
+    except ValueError:
+        return None, 'IP/CIDR 格式无效（CIDR 需为规范网段，不能带主机位）'
+    if network.prefixlen == 0:
+        return None, '不允许 /0'
+    family = 'ipv4' if network.version == 4 else 'ipv6'
+    canonical = _canonical_ip_network_text(network)
+    scope = 'ip' if network.prefixlen == network.max_prefixlen else 'cidr'
+    return {
+        'target': canonical,
+        'family': family,
+        'scope': scope,
+        'prefix': network.prefixlen,
+    }, ''
+
+
+def _valid_ip_meta_string(value: object, limit: int = 32, pattern=None) -> bool:
+    if not isinstance(value, str) or not 1 <= len(value) <= limit:
+        return False
+    if _CONTROL_RE.search(value):
+        return False
+    return pattern.fullmatch(value) is not None if pattern is not None else True
+
+
+def _is_host_manual_entry(item: dict) -> bool:
+    if item.get('managed_by') == 'host-manual' or item.get('source') == 'host-manual':
+        return True
+    created_by = item.get('created_by')
+    return isinstance(created_by, dict) and created_by.get('type') == 'host'
+
+
+def _ip_network_of_target(target_value: object):
+    parsed, _ = _parse_ip_target_legacy(target_value)
+    if parsed is None:
+        return None
+    return ipaddress.ip_network(parsed['target'], strict=True)
+
+
+def _ip_targets_overlap(left: object, right: object) -> bool:
+    left_net = _ip_network_of_target(left)
+    right_net = _ip_network_of_target(right)
+    if left_net is None or right_net is None or left_net.version != right_net.version:
+        return False
+    return left_net.overlaps(right_net)
+
+
+def _sanitize_ip_entry(
+    item: object, expected_target: str | None = None,
+    *, allow_empty_reason: bool = False,
+) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    ban_id = item.get('ban_id')
+    target_value = item.get('target')
+    family = item.get('family')
+    scope = item.get('scope')
+    prefixlen = item.get('prefixlen')
+    mode = item.get('mode')
+    reason = item.get('reason')
+    created_at = item.get('created_at')
+    expires_at = item.get('expires_at')
+    lifted_at = item.get('lifted_at')
+    if not (
+        isinstance(ban_id, str)
+        and 0 < len(ban_id) <= 64
+        and ban_id.strip() == ban_id
+        and not _CONTROL_RE.search(ban_id)
+        and isinstance(target_value, str)
+        and 0 < len(target_value) <= IPBAN_TARGET_MAX_LEN
+        and (expected_target is None or target_value == expected_target)
+        and isinstance(reason, str)
+        and type(created_at) is int and 0 <= created_at <= MAX_TIMESTAMP
+        and (
+            expires_at is None
+            or (type(expires_at) is int and created_at < expires_at <= MAX_TIMESTAMP)
+        )
+        and (
+            lifted_at is None
+            or (type(lifted_at) is int and created_at <= lifted_at <= MAX_TIMESTAMP)
+        )
+        and isinstance(family, str) and family in ('ipv4', 'ipv6')
+        and isinstance(scope, str) and scope in ('ip', 'cidr')
+        and type(prefixlen) is int
+        and isinstance(mode, str) and mode in ('temporary', 'permanent')
+    ):
+        return None
+    legacy_host = allow_empty_reason and _is_host_manual_entry(item)
+    if legacy_host:
+        parsed, _ = _parse_ip_target_legacy(target_value)
+    else:
+        parsed, _ = _parse_ip_target(target_value)
+    if (
+        parsed is None or parsed['family'] != family
+        or parsed['prefix'] != prefixlen
+        or (parsed['scope'] == 'ip' and scope not in ('ip', 'cidr'))
+        or (parsed['scope'] == 'cidr' and scope != 'cidr')
+    ):
+        return None
+    if mode == 'permanent':
+        if expires_at is not None:
+            return None
+    elif not (type(expires_at) is int and created_at < expires_at <= MAX_TIMESTAMP):
+        return None
+    cleaned = {
+        'ban_id': ban_id,
+        'target': parsed['target'],
+        'family': parsed['family'],
+        'scope': parsed['scope'],
+        'prefixlen': parsed['prefix'],
+        'mode': mode,
+        'reason': reason,
+        'created_at': created_at,
+        'expires_at': expires_at,
+        'lifted_at': lifted_at,
+    }
+    for field in ('created_by', 'lifted_by'):
+        if item.get(field) is not None:
+            ref = _sanitize_operator_ref(item[field])
+            if ref is None:
+                return None
+            cleaned[field] = ref
+    for field in ('managed_by', 'source'):
+        if item.get(field) is not None:
+            if not _valid_ip_meta_string(item[field], 32):
+                return None
+            cleaned[field] = item[field]
+    requested_by = item.get('requested_by')
+    if requested_by is not None:
+        if not _valid_ip_meta_string(requested_by, 32, _REQUESTED_BY_RE):
+            return None
+        cleaned['requested_by'] = requested_by
+    lift_reason = item.get('lift_reason')
+    if lift_reason is not None:
+        if not (
+            isinstance(lift_reason, str)
+            and len(lift_reason) <= MAX_BAN_REASON
+            and not _CONTROL_RE.search(lift_reason)
+        ):
+            return None
+        cleaned['lift_reason'] = lift_reason
+    if reason == '':
+        if not (allow_empty_reason and _is_host_manual_entry(item)):
+            return None
+    elif not (
+        1 <= len(reason) <= MAX_BAN_REASON
+        and bool(reason.strip())
+        and not _CONTROL_RE.search(reason)
+    ):
+        return None
+    return cleaned
+
+def _valid_ip_common(data: dict, action_name: str, outcome_name: str) -> bool:
+    return (
+        data.get('protocol') == IPBAN_PROTOCOL
+        and (data.get('action') is None or data.get('action') == action_name)
+        and data.get('outcome') == outcome_name
+        and type(data.get('idempotent_replay')) is bool
+        and isinstance(data.get('operation_id'), str)
+        and 0 < len(data['operation_id']) <= 128
+        and bool(data['operation_id'].strip())
+        and not _CONTROL_RE.search(data['operation_id'])
+    )
+
+
+def _ip_success(action: str, data: dict, target: str, expires_at: str) -> dict | None:
+    if data.get('protocol') != IPBAN_PROTOCOL:
+        return None
+    data_action = data.get('action')
+    expected_action = {
+        'ipban': 'ip-ban',
+        'ipunban': 'ip-unban',
+        'ipban-list': 'ip-ban-list',
+    }[action]
+    if data_action is not None and data_action != expected_action:
+        return None
+    if action == 'ipban-list':
+        if data.get('outcome') != 'ok':
+            return None
+        raw_items = data.get('items')
+        total = data.get('total')
+        active_only = data.get('active_only')
+        if not (
+            isinstance(raw_items, list)
+            and len(raw_items) <= 200
+            and type(total) is int and total >= len(raw_items)
+            and type(active_only) is bool
+        ):
+            return None
+        items = []
+        seen = set()
+        for raw in raw_items:
+            item = _sanitize_ip_entry(raw, allow_empty_reason=True)
+            if item is None or item['ban_id'] in seen:
+                return None
+            if target and not _ip_targets_overlap(target, item['target']):
+                return None
+            seen.add(item['ban_id'])
+            items.append(item)
+        return {
+            'ok': True,
+            'protocol': IPBAN_PROTOCOL,
+            'action': 'ip-ban-list',
+            'outcome': 'ok',
+            'items': items,
+            'total': total,
+            'active_only': active_only,
+        }
+    if data.get('outcome') != 'applied':
+        return None
+    if not _valid_ip_common(data, expected_action, 'applied'):
+        return None
+    entry = _sanitize_ip_entry(data.get('entry'))
+    if entry is None:
+        return None
+    replay = data.get('idempotent_replay') is True
+    if action == 'ipunban':
+        if entry['lifted_at'] is None:
+            return None
+        if not _ip_targets_overlap(target, entry['target']):
+            return None
+    else:
+        if target and entry['target'] != target:
+            return None
+        if expires_at == '-':
+            if entry['mode'] != 'permanent' or entry['expires_at'] is not None:
+                return None
+        else:
+            expected_expires = _expires_timestamp(expires_at)
+            if (
+                expected_expires is None or entry['mode'] != 'temporary'
+                or entry['expires_at'] != expected_expires
+            ):
+                return None
+        if entry['lifted_at'] is not None and not replay:
+            return None
+    return {
+        'ok': True,
+        'protocol': IPBAN_PROTOCOL,
+        'action': expected_action,
+        'outcome': 'applied',
+        'idempotent_replay': data['idempotent_replay'],
+        'operation_id': data['operation_id'],
+        'entry': entry,
+    }
+
+
+def _handle_ip_result(
+    action: str, target: str, expires_at: str, data: object, returncode: int
+) -> dict:
+    mutation = action in ('ipban', 'ipunban')
+    expected_action = {
+        'ipban': 'ip-ban',
+        'ipunban': 'ip-unban',
+        'ipban-list': 'ip-ban-list',
+    }[action]
+    if isinstance(data, dict) and data.get('protocol') == IPBAN_PROTOCOL:
+        data_action = data.get('action')
+        action_matches = data_action is None or data_action == expected_action
+        if action_matches:
+            outcome = data.get('outcome')
+            if outcome == 'rejected':
+                code = data.get('error_code')
+                raw_error = data.get('error')
+                raw_text = _redact_sensitive(raw_error).strip()[:500] if isinstance(raw_error, str) else ''
+                mapped = ERROR_CODE_MESSAGES.get(code) if isinstance(code, str) else None
+                error_text = mapped or _clean_account_error(raw_error, code)
+                result = {
+                    'ok': False,
+                    'outcome': 'rejected',
+                    'error': error_text,
+                    'uncertain': False,
+                }
+                if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
+                    result['error_code'] = code
+                if raw_text and raw_text != error_text:
+                    result['error_detail'] = raw_text
+                return result
+            if outcome == 'unknown':
+                code = data.get('error_code')
+                raw_error = data.get('error')
+                raw_text = _redact_sensitive(raw_error).strip()[:500] if isinstance(raw_error, str) else ''
+                mapped = ERROR_CODE_MESSAGES.get(code) if isinstance(code, str) else None
+                error_text = mapped or raw_text or '结果未知，请稍后使用同一操作键重试。'
+                result = {
+                    'ok': False,
+                    'outcome': 'unknown',
+                    'error': error_text,
+                    'uncertain': mutation,
+                }
+                if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
+                    result['error_code'] = code
+                if raw_text and raw_text != error_text:
+                    result['error_detail'] = raw_text
+                return result
+            success_outcome = 'ok' if action == 'ipban-list' else 'applied'
+            if outcome == success_outcome:
+                result = _ip_success(action, data, target, expires_at)
+                if result is not None and returncode == 0:
+                    return result
+        return {
+            'ok': False,
+            'outcome': 'unknown' if mutation else 'malformed',
+            'error': '内部策略响应格式无效',
+            'uncertain': mutation,
+        }
+    if mutation:
+        return {
+            'ok': False,
+            'outcome': 'unknown',
+            'error': GENERIC_IP_UNKNOWN_ERROR,
+            'uncertain': True,
+        }
+    return {
+        'ok': False,
+        'error': GENERIC_OPERATION_ERROR,
+        'uncertain': False,
+    }
+
+
+def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *, query: str = '', expires_at: str = '', target: str = '') -> dict:
     python = _setting('OPS_PYTHON') or sys.executable
+    if action in IPBAN_ACTIONS:
+        script = _setting('OPS_IPBAN_SCRIPT')
+        ssh_host = _setting('OPS_IPBAN_SSH_HOST')
+        identity = _setting('OPS_IPBAN_IDENTITY')
+    else:
+        script = _setting('OPS_POLICY_SCRIPT')
+        ssh_host = _setting('OPS_SSH_HOST')
+        identity = _setting('OPS_SSH_IDENTITY')
     if not script or not Path(script).is_absolute() or not Path(script).is_file():
         return {'ok': False, 'error': '运维配置异常，请联系管理员。', 'uncertain': False}
     if not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*', ssh_host):
         return {'ok': False, 'error': '运维配置异常，请联系管理员。', 'uncertain': False}
-    if action in BAN_LIST_ACTIONS:
+    if action in IPBAN_ACTIONS:
+        argv = [python, '-I', script, '--ssh', ssh_host]
+        if identity:
+            argv.extend(('-i', identity))
+        requested_by = (os.environ.get('QQBOT_OPS_REQUESTED_BY') or '').strip()
+        if requested_by and not _REQUESTED_BY_RE.fullmatch(requested_by):
+            requested_by = ''
+        if action == 'ipban':
+            argv.extend((
+                'ip-ban',
+                f'--target={target}',
+                f'--reason={reason}',
+                '--permanent' if expires_at == '-' else f'--expires-at={expires_at}',
+            ))
+            if requested_by:
+                argv.append(f'--requested-by={requested_by}')
+            argv.extend(('--apply', f'--key={key}'))
+        elif action == 'ipunban':
+            argv.extend((
+                'ip-unban',
+                f'--target={target}',
+                f'--reason={reason}',
+            ))
+            if requested_by:
+                argv.append(f'--requested-by={requested_by}')
+            argv.extend(('--apply', f'--key={key}'))
+        else:
+            argv.append('ip-ban-list')
+            if target:
+                argv.append(f'--target={target}')
+            argv.extend(('--all', '--limit=20'))
+    elif action in BAN_LIST_ACTIONS:
         argv = [python, '-I', script, '--ssh', ssh_host]
         if identity:
             argv.extend(('-i', identity))
@@ -614,6 +1092,15 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
     except subprocess.TimeoutExpired:
         if action == 'lookup':
             return {'ok': False, 'error': '查询测试账号昵称超时', 'uncertain': False}
+        if action in ('ipban', 'ipunban'):
+            return {
+                'ok': False,
+                'outcome': 'unknown',
+                'error': '请求超时或结果未知，请先用 .ops ipban list 核对封禁状态。',
+                'uncertain': True,
+            }
+        if action == 'ipban-list':
+            return {'ok': False, 'error': '查询 IP 封禁列表超时', 'uncertain': False}
         if action in ('ban', 'unban'):
             return {
                 'ok': False,
@@ -630,6 +1117,9 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
         }
     except OSError:
         return {'ok': False, 'error': GENERIC_OPERATION_ERROR, 'uncertain': False}
+    if action in IPBAN_ACTIONS:
+        data = _extract_json_object(proc.stdout or '', proc.stderr or '')
+        return _handle_ip_result(action, target, expires_at, data, proc.returncode)
     if action in BAN_LIST_ACTIONS:
         data = _extract_json_object(proc.stdout or '', proc.stderr or '')
         return _handle_account_result(action, user_id, expires_at, data, proc.returncode)
@@ -737,6 +1227,7 @@ def _valid_expires_at(value: str) -> bool:
 def main(argv: list[str]) -> int:
     if len(argv) < 1 or argv[0] not in (
         'list', 'search', 'lookup', 'grant', 'revoke', 'ban', 'unban', 'ban-list',
+        'ipban', 'ipunban', 'ipban-list',
     ):
         _fail('runner 参数无效')
         return 0
@@ -769,6 +1260,64 @@ def main(argv: list[str]) -> int:
             _fail('用户 ID 无效')
             return 0
         _emit(_call_cli('lookup', user_id, '', None))
+        return 0
+    if action == 'ipban':
+        if len(argv) != 5:
+            _fail('runner 参数无效')
+            return 0
+        target_info, _ = _parse_ip_target(argv[1])
+        if target_info is None:
+            _fail('IP/CIDR 目标无效')
+            return 0
+        expires_at = argv[2]
+        if not _valid_expires_at(expires_at):
+            _fail('到期时间无效')
+            return 0
+        reason = _valid_reason(argv[3], MAX_BAN_REASON)
+        if reason is None:
+            _fail('原因无效')
+            return 0
+        key = argv[4]
+        if not KEY_RE.fullmatch(key):
+            _fail('幂等键无效')
+            return 0
+        _emit(_call_cli(
+            'ipban', None, reason, key, expires_at=expires_at,
+            target=target_info['target'],
+        ))
+        return 0
+    if action == 'ipunban':
+        if len(argv) != 4:
+            _fail('runner 参数无效')
+            return 0
+        target_info, _ = _parse_ip_target(argv[1])
+        if target_info is None:
+            _fail('IP/CIDR 目标无效')
+            return 0
+        reason = _valid_reason(argv[2], MAX_BAN_REASON)
+        if reason is None:
+            _fail('原因无效')
+            return 0
+        key = argv[3]
+        if not KEY_RE.fullmatch(key):
+            _fail('幂等键无效')
+            return 0
+        _emit(_call_cli(
+            'ipunban', None, reason, key, target=target_info['target'],
+        ))
+        return 0
+    if action == 'ipban-list':
+        if len(argv) not in (1, 2):
+            _fail('runner 参数无效')
+            return 0
+        target = ''
+        if len(argv) == 2:
+            target_info, _ = _parse_ip_target(argv[1])
+            if target_info is None:
+                _fail('IP/CIDR 目标无效')
+                return 0
+            target = target_info['target']
+        _emit(_call_cli('ipban-list', None, '', None, target=target))
         return 0
     if action == 'ban-list':
         if len(argv) not in (1, 2):

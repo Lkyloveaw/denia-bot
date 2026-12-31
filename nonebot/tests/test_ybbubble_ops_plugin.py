@@ -1159,7 +1159,10 @@ def test_usage_reply_and_plugin_metadata_are_grouped(env):
     assert text == logic.USAGE
     assert text.startswith('Ybbubble 运维命令（仅限指定群）\n测试名单（群成员可用）：\n')
     assert '\n账号封禁（群成员可用）：\n' in text
+    assert '\nIP 封禁（群成员可用）：\n' in text
     assert 'ops ban <用户 ID|昵称>' in text and 'ops ban select <序号>' in text
+    assert 'ops ipban <IP|CIDR>' in text and 'ops ipunban <IP|CIDR>' in text
+    assert 'IPv4 最宽 /24' in text and 'IPv6 最宽 /64' in text
     assert '超级管理员' not in text
     assert '\n确认：\n' in text
     assert ' | ' not in text
@@ -1676,3 +1679,415 @@ def test_unban_search_failure_empty_expiry_invalid_and_anonymous(env, monkeypatc
         run(bot, allowed_event('.ops unban select 1', user='80000000'), 'unban select 1')
         not_called.assert_not_called()
     assert '匿名消息' in reply(bot)
+
+
+IP_TS = BAN_TS
+IPBAN_ACK = {
+    'ok': True,
+    'protocol': 'ybb-ip-ban-v1',
+    'action': 'ip-ban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-ipban-1',
+    'entry': {
+        'ban_id': 'ipban-uuid-1',
+        'target': '203.0.113.0/24',
+        'family': 'ipv4',
+        'scope': 'cidr',
+        'prefixlen': 24,
+        'mode': 'temporary',
+        'reason': '端口扫描',
+        'created_at': IP_TS,
+        'expires_at': IP_TS + 24 * 3600,
+        'lifted_at': None,
+        'managed_by': 'qqbot',
+        'source': 'qqbot',
+        'created_by': {'type': 'ssh', 'id': '1001'},
+        'requested_by': 'qq-999999',
+    },
+}
+IPBAN_PERM_ACK = dict(
+    IPBAN_ACK,
+    operation_id='op-ipban-2',
+    entry=dict(
+        IPBAN_ACK['entry'],
+        ban_id='ipban-uuid-2',
+        target='203.0.113.10',
+        scope='ip',
+        prefixlen=32,
+        mode='permanent',
+        reason='永久原因',
+        expires_at=None,
+    ),
+)
+IPUNBAN_ACK = dict(
+    IPBAN_ACK,
+    action='ip-unban',
+    operation_id='op-ipunban-1',
+    entry=dict(
+        IPBAN_ACK['entry'],
+        ban_id='ipban-uuid-3',
+        lifted_at=IP_TS + 3600,
+        lifted_by={'type': 'ssh', 'id': '1001'},
+        lift_reason='误报',
+    ),
+)
+IPBAN_LIST_ACK = {
+    'ok': True,
+    'protocol': 'ybb-ip-ban-v1',
+    'action': 'ip-ban-list',
+    'outcome': 'ok',
+    'items': [
+        dict(IPBAN_PERM_ACK['entry']),
+        dict(IPBAN_ACK['entry']),
+        dict(
+            IPUNBAN_ACK['entry'],
+            target='2001:db8::1',
+            family='ipv6',
+            scope='ip',
+            prefixlen=128,
+        ),
+    ],
+    'total': 3,
+    'active_only': False,
+}
+
+
+def test_ipban_preview_confirm_and_audit_regular_member(env, monkeypatch):
+    monkeypatch.setattr(logic.time, 'time', lambda: float(IP_TS))
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as no_runner:
+        run(bot, allowed_event('.ops ipban 203.0.113.0/24 端口扫描 --hours 24', user='999999'), 'ipban 203.0.113.0/24 端口扫描 --hours 24')
+        no_runner.assert_not_called()
+    preview = reply(bot)
+    assert '即将封禁 IP：203.0.113.0/24（IPv4 CIDR，/24）' in preview
+    assert '原因：端口扫描' in preview
+    assert '封禁模式：临时封禁（24 小时）' in preview
+    assert '到期时间：' in preview and 'UTC' in preview and '本地' in preview
+    assert logic.format_timestamp(IP_TS + 24 * 3600) in preview
+    assert '.ops confirm' in preview and '60 秒' in preview
+    assert not env.audit.exists()
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN, data=IPBAN_ACK
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm', user='999999'), 'confirm')
+        confirm.assert_called_once()
+        args, kwargs = confirm.call_args
+        assert args == (
+            str(env.runner),
+            logic.Request(
+                logic.IPBAN, reason='端口扫描', expires_at=IP_TS + 24 * 3600,
+                mode='temporary', hours=24, target='203.0.113.0/24',
+                scope='cidr', prefix=24,
+            ),
+        )
+        key = kwargs['key']
+        assert key.startswith('qqbot-ipban-') and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', key)
+        assert kwargs['python'] == sys.executable
+        assert kwargs['requested_by'] == 'qq-999999'
+    text = reply(bot)
+    assert '已封禁 IP：203.0.113.0/24（IPv4 CIDR，/24）' in text
+    assert '封禁原因：端口扫描' in text and '封禁模式：临时封禁（24 小时）' in text
+    assert '封禁 ID：ipban-uuid-1' in text and '操作 ID：op-ipban-1' in text
+    records = audit_lines(env.audit)
+    assert len(records) == 2
+    intent, record = records
+    assert intent['phase'] == 'intent' and intent['ok'] is None
+    assert intent['action'] == logic.IPBAN and intent['operator_qq'] == '999999'
+    assert intent['target'] == '203.0.113.0/24'
+    assert intent['scope'] == 'cidr' and intent['prefix'] == 24
+    assert intent['mode'] == 'temporary' and intent['duration'] == '24h'
+    assert intent['expires_at'] == IP_TS + 24 * 3600 and intent['permanent'] is False
+    assert intent['reason'] == '端口扫描' and intent['key'] == key
+    assert record['phase'] == 'result' and record['ok'] is True
+    assert record['ban_id'] == 'ipban-uuid-1'
+    assert record['operation_id'] == 'op-ipban-1' and record['outcome'] == 'applied'
+    assert record['result']['ban_id'] == 'ipban-uuid-1'
+    assert record['result']['operation_id'] == 'op-ipban-1'
+    assert record['result']['outcome'] == 'applied'
+    assert record['key'] == key and record['operator_qq'] == '999999'
+
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops confirm', user='999999'), 'confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+    # 直接解封 IP/CIDR：预览 + 确认。
+    with patch.object(logic, 'run_runner') as no_runner:
+        run(bot, allowed_event('.ops ipunban 203.0.113.0/24 误报', user='999999'), 'ipunban 203.0.113.0/24 误报')
+        no_runner.assert_not_called()
+    preview = reply(bot)
+    assert '即将解封 IP：203.0.113.0/24（IPv4 CIDR，/24）' in preview
+    assert '原因：误报' in preview and '仅解封由 qqbot 创建的条目' in preview
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPUNBAN, data=IPUNBAN_ACK
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm', user='999999'), 'confirm')
+        args, kwargs = confirm.call_args
+        assert args == (
+            str(env.runner),
+            logic.Request(
+                logic.IPUNBAN, reason='误报', target='203.0.113.0/24',
+                scope='cidr', prefix=24,
+            ),
+        )
+        assert kwargs['key'].startswith('qqbot-ipunban-')
+        assert kwargs['requested_by'] == 'qq-999999'
+    text = reply(bot)
+    assert '已解封 IP：203.0.113.0/24（IPv4 CIDR，/24）' in text
+    assert '解封原因：误报' in text and '解封时间：' in text
+    records = audit_lines(env.audit)
+    assert records[-1]['action'] == logic.IPUNBAN and records[-1]['ok'] is True
+    assert records[-1]['target'] == '203.0.113.0/24'
+    assert records[-1]['ban_id'] == 'ipban-uuid-3'
+    assert records[-1]['operation_id'] == 'op-ipunban-1'
+
+
+def test_ipban_permanent_days_and_list(env, monkeypatch):
+    monkeypatch.setattr(logic.time, 'time', lambda: float(IP_TS))
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops ipban 203.0.113.10 永久原因 --permanent', user='888888'), 'ipban 203.0.113.10 永久原因 --permanent')
+    preview = reply(bot)
+    assert '即将封禁 IP：203.0.113.10（IPv4 单 IP，/32）' in preview
+    assert '封禁模式：永久封禁' in preview and '到期时间：永久' in preview
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN, data=IPBAN_PERM_ACK
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm', user='888888'), 'confirm')
+        assert confirm.call_args.args[1] == logic.Request(
+            logic.IPBAN, reason='永久原因', permanent=True, mode='permanent',
+            target='203.0.113.10', scope='ip', prefix=32,
+        )
+    assert '封禁模式：永久封禁' in reply(bot) and '封禁期限：永久' in reply(bot)
+    intent = audit_lines(env.audit)[-2]
+    assert intent['mode'] == 'permanent' and intent['duration'] == 'permanent'
+    assert intent['expires_at'] is None and intent['permanent'] is True
+
+    run(bot, allowed_event('.ops ipban 203.0.113.0/24 两天 --days 2', user='888888'), 'ipban 203.0.113.0/24 两天 --days 2')
+    preview = reply(bot)
+    assert '封禁模式：临时封禁（2 天）' in preview
+    assert logic.format_timestamp(IP_TS + 2 * 86400) in preview
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN_LIST, data=IPBAN_LIST_ACK
+    )) as listed:
+        run(bot, allowed_event('.ops ipban list', user='888888'), 'ipban list')
+        listed.assert_called_once_with(
+            str(env.runner), logic.Request(logic.IPBAN_LIST), python=sys.executable,
+        )
+    text = reply(bot)
+    assert 'IP 封禁记录（共 3 条，含已解封/已到期）：' in text
+    assert '1. 203.0.113.10（IPv4 单 IP，/32） · 永久封禁（生效中）' in text
+    assert '2. 203.0.113.0/24（IPv4 CIDR，/24） · 临时封禁（至 ' in text
+    assert '3. 2001:db8::1（IPv6 单 IP，/128） · 已解封（' in text
+    assert 'managed_by=qqbot' in text and 'source=qqbot' in text
+    assert 'requested_by=qq-999999' in text
+    records = audit_lines(env.audit)
+    assert records[-1]['action'] == logic.IPBAN_LIST and records[-1]['ok'] is True
+    assert records[-1]['result'] == {'outcome': 'ok', 'total': 3, 'active_only': False}
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN_LIST, data=IPBAN_LIST_ACK
+    )) as listed:
+        run(bot, allowed_event('.ops ipban list 203.0.113.10', user='888888'), 'ipban list 203.0.113.10')
+        listed.assert_called_once_with(
+            str(env.runner),
+            logic.Request(
+                logic.IPBAN_LIST, target='203.0.113.10', scope='ip', prefix=32,
+            ),
+            python=sys.executable,
+        )
+    assert 'IP 封禁记录（目标 203.0.113.10，共 3 条' in reply(bot)
+    last = audit_lines(env.audit)[-1]
+    assert last['target'] == '203.0.113.10' and last['scope'] == 'ip' and last['prefix'] == 32
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=False, action=logic.IPBAN_LIST, error='连接失败'
+    )):
+        run(bot, allowed_event('.ops ipban list'), 'ipban list')
+    assert '查询失败：连接失败' in reply(bot)
+
+    monkeypatch.setattr(plugin, '_SLOT', SimpleNamespace(locked=lambda: True))
+    with patch.object(logic, 'run_runner') as blocked:
+        run(bot, allowed_event('.ops ipban list'), 'ipban list')
+        blocked.assert_not_called()
+    assert '正在执行' in reply(bot)
+
+
+def test_ip_commands_retry_rejected_and_intent_failure(env, monkeypatch):
+    now = [float(IP_TS)]
+    monkeypatch.setattr(logic.time, 'time', lambda: now[0])
+    monkeypatch.setattr(
+        plugin, '_PENDING', logic.PendingConfirms(ttl=60, retry_ttl=600, clock=lambda: now[0]),
+    )
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops ipban 203.0.113.0/24 端口扫描 --hours 1', user='777777'), 'ipban 203.0.113.0/24 端口扫描 --hours 1')
+    expected_request = logic.Request(
+        logic.IPBAN, reason='端口扫描', expires_at=IP_TS + 3600,
+        mode='temporary', hours=1, target='203.0.113.0/24',
+        scope='cidr', prefix=24,
+    )
+    uncertain = logic.RunResult(
+        ok=False, action=logic.IPBAN, error='请求超时或结果未知', uncertain=True,
+        data={'outcome': 'unknown'},
+    )
+    keys = []
+    with patch.object(logic, 'run_runner', return_value=uncertain) as first:
+        run(bot, allowed_event('.ops confirm', user='777777'), 'confirm')
+        keys.append(first.call_args.kwargs['key'])
+        assert first.call_args.args[1] == expected_request
+    text = reply(bot)
+    assert '结果未知' in text and f'复用原操作键 {keys[0]}' in text
+    assert '.ops ipban list 203.0.113.0/24' in text
+    assert len(audit_lines(env.audit)) == 2
+
+    now[0] += 300
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN, data=IPBAN_ACK
+    )) as second:
+        run(bot, allowed_event('.ops confirm', user='777777'), 'confirm')
+        keys.append(second.call_args.kwargs['key'])
+        assert second.call_args.args[1] == expected_request
+    assert keys[0] == keys[1]
+    records = audit_lines(env.audit)
+    assert [r['phase'] for r in records] == ['intent', 'result', 'intent', 'result']
+    assert all(r['key'] == keys[0] for r in records)
+
+    # rejected 不自动重试并清除 pending。
+    run(bot, allowed_event('.ops ipunban 203.0.113.0/24 误报', user='777777'), 'ipunban 203.0.113.0/24 误报')
+    rejected = logic.RunResult(
+        ok=False, action=logic.IPUNBAN, error='该封禁条目非 qqbot 创建，不能通过此处解封',
+        data={
+            'ok': False, 'outcome': 'rejected',
+            'error_code': 'IP_NOT_QQBOT_MANAGED',
+        },
+        uncertain=False,
+    )
+    with patch.object(logic, 'run_runner', return_value=rejected):
+        run(bot, allowed_event('.ops confirm', user='777777'), 'confirm')
+    text = reply(bot)
+    assert text.startswith('操作未完成：该封禁条目非 qqbot 创建')
+    assert '复用原操作键' not in text
+    last = audit_lines(env.audit)[-1]
+    assert last['ok'] is False and last['result']['outcome'] == 'rejected'
+    assert last['result']['error_code'] == 'IP_NOT_QQBOT_MANAGED'
+    assert last['outcome'] == 'rejected' and last['error_code'] == 'IP_NOT_QQBOT_MANAGED'
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops confirm', user='777777'), 'confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+    # intent 审计写失败阻断执行并保留 pending。
+    run(bot, allowed_event('.ops ipban 203.0.113.10 刷屏 --permanent', user='666666'), 'ipban 203.0.113.10 刷屏 --permanent')
+    with patch.object(logic, 'run_runner') as run_runner, \
+            patch.object(logic, 'write_audit', side_effect=OSError('disk full')):
+        run(bot, allowed_event('.ops confirm', user='666666'), 'confirm')
+        run_runner.assert_not_called()
+    assert '操作未执行' in reply(bot)
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN, data=IPBAN_PERM_ACK
+    )) as run_runner:
+        run(bot, allowed_event('.ops confirm', user='666666'), 'confirm')
+        run_runner.assert_called_once()
+    assert audit_lines(env.audit)[-1]['ok'] is True
+
+
+def test_ip_commands_invalid_permissions_and_group(env):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        for text in (
+            '.ops ipban',
+            '.ops ipban 203.0.113.10 原因',
+            '.ops ipban 203.0.112.0/23 原因 --hours 1',
+            '.ops ipban 203.0.113.1/24 原因 --hours 1',
+            '.ops ipban 203.0.113.10 原因 --hours 1 --days 1',
+            '.ops ipban 127.0.0.1 原因 --hours 1',
+            '.ops ipunban 0 原因',
+            '.ops ipunban 203.0.113.10',
+            '.ops ipban list 0',
+            '.ops ipban list 203.0.112.0/23',
+        ):
+            run(bot, allowed_event(text), text[5:])
+            assert reply(bot) == logic.USAGE, text
+        run_runner.assert_not_called()
+    assert not env.audit.exists()
+
+    # 非允许群与私聊静默。
+    with patch.object(logic, 'run_runner') as run_runner:
+        other = allowed_event('.ops ipban 203.0.113.10 原因 --hours 1')
+        other.group_id += 1
+        run(bot, other, 'ipban 203.0.113.10 原因 --hours 1')
+        run(bot, private_event('.ops ipunban 203.0.113.10 误报', user='123456'), 'ipunban 203.0.113.10 误报')
+        run(bot, private_event('.ops ipban list', user='123456'), 'ipban list')
+        assert bot.send.await_count == 10
+        # 匿名/80000000 拒绝。
+        from nonebot.adapters.onebot.v11.event import Anonymous
+        anon = allowed_event('.ops ipban 203.0.113.10 原因 --hours 1')
+        anon.anonymous = Anonymous(id=80000000, name='匿名', flag='anon')
+        run(bot, anon, 'ipban 203.0.113.10 原因 --hours 1')
+        assert '匿名消息' in reply(bot)
+        run(bot, allowed_event('.ops ipunban 203.0.113.10 误报', user='80000000'), 'ipunban 203.0.113.10 误报')
+        assert '匿名消息' in reply(bot)
+        run(bot, allowed_event('.ops ipban list', user='80000000'), 'ipban list')
+        assert '匿名消息' in reply(bot)
+        run_runner.assert_not_called()
+    assert not env.audit.exists()
+
+
+def test_ip_list_legacy_host_manual_and_rejected_error_logging(env):
+    bot = AsyncMock()
+    legacy_v4 = {
+        'ban_id': 'legacy-v4',
+        'target': '203.0.113.10/32',
+        'family': 'ipv4',
+        'scope': 'cidr',
+        'prefixlen': 32,
+        'mode': 'permanent',
+        'reason': '',
+        'created_at': IP_TS,
+        'expires_at': None,
+        'lifted_at': None,
+        'managed_by': 'host-manual',
+        'source': 'host-manual',
+        'created_by': {'type': 'host', 'id': 'security'},
+    }
+    legacy_list = {
+        'ok': True,
+        'protocol': 'ybb-ip-ban-v1',
+        'action': 'ip-ban-list',
+        'outcome': 'ok',
+        'items': [legacy_v4],
+        'total': 1,
+        'active_only': False,
+    }
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN_LIST, data=legacy_list
+    )):
+        run(bot, allowed_event('.ops ipban list', user='888888'), 'ipban list')
+    text = reply(bot)
+    assert '203.0.113.10（IPv4 单 IP，/32） · 永久封禁（生效中）' in text
+    assert '原因：（空）' in text and 'managed_by=host-manual' in text
+    assert audit_lines(env.audit)[-1]['ok'] is True
+
+    # helper 英文 rejected 文案经 error_code 映射中文展示，原文只进脱敏本地日志。
+    run(bot, allowed_event('.ops ipunban 203.0.113.0/24 误报', user='888888'), 'ipunban 203.0.113.0/24 误报')
+    rejected = logic.RunResult(
+        ok=False, action=logic.IPUNBAN,
+        error='该封禁条目非 qqbot 创建，不能通过此处解封',
+        data={
+            'ok': False, 'outcome': 'rejected',
+            'error_code': 'IP_NOT_QQBOT_MANAGED',
+            'error': 'entry is not managed by qqbot',
+        },
+        uncertain=False,
+    )
+    with patch.object(plugin, 'logger') as mock_logger,             patch.object(logic, 'run_runner', return_value=rejected):
+        run(bot, allowed_event('.ops confirm', user='888888'), 'confirm')
+    text = reply(bot)
+    assert text.startswith('操作未完成：该封禁条目非 qqbot 创建，不能通过此处解封')
+    assert 'entry is not managed' not in text
+    logged = '\n'.join(str(call) for call in mock_logger.warning.call_args_list)
+    assert '业务错误原文' in logged and 'entry is not managed by qqbot' in logged
+    assert audit_lines(env.audit)[-1]['result']['error_code'] == 'IP_NOT_QQBOT_MANAGED'
+    assert audit_lines(env.audit)[-1]['error_code'] == 'IP_NOT_QQBOT_MANAGED'
