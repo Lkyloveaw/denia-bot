@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from tests.event_helpers import GROUP, group_event, private_event
+from nonebot import get_driver
 from nonebot.adapters.onebot.v11 import Message
 from plugins import ybbubble_ops as plugin
 import ybbubble_ops_logic as logic
@@ -79,6 +80,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin, '_SELECTIONS', logic.PendingSelections())
     monkeypatch.setattr(plugin, '_SLOT', asyncio.Lock())
     monkeypatch.setattr(logic, 'AUDIT_PATH', audit)
+    monkeypatch.setattr(get_driver().config, 'superusers', {'123456'}, raising=False)
     return SimpleNamespace(runner=runner, audit=audit)
 
 
@@ -646,3 +648,387 @@ def test_busy_show_is_rejected(env, monkeypatch):
         run_runner.assert_not_called()
     assert '正在执行' in reply(bot)
     assert not env.audit.exists()
+
+
+# ---------------------------------------------------------------------------
+# 账号封禁命令（.ops ban / unban / ban list）接线层测试
+# ---------------------------------------------------------------------------
+
+BAN_TS = 1767268800  # 2026-12-31 12:00:00 UTC
+BAN_ACK = {
+    'ok': True,
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-ban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-ban-1',
+    'ban': {
+        'ban_id': 'ban-uuid-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': BAN_TS,
+        'expires_at': BAN_TS + 7 * 86400,
+        'lifted_at': None,
+        'created_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+    },
+    'target_profile': PROFILE_123,
+    'revoked_sessions': 2,
+    'revoked_tickets': 1,
+}
+UNBAN_ACK = {
+    'ok': True,
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-unban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-unban-1',
+    'ban': {
+        'ban_id': 'ban-uuid-1',
+        'eims_user_id': 123,
+        'reason': '刷屏广告',
+        'created_at': BAN_TS,
+        'expires_at': BAN_TS + 7 * 86400,
+        'lifted_at': BAN_TS + 3600,
+        'created_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+        'lifted_by': {'type': 'ssh', 'id': '1001', 'tier': None},
+        'lift_reason': '申诉通过',
+    },
+    'target_profile': PROFILE_123,
+}
+BAN_LIST_ACK = {
+    'ok': True,
+    'protocol': 'ybb-policy-v1',
+    'action': 'account-ban-list',
+    'outcome': 'ok',
+    'items': [
+        dict(BAN_ACK['ban'], ban_id='ban-active-perm', expires_at=None),
+        dict(
+            UNBAN_ACK['ban'], ban_id='ban-lifted', lifted_at=BAN_TS + 3600,
+            lift_reason='申诉通过',
+        ),
+    ],
+    'total': 2,
+    'active_only': False,
+    'target_profile': PROFILE_123,
+}
+BAN_LOOKUP_ACK = {'ok': True, 'profile': PROFILE_123}
+
+
+def test_ban_commands_require_superuser(env):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        for text in (
+            '.ops ban 123 刷屏 --permanent',
+            '.ops unban 123 申诉通过',
+            '.ops ban list',
+            '.ops ban list 123',
+        ):
+            run(bot, allowed_event(text, user='999999'), text[5:])
+            assert reply(bot) == plugin.SUPERUSER_DENIED_TEXT
+        run_runner.assert_not_called()
+    assert not env.audit.exists()
+
+
+def test_ban_commands_group_anonymous_and_usage(env, monkeypatch):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        # 非允许群与私聊保持静默，不暴露插件存在。
+        other = allowed_event('.ops ban 123 刷屏 --permanent')
+        other.group_id += 1
+        run(bot, other, 'ban 123 刷屏 --permanent')
+        run(bot, private_event('.ops ban 123 刷屏 --permanent', user='123456'), 'ban 123 刷屏 --permanent')
+        bot.send.assert_not_awaited()
+        # 匿名/占位账号拒绝。
+        from nonebot.adapters.onebot.v11.event import Anonymous
+        anon = allowed_event('.ops ban 123 刷屏 --permanent')
+        anon.anonymous = Anonymous(id=80000000, name='匿名', flag='anon')
+        run(bot, anon, 'ban 123 刷屏 --permanent')
+        assert '匿名消息' in reply(bot)
+        run(bot, allowed_event('.ops ban list', user='80000000'), 'ban list')
+        assert '匿名消息' in reply(bot)
+        # 非法参数返回用法。
+        run(bot, allowed_event('.ops ban 123 刷屏'), 'ban 123 刷屏')
+        assert '用法' in reply(bot)
+        run_runner.assert_not_called()
+    assert not env.audit.exists()
+
+
+def test_ban_preview_lookup_confirm_and_audit(env, monkeypatch):
+    monkeypatch.setattr(logic.time, 'time', lambda: float(BAN_TS))
+    bot = AsyncMock()
+    lookup_result = logic.RunResult(ok=True, action=logic.LOOKUP, data=BAN_LOOKUP_ACK)
+    with patch.object(logic, 'run_runner', return_value=lookup_result) as lookup_call:
+        run(bot, allowed_event('.ops ban 123 刷屏广告 --days 7'), 'ban 123 刷屏广告 --days 7')
+        lookup_call.assert_called_once_with(
+            str(env.runner), logic.Request(logic.LOOKUP, 123),
+            python=sys.executable, timeout=logic.LOOKUP_TIMEOUT,
+        )
+    text = reply(bot)
+    assert '即将封禁账号：用户 ID=123（昵称：三坑）' in text
+    assert '原因：刷屏广告' in text
+    assert '到期时间：' in text and 'UTC' in text and '本地' in text
+    assert '.ops confirm' in text and '60 秒' in text
+    assert not env.audit.exists()
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.BAN, data=BAN_ACK
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        confirm.assert_called_once()
+        args, kwargs = confirm.call_args
+        expected_request = logic.Request(
+            logic.BAN, 123, '刷屏广告',
+            expires_at=BAN_TS + 7 * 86400, days=7,
+        )
+        assert args == (str(env.runner), expected_request)
+        key = kwargs['key']
+        assert key.startswith('qqbot-ban-') and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', key)
+        assert kwargs['python'] == sys.executable
+    text = reply(bot)
+    assert '已封禁账号：三坑（用户 ID=123）' in text
+    assert '封禁原因：刷屏广告' in text
+    assert '封禁 ID：ban-uuid-1' in text and '操作 ID：op-ban-1' in text
+    assert '已撤销活动会话 2 个、票据 1 个' in text
+    records = audit_lines(env.audit)
+    assert len(records) == 2
+    intent, record = records
+    assert intent['phase'] == 'intent' and intent['ok'] is None
+    assert intent['action'] == logic.BAN and intent['user_id'] == 123
+    assert intent['reason'] == '刷屏广告'
+    assert intent['expires_at'] == BAN_TS + 7 * 86400 and intent['permanent'] is False
+    assert intent['key'] == key and intent['nickname'] == '三坑'
+    assert intent['operator_qq'] == '123456' and intent['group_id'] == ALLOWED_GROUP
+    assert record['phase'] == 'result' and record['ok'] is True
+    assert record['action'] == logic.BAN and record['user_id'] == 123
+    assert record['key'] == key and record['ban_id'] == 'ban-uuid-1'
+    assert record['result']['operation_id'] == 'op-ban-1'
+    assert record['result']['ban_id'] == 'ban-uuid-1'
+    assert record['result']['outcome'] == 'applied'
+    assert record['result']['revoked_sessions'] == 2
+    assert 'token' not in json.dumps(records).lower()
+
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+
+def test_unban_preview_lookup_failure_fallback_and_confirm(env):
+    bot = AsyncMock()
+    lookup_failure = logic.RunResult(
+        ok=False, action=logic.LOOKUP, error='旧 runner 不支持 lookup',
+    )
+    with patch.object(logic, 'run_runner', return_value=lookup_failure):
+        run(bot, allowed_event('.ops unban 123 申诉通过'), 'unban 123 申诉通过')
+    text = reply(bot)
+    assert '即将解封账号：用户 ID=123' in text
+    assert '昵称：' not in text and '原因：申诉通过' in text and '.ops confirm' in text
+    assert not env.audit.exists()
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.UNBAN, data=UNBAN_ACK
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        args, kwargs = confirm.call_args
+        assert args == (str(env.runner), logic.Request(logic.UNBAN, 123, '申诉通过'))
+        assert kwargs['key'].startswith('qqbot-unban-')
+    text = reply(bot)
+    assert '已解封账号：三坑（用户 ID=123）' in text
+    assert '解封原因：申诉通过' in text and '解封时间：' in text
+    assert '说明：解封不会恢复' in text
+    records = audit_lines(env.audit)
+    assert [r['phase'] for r in records] == ['intent', 'result']
+    assert records[-1]['action'] == logic.UNBAN
+    assert records[-1]['ok'] is True and records[-1]['ban_id'] == 'ban-uuid-1'
+    assert records[-1]['result']['operation_id'] == 'op-unban-1'
+
+
+def test_ban_list_superuser_filter_and_audit(env, monkeypatch):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.BAN_LIST, data=BAN_LIST_ACK
+    )) as run_runner:
+        run(bot, allowed_event('.ops ban list'), 'ban list')
+        run_runner.assert_called_once_with(
+            str(env.runner), logic.Request(logic.BAN_LIST), python=sys.executable,
+        )
+    text = reply(bot)
+    assert '封禁记录（共 2 条，含已解封/已到期）：' in text
+    assert '1. 三坑（用户 ID=123） · 永久封禁（生效中）' in text
+    assert '2. 三坑（用户 ID=123） · 已解封' in text
+    assert '原因：刷屏广告' in text and '操作者 ssh/1001' in text
+    records = audit_lines(env.audit)
+    assert len(records) == 1
+    assert records[0]['action'] == logic.BAN_LIST and records[0]['ok'] is True
+    assert records[0]['user_id'] is None
+    assert records[0]['result'] == {'outcome': 'ok', 'total': 2, 'active_only': False}
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.BAN_LIST, data=BAN_LIST_ACK
+    )) as run_runner:
+        run(bot, allowed_event('.ops ban list 123'), 'ban list 123')
+        run_runner.assert_called_once_with(
+            str(env.runner), logic.Request(logic.BAN_LIST, 123), python=sys.executable,
+        )
+    assert '封禁记录（用户 ID=123，共 2 条' in reply(bot)
+    last = audit_lines(env.audit)[-1]
+    assert last['user_id'] == 123 and last['nickname'] == '三坑'
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=False, action=logic.BAN_LIST, error='连接失败'
+    )):
+        run(bot, allowed_event('.ops ban list'), 'ban list')
+    assert '查询失败：连接失败' in reply(bot)
+
+    monkeypatch.setattr(plugin, '_SLOT', SimpleNamespace(locked=lambda: True))
+    with patch.object(logic, 'run_runner') as blocked:
+        run(bot, allowed_event('.ops ban list'), 'ban list')
+        blocked.assert_not_called()
+    assert '正在执行' in reply(bot)
+
+
+def test_ban_confirm_permission_loss_and_expiry(env, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(
+        plugin, '_PENDING', logic.PendingConfirms(ttl=60, clock=lambda: now[0]),
+    )
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops ban 123 刷屏 --permanent'), 'ban 123 刷屏 --permanent')
+    assert '即将封禁账号' in reply(bot)
+    # 另一位超管/普通成员都不能替创建者确认（按操作人隔离）。
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops confirm', user='999999'), 'confirm')
+        run_runner.assert_not_called()
+        assert '没有待确认的操作' in reply(bot)
+    # 超管资格在确认前被撤销：拒绝并保留 pending。
+    monkeypatch.setattr(get_driver().config, 'superusers', set(), raising=False)
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        run_runner.assert_not_called()
+    assert reply(bot) == plugin.SUPERUSER_DENIED_TEXT
+    assert not env.audit.exists()
+    monkeypatch.setattr(get_driver().config, 'superusers', {'123456'}, raising=False)
+    # 超过 60 秒过期后不执行。
+    now[0] += 61
+    with patch.object(logic, 'run_runner') as run_runner:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        run_runner.assert_not_called()
+    assert '超时' in reply(bot)
+    assert not env.audit.exists()
+
+
+def test_ban_uncertain_keeps_pending_and_reuses_key_and_expiry(env, monkeypatch):
+    monkeypatch.setattr(logic.time, 'time', lambda: float(BAN_TS))
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops ban 123 刷屏广告 --days 1'), 'ban 123 刷屏广告 --days 1')
+    uncertain = logic.RunResult(
+        ok=False, action=logic.BAN, error='请求超时或结果未知', uncertain=True,
+        data={'outcome': 'unknown'},
+    )
+    keys = []
+    requests = []
+    with patch.object(logic, 'run_runner', return_value=uncertain) as first:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        keys.append(first.call_args.kwargs['key'])
+        requests.append(first.call_args.args[1])
+    text = reply(bot)
+    assert '结果未知' in text and f'复用原操作键 {keys[0]}' in text
+    assert '.ops ban list 123' in text
+    assert len(audit_lines(env.audit)) == 2
+    assert audit_lines(env.audit)[-1]['ok'] is False
+    assert audit_lines(env.audit)[-1]['result'] == {'outcome': 'unknown'}
+
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.BAN, data=BAN_ACK
+    )) as second:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        keys.append(second.call_args.kwargs['key'])
+        requests.append(second.call_args.args[1])
+    assert keys[0] == keys[1]
+    assert requests[0] == requests[1]
+    assert requests[0].expires_at == BAN_TS + 86400
+    records = audit_lines(env.audit)
+    assert len(records) == 4
+    assert [r['phase'] for r in records] == ['intent', 'result', 'intent', 'result']
+    assert all(r['key'] == keys[0] for r in records)
+    assert records[-1]['ok'] is True
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+
+def test_ban_rejected_clears_pending_without_retry(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops ban 123 刷屏 --permanent'), 'ban 123 刷屏 --permanent')
+    rejected = logic.RunResult(
+        ok=False, action=logic.BAN, error='账号当前已被封禁',
+        data={
+            'ok': False, 'outcome': 'rejected',
+            'error_code': 'ACCOUNT_ALREADY_BANNED', 'error': '账号当前已被封禁',
+        },
+        uncertain=False,
+    )
+    with patch.object(logic, 'run_runner', return_value=rejected):
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+    text = reply(bot)
+    assert text.startswith('操作未完成：账号当前已被封禁')
+    assert '复用原操作键' not in text
+    records = audit_lines(env.audit)
+    assert [r['phase'] for r in records] == ['intent', 'result']
+    assert records[-1]['ok'] is False
+    assert records[-1]['result']['outcome'] == 'rejected'
+    assert records[-1]['result']['error_code'] == 'ACCOUNT_ALREADY_BANNED'
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+
+def test_ban_intent_audit_failure_blocks_and_keeps_pending(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops ban 123 刷屏 --permanent'), 'ban 123 刷屏 --permanent')
+    with patch.object(logic, 'run_runner') as run_runner, \
+            patch.object(logic, 'write_audit', side_effect=OSError('disk full')):
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        run_runner.assert_not_called()
+    assert '操作未执行' in reply(bot)
+    assert not env.audit.exists()
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.BAN, data=BAN_ACK
+    )) as run_runner:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        run_runner.assert_called_once()
+    records = audit_lines(env.audit)
+    assert records[0]['phase'] == 'intent' and records[-1]['ok'] is True
+
+
+def test_ban_preview_lookup_exception_and_busy_fallback(env, monkeypatch):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner', side_effect=RuntimeError('boom')) as lookup:
+        run(bot, allowed_event('.ops ban 123 刷屏 --permanent'), 'ban 123 刷屏 --permanent')
+    lookup.assert_called_once()
+    text = reply(bot)
+    assert '即将封禁账号：用户 ID=123' in text and '昵称：' not in text
+    assert not plugin._SLOT.locked()
+    monkeypatch.setattr(plugin, '_SLOT', SimpleNamespace(locked=lambda: True))
+    with patch.object(logic, 'run_runner') as blocked:
+        run(bot, allowed_event('.ops unban 456 申诉'), 'unban 456 申诉')
+        blocked.assert_not_called()
+    assert '即将解封账号：用户 ID=456' in reply(bot)
+    assert not env.audit.exists()
+
+
+def test_confirm_alias_dispatches_dev_pending_too(env):
+    bot = AsyncMock()
+    run(bot, allowed_event('.ops dev add 123 联调'), 'dev add 123 联调')
+    ack = dict(ACK_BASE)
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.GRANT, data=ack
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        confirm.assert_called_once()
+        args, kwargs = confirm.call_args
+        assert args == (str(env.runner), logic.Request(logic.GRANT, 123, '联调'))
+        assert kwargs['key'].startswith('qqbot-grant-')
+    assert '已添加测试账号：用户 ID=123' in reply(bot)

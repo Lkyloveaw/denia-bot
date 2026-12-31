@@ -1,4 +1,4 @@
-"""Ybbubble-Ops 插件纯逻辑：名单指令解析、受信本地 runner 调用与审计。
+"""Ybbubble-Ops 插件纯逻辑：名单/封禁指令解析、受信本地 runner 调用与审计。
 
 本模块故意不 import nonebot / muicebot，便于单测。仓库不包含任何部署环境
 的群号、内部地址或运维接口细节：全部由部署机本地 env 与受信任 runner 提供。
@@ -9,6 +9,23 @@ runner 契约（管理员放在仓库外、不可由提交者控制的位置）�
         ``<python> -I <runner> lookup <用户 ID>``
         ``<python> -I <runner> grant <用户 ID> <原因> <幂等键>``
         ``<python> -I <runner> revoke <用户 ID> <原因> <幂等键>``
+        ``<python> -I <runner> ban <用户 ID> <到期时间 ISO UTC|-|永久> <原因> <幂等键>``
+        ``<python> -I <runner> unban <用户 ID> <原因> <幂等键>``
+        ``<python> -I <runner> ban-list [用户 ID]``
+- 封禁类动作（ban/unban/ban-list）的 runner 成功输出透传平台 ybb-policy-v1
+  响应并加 ``"ok": true``：ban/unban 含 ``protocol``、``action``
+  （``account-ban``/``account-unban``）、``outcome: "applied"``、
+  ``idempotent_replay``（bool）、``operation_id``（非空字符串）、``ban``
+  （``ban_id``、``eims_user_id``、``reason``、``created_at``、``expires_at``、
+  ``lifted_at``，可选 ``created_by``/``lifted_by``/``lift_reason``）以及
+  ``revoked_sessions``/``revoked_tickets``（ban 必有，unban 可选），可选
+  ``target_profile``；ban-list 含 ``action: "account-ban-list"``、
+  ``outcome: "ok"``、``items``（封禁记录数组）、``total``（非负整数）、
+  ``active_only``（bool），可选 ``target_profile``。
+  失败时输出 ``{"ok": false, "error": "...", "outcome": "rejected"|"unknown",
+  "error_code": "...", "uncertain": bool}``：``rejected`` 为明确拒绝不重试，
+  ``unknown``/超时/非法输出按结果未知处理并保留原幂等键重试。
+  封禁类响应严格校验，不复用旧 dev 名单快照校验器。
 - 退出 0 并向 stdout 输出一个 JSON 对象：
   - ``{"ok": true, ...}``：list 返回 ``items``（升序去重整数列表）与 ``revision``
     （非负整数），可选 ``gate_enabled``（bool）和 ``dev_tester_profiles``（数组，顺序
@@ -43,11 +60,16 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 MAX_USER_ID = 2_147_483_647
 MAX_REASON_LENGTH = 200
+MAX_BAN_REASON_LENGTH = 500
+MIN_BAN_DAYS = 1
+MAX_BAN_DAYS = 3650
+MAX_BAN_LIST_DISPLAY = 10
+MAX_LIST_REASON_DISPLAY = 80
 MAX_SEARCH_QUERY = 64
 MAX_SEARCH_RESULTS = 20
 CONFIRM_TTL_SECONDS = 60
@@ -59,17 +81,36 @@ SEARCH = 'search'
 LOOKUP = 'lookup'
 GRANT = 'grant'
 REVOKE = 'revoke'
+BAN = 'ban'
+UNBAN = 'unban'
+BAN_LIST = 'ban-list'
 CONFIRM = 'confirm'
 SELECT = 'select'
+MUTATION_ACTIONS = (GRANT, REVOKE, BAN, UNBAN)
+ACCOUNT_MUTATION_ACTIONS = (BAN, UNBAN)
+ACCOUNT_ACTIONS = (BAN, UNBAN, BAN_LIST)
+ERROR_CODE_MESSAGES = {
+    'VALIDATION_ERROR': '请求参数无效',
+    'FORBIDDEN': '无权执行该封禁操作',
+    'ACCOUNT_NOT_FOUND': '目标账号不存在',
+    'ACCOUNT_ALREADY_BANNED': '账号当前已被封禁',
+    'ACCOUNT_BAN_NOT_FOUND': '未找到有效的封禁记录',
+    'IDEMPOTENCY_KEY_CONFLICT': '幂等键与已有操作冲突',
+}
 AUDIT_PATH = Path(__file__).resolve().parent / 'data' / 'ybbubble_ops_audit.jsonl'
 
 USAGE = (
     '用法：.ops dev list | .ops dev add <用户 ID|昵称> <原因> | '
-    '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm'
-    '（仅限指定群；添加/移除需二次确认）'
+    '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm | '
+    '.ops ban <用户 ID> <原因> --days <1-3650> | .ops ban <用户 ID> <原因> --permanent | '
+    '.ops unban <用户 ID> <原因> | .ops ban list [用户 ID] | .ops confirm'
+    '（仅限指定群；封禁/解封仅超管；添加/移除/封禁/解封需二次确认）'
 )
 BUSY_TEXT = '已有 Ybbubble-Ops 操作正在执行，请稍后再试。'
-CONFIRM_EXPIRED_TEXT = '没有待确认的操作，或确认已超时（60 秒）。请重新发送 .ops dev add/remove 命令。'
+CONFIRM_EXPIRED_TEXT = (
+    '没有待确认的操作，或确认已超时（60 秒）。请重新发送 .ops dev add/remove 或 '
+    '.ops ban/unban 命令。'
+)
 SELECTION_EXPIRED_TEXT = (
     '没有待选择的搜索结果，或选择已超时（60 秒）。'
     '请重新发送 .ops dev add <昵称> <原因> 搜索。'
@@ -78,6 +119,9 @@ SELECTION_EXPIRED_TEXT = (
 _KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 # 控制字符与 Unicode 行分隔符：拒绝进入 reason，展示字段替换为空格，避免伪造行/污染 JSONL。
 _CONTROL_RE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
+_TOKEN_RE = re.compile(r'\S+')
+_BAN_PERMANENT_FLAG = '--permanent'
+_BAN_DAYS_FLAG = '--days'
 
 _LIST_WORDS = frozenset({'list', 'show', 'ls', '查看', '列表', '名单'})
 _ADD_WORDS = frozenset({'add', 'grant', '添加', '加入'})
@@ -93,6 +137,9 @@ class Request:
     reason: str = ''
     query: str = ''
     index: int | None = None
+    expires_at: int | None = None
+    permanent: bool = False
+    days: int | None = None
 
 
 @dataclass(frozen=True)
@@ -242,13 +289,17 @@ def parse_user_id(value: str) -> int | None:
     return number if number <= MAX_USER_ID else None
 
 
-def normalize_reason(value: str) -> str | None:
+def normalize_reason(value: str, limit: int = MAX_REASON_LENGTH) -> str | None:
     if not isinstance(value, str):
         return None
     reason = value.strip()
-    if not 1 <= len(reason) <= MAX_REASON_LENGTH or _CONTROL_RE.search(reason):
+    if not 1 <= len(reason) <= limit or _CONTROL_RE.search(reason):
         return None
     return reason
+
+
+def normalize_ban_reason(value: str) -> str | None:
+    return normalize_reason(value, MAX_BAN_REASON_LENGTH)
 
 
 def normalize_search_query(value: str) -> str | None:
@@ -290,10 +341,115 @@ def _split_target_reason(rest: str) -> tuple[str, str, bool] | None:
     return (parts[0], reason, False) if reason is not None else None
 
 
-def parse_command(raw: str) -> Request | None:
-    """解析 `.ops` 后面的文本：`dev list|add|select|remove|confirm` 及中文别名。"""
+def _timestamp(now: datetime | float | int | None) -> int:
+    if now is None:
+        return int(time.time())
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        return int(now.timestamp())
+    return int(now)
+
+
+def iso_utc(timestamp: int) -> str:
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _parse_ban_request(rest: str, now: datetime | float | int | None) -> Request | None:
+    """解析 `<用户 ID> <原因> --days N|--permanent`；到期时间在预览时确定。"""
+    text = (rest or '').strip()
+    if not text:
+        return None
+    head = text.split(None, 1)
+    if len(head) != 2:
+        return None
+    user_id = parse_user_id(head[0])
+    if user_id is None:
+        return None
+    remainder = head[1].strip()
+    tokens = list(_TOKEN_RE.finditer(remainder))
+    flags = [
+        (index, match.group())
+        for index, match in enumerate(tokens)
+        if match.group() in (_BAN_PERMANENT_FLAG, _BAN_DAYS_FLAG)
+    ]
+    if len(flags) != 1:
+        return None
+    index, flag = flags[0]
+    if flag == _BAN_PERMANENT_FLAG:
+        if index != len(tokens) - 1:
+            return None
+        reason_end = tokens[index].start()
+        permanent = True
+        days = None
+    else:
+        if index != len(tokens) - 2:
+            return None
+        days_text = tokens[index + 1].group()
+        if not re.fullmatch(r'[1-9][0-9]{0,3}', days_text):
+            return None
+        days = int(days_text)
+        if not MIN_BAN_DAYS <= days <= MAX_BAN_DAYS:
+            return None
+        reason_end = tokens[index].start()
+        permanent = False
+    reason = normalize_ban_reason(remainder[:reason_end])
+    if reason is None:
+        return None
+    if permanent:
+        return Request(BAN, user_id, reason, permanent=True)
+    expires_at = _timestamp(now) + days * 86400
+    return Request(BAN, user_id, reason, expires_at=expires_at, days=days)
+
+
+def _parse_unban_request(rest: str) -> Request | None:
+    text = (rest or '').strip()
+    if not text:
+        return None
+    head = text.split(None, 1)
+    if len(head) != 2:
+        return None
+    user_id = parse_user_id(head[0])
+    if user_id is None:
+        return None
+    reason = normalize_ban_reason(head[1])
+    if reason is None:
+        return None
+    return Request(UNBAN, user_id, reason)
+
+
+def _parse_ban_list_request(rest: str) -> Request | None:
+    parts = (rest or '').split()
+    if not parts or _word(parts[0]) != 'list' or len(parts) > 2:
+        return None
+    if len(parts) == 1:
+        return Request(BAN_LIST)
+    user_id = parse_user_id(parts[1])
+    return Request(BAN_LIST, user_id) if user_id is not None else None
+
+
+def parse_command(
+    raw: str, *, now: datetime | float | int | None = None
+) -> Request | None:
+    """解析 `.ops` 后面的文本：dev 名单命令与 ban/unban/ban list 封禁命令。"""
     text = (raw or '').strip()
     if not text:
+        return None
+    head = text.split(None, 1)
+    first = _word(head[0])
+    remainder = head[1] if len(head) > 1 else ''
+    if first == 'confirm':
+        return Request(CONFIRM) if not remainder else None
+    if first == 'unban':
+        return _parse_unban_request(remainder) if remainder else None
+    if first == 'ban':
+        tokens = remainder.split(None, 1)
+        if not tokens:
+            return None
+        if _word(tokens[0]) == 'list':
+            return _parse_ban_list_request(remainder)
+        return _parse_ban_request(remainder, now)
+    if first != 'dev':
         return None
     parts = text.split(None, 2)
     if len(parts) < 2 or _word(parts[0]) != 'dev':
@@ -394,12 +550,61 @@ def build_runner_argv(
             raise ValueError('invalid operation key')
         argv.extend((request.action, str(request.user_id), reason, key))
         return argv
+    if request.action == BAN:
+        if request.user_id is None or not 1 <= request.user_id <= MAX_USER_ID:
+            raise ValueError('invalid user id')
+        if request.query or request.index is not None:
+            raise ValueError('ban request takes a user id and reason only')
+        reason = normalize_ban_reason(request.reason)
+        if reason is None:
+            raise ValueError('invalid reason')
+        if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+            raise ValueError('invalid operation key')
+        if request.permanent:
+            if request.expires_at is not None:
+                raise ValueError('permanent ban takes no expires_at')
+            expires = '-'
+        else:
+            if type(request.expires_at) is not int or request.expires_at <= 0:
+                raise ValueError('invalid expires_at')
+            expires = iso_utc(request.expires_at)
+        argv.extend((BAN, str(request.user_id), expires, reason, key))
+        return argv
+    if request.action == UNBAN:
+        if request.user_id is None or not 1 <= request.user_id <= MAX_USER_ID:
+            raise ValueError('invalid user id')
+        if request.query or request.index is not None:
+            raise ValueError('unban request takes a user id and reason only')
+        if request.permanent or request.expires_at is not None:
+            raise ValueError('unban takes no expiry')
+        reason = normalize_ban_reason(request.reason)
+        if reason is None:
+            raise ValueError('invalid reason')
+        if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+            raise ValueError('invalid operation key')
+        argv.extend((UNBAN, str(request.user_id), reason, key))
+        return argv
+    if request.action == BAN_LIST:
+        if (
+            request.reason or request.query or request.index is not None
+            or request.permanent or request.expires_at is not None
+        ):
+            raise ValueError('ban-list request takes an optional user id only')
+        if key is not None:
+            raise ValueError('ban-list takes no operation key')
+        if request.user_id is not None:
+            if not 1 <= request.user_id <= MAX_USER_ID:
+                raise ValueError('invalid user id')
+            argv.extend((BAN_LIST, str(request.user_id)))
+        else:
+            argv.append(BAN_LIST)
+        return argv
     raise ValueError(f'unsupported action: {request.action}')
 
 
 def new_key(action: str, *, now: datetime | None = None, token: str | None = None) -> str:
-    if action not in (GRANT, REVOKE):
-        raise ValueError('operation key only applies to grant/revoke')
+    if action not in (GRANT, REVOKE, BAN, UNBAN):
+        raise ValueError('operation key only applies to mutations')
     stamp = (now or datetime.now(timezone.utc)).strftime('%Y%m%dT%H%M%SZ')
     nonce = token or uuid.uuid4().hex[:12]
     key = f'qqbot-{action}-{stamp}-{nonce}'
@@ -489,7 +694,149 @@ def valid_lookup_result(data: object) -> bool:
     )
 
 
-def parse_runner_output(action: str, returncode: int, stdout: str, stderr: str) -> RunResult:
+def _valid_operator_ref(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    typ = value.get('type')
+    ident = value.get('id')
+    tier = value.get('tier')
+    return (
+        isinstance(typ, str) and 0 < len(typ) <= 16 and not _CONTROL_RE.search(typ)
+        and isinstance(ident, str) and 0 < len(ident) <= 128 and not _CONTROL_RE.search(ident)
+        and (
+            tier is None
+            or (isinstance(tier, str) and len(tier) <= 16 and not _CONTROL_RE.search(tier))
+        )
+    )
+
+
+def valid_ban_record(item: object, *, user_id: int | None = None) -> bool:
+    """校验平台封禁记录；必填字段严格检查，可选展示/操作者字段存在时也校验。"""
+    if not isinstance(item, dict):
+        return False
+    ban_id = item.get('ban_id')
+    uid = item.get('eims_user_id')
+    reason = item.get('reason')
+    created_at = item.get('created_at')
+    expires_at = item.get('expires_at')
+    lifted_at = item.get('lifted_at')
+    if not (
+        isinstance(ban_id, str)
+        and 0 < len(ban_id) <= 64
+        and ban_id.strip() == ban_id
+        and not _CONTROL_RE.search(ban_id)
+        and type(uid) is int and 1 <= uid <= MAX_USER_ID
+        and (user_id is None or uid == user_id)
+        and isinstance(reason, str)
+        and 1 <= len(reason) <= MAX_BAN_REASON_LENGTH
+        and bool(reason.strip())
+        and not _CONTROL_RE.search(reason)
+        and type(created_at) is int and created_at >= 0
+        and (
+            expires_at is None
+            or (type(expires_at) is int and expires_at > created_at)
+        )
+        and (
+            lifted_at is None
+            or (type(lifted_at) is int and lifted_at >= created_at)
+        )
+    ):
+        return False
+    for field in ('created_by', 'lifted_by'):
+        if field in item and item[field] is not None and not _valid_operator_ref(item[field]):
+            return False
+    lift_reason = item.get('lift_reason')
+    if lift_reason is not None and not (
+        isinstance(lift_reason, str)
+        and len(lift_reason) <= MAX_BAN_REASON_LENGTH
+        and not _CONTROL_RE.search(lift_reason)
+    ):
+        return False
+    return True
+
+
+def _valid_account_common(data: object, action_name: str, outcome_name: str) -> bool:
+    if not isinstance(data, dict):
+        return False
+    return (
+        data.get('ok') is True
+        and data.get('protocol') == 'ybb-policy-v1'
+        and data.get('action') == action_name
+        and data.get('outcome') == outcome_name
+        and type(data.get('idempotent_replay')) is bool
+        and isinstance(data.get('operation_id'), str)
+        and 0 < len(data['operation_id']) <= 128
+        and bool(data['operation_id'].strip())
+        and not _CONTROL_RE.search(data['operation_id'])
+    )
+
+
+def valid_ban_result(data: object, request: Request | None = None) -> bool:
+    if not _valid_account_common(data, 'account-ban', 'applied'):
+        return False
+    expected = request.user_id if request is not None else None
+    if not valid_ban_record(data.get('ban'), user_id=expected):
+        return False
+    return all(
+        type(data.get(field)) is int and data[field] >= 0
+        for field in ('revoked_sessions', 'revoked_tickets')
+    )
+
+
+def valid_unban_result(data: object, request: Request | None = None) -> bool:
+    if not _valid_account_common(data, 'account-unban', 'applied'):
+        return False
+    expected = request.user_id if request is not None else None
+    ban = data.get('ban')
+    if not valid_ban_record(ban, user_id=expected):
+        return False
+    if ban.get('lifted_at') is None:
+        return False
+    return all(
+        field not in data or (type(data[field]) is int and data[field] >= 0)
+        for field in ('revoked_sessions', 'revoked_tickets')
+    )
+
+
+def valid_ban_list_result(data: object, request: Request | None = None) -> bool:
+    if not isinstance(data, dict):
+        return False
+    if not (
+        data.get('ok') is True
+        and data.get('protocol') == 'ybb-policy-v1'
+        and data.get('action') == 'account-ban-list'
+        and data.get('outcome') == 'ok'
+    ):
+        return False
+    items = data.get('items')
+    total = data.get('total')
+    active_only = data.get('active_only')
+    if not (
+        isinstance(items, list)
+        and len(items) <= 200
+        and type(total) is int
+        and total >= len(items)
+        and type(active_only) is bool
+    ):
+        return False
+    expected = request.user_id if request is not None else None
+    seen: set[str] = set()
+    for item in items:
+        if not valid_ban_record(item, user_id=expected):
+            return False
+        if item['ban_id'] in seen:
+            return False
+        seen.add(item['ban_id'])
+    return True
+
+
+def parse_runner_output(
+    action: str,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    request: Request | None = None,
+) -> RunResult:
     data = None
     raw = (stdout or '').strip()
     if raw:
@@ -498,7 +845,37 @@ def parse_runner_output(action: str, returncode: int, stdout: str, stderr: str) 
         except ValueError:
             data = None
     raw_err = (stderr or '').strip()[:1000]
-    mutation = action in (GRANT, REVOKE)
+    mutation = action in MUTATION_ACTIONS
+    if action in ACCOUNT_ACTIONS:
+        validator = {
+            BAN: valid_ban_result,
+            UNBAN: valid_unban_result,
+            BAN_LIST: valid_ban_list_result,
+        }[action]
+        account_mutation = action in ACCOUNT_MUTATION_ACTIONS
+        if returncode == 0 and type(data) is dict and data.get('ok') is True and validator(data, request):
+            return RunResult(ok=True, action=action, data=data, returncode=returncode)
+        if type(data) is dict and data.get('ok') is False:
+            error = data.get('error')
+            code = data.get('error_code')
+            if not (isinstance(error, str) and error.strip()):
+                error = ERROR_CODE_MESSAGES.get(code, '') if isinstance(code, str) else ''
+            error = error.strip() if isinstance(error, str) and error.strip() else '运维命令执行失败'
+            outcome = data.get('outcome')
+            if outcome == 'rejected':
+                uncertain = False
+            elif outcome == 'unknown':
+                uncertain = account_mutation
+            else:
+                uncertain = account_mutation and data.get('uncertain') is True
+            return RunResult(
+                ok=False, action=action, data=data, error=error[:500],
+                returncode=returncode, uncertain=uncertain, raw_stderr=raw_err,
+            )
+        return RunResult(
+            ok=False, action=action, error=f'运维命令执行失败（退出码 {returncode}）',
+            returncode=returncode, uncertain=account_mutation, raw_stderr=raw_err,
+        )
     if returncode == 0 and action == LOOKUP and valid_lookup_result(data):
         return RunResult(ok=True, action=action, data=data, returncode=returncode)
     if type(data) is dict and data.get('ok') is True and returncode == 0:
@@ -552,11 +929,17 @@ def run_runner(
             check=False,
         )
     except subprocess.TimeoutExpired:
+        if request.action in ACCOUNT_MUTATION_ACTIONS:
+            message = '请求超时或结果未知，请先用 .ops ban list 核对封禁状态，再决定是否重试。'
+        elif request.action == BAN_LIST:
+            message = '查询超时，请稍后重试。'
+        else:
+            message = '请求超时或结果未知，请先用 .ops dev list 确认当前名单。'
         return RunResult(
             ok=False,
             action=request.action,
-            error='请求超时或结果未知，请先用 .ops dev list 确认当前名单。',
-            uncertain=request.action in (GRANT, REVOKE),
+            error=message,
+            uncertain=request.action in MUTATION_ACTIONS,
         )
     except OSError:
         return RunResult(
@@ -564,7 +947,9 @@ def run_runner(
             action=request.action,
             error='无法启动运维 runner，请管理员检查 QQBOT_OPS_RUNNER / QQBOT_OPS_PYTHON。',
         )
-    return parse_runner_output(request.action, proc.returncode, proc.stdout, proc.stderr)
+    return parse_runner_output(
+        request.action, proc.returncode, proc.stdout, proc.stderr, request=request
+    )
 
 
 def _profile_account_label(user_id: int, profile: Profile | None) -> str:
@@ -697,14 +1082,180 @@ def format_mutation_result(
     return '\n'.join(lines)
 
 
+def format_timestamp(timestamp: int) -> str:
+    """同时输出 UTC 与本地时间并明确标注时区，避免跨时区误读。"""
+    utc_dt = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+    local_dt = datetime.fromtimestamp(timestamp).astimezone()
+    offset = local_dt.utcoffset() or timedelta(0)
+    total_minutes = int(offset.total_seconds() // 60)
+    sign = '+' if total_minutes >= 0 else '-'
+    total_minutes = abs(total_minutes)
+    tz_label = f'UTC{sign}{total_minutes // 60:02d}:{total_minutes % 60:02d}'
+    return (
+        f'{utc_dt.strftime("%Y-%m-%d %H:%M:%S")} UTC'
+        f'（本地 {local_dt.strftime("%Y-%m-%d %H:%M:%S")} {tz_label}）'
+    )
+
+
+def _operator_ref_text(value: object) -> str:
+    if not isinstance(value, dict):
+        return '—'
+    typ = clean_display(value.get('type'), 16)
+    ident = clean_display(value.get('id'), 64)
+    if typ and ident:
+        return f'{typ}/{ident}'
+    return ident or typ or '—'
+
+
+def format_ban_result(
+    request: Request, result: RunResult, key: str = '', nickname: str = ''
+) -> str:
+    data = result.data if isinstance(result.data, dict) else {}
+    resolved_nickname = target_nickname(result, request.user_id, fallback=nickname)
+    if not result.ok:
+        lines = [_failure('操作未完成', result.error)]
+        if result.uncertain and key:
+            lines.append(
+                f'结果未知：请先用 .ops ban list {request.user_id} 核对封禁状态；'
+                f'如需重试，请在 {RETRY_TTL_SECONDS} 秒内由同一操作人再次发送 .ops confirm'
+                f'（将复用原操作键 {key}）。'
+            )
+        return '\n'.join(lines)
+    ban = data.get('ban') if isinstance(data.get('ban'), dict) else {}
+    if request.action == BAN:
+        reason = clean_display(ban.get('reason') or request.reason, MAX_BAN_REASON_LENGTH)
+        lines = [
+            f'已封禁账号：{account_label(request.user_id, resolved_nickname)}',
+            f'封禁原因：{reason}',
+        ]
+        if ban.get('expires_at') is None:
+            lines.append('封禁期限：永久')
+        elif type(ban.get('expires_at')) is int:
+            lines.append(f'到期时间：{format_timestamp(ban["expires_at"])}')
+        lines.append(f'封禁 ID：{ban.get("ban_id", "—")}')
+        lines.append(f'操作 ID：{data.get("operation_id", "—")}')
+        sessions = data.get('revoked_sessions')
+        tickets = data.get('revoked_tickets')
+        if type(sessions) is int and type(tickets) is int:
+            lines.append(f'已撤销活动会话 {sessions} 个、票据 {tickets} 个')
+    else:
+        lines = [f'已解封账号：{account_label(request.user_id, resolved_nickname)}']
+        lift_reason = ban.get('lift_reason')
+        if isinstance(lift_reason, str) and lift_reason.strip():
+            lines.append(f'解封原因：{clean_display(lift_reason, MAX_BAN_REASON_LENGTH)}')
+        if type(ban.get('lifted_at')) is int:
+            lines.append(f'解封时间：{format_timestamp(ban["lifted_at"])}')
+        lines.append(f'封禁 ID：{ban.get("ban_id", "—")}')
+        lines.append(f'操作 ID：{data.get("operation_id", "—")}')
+        lines.append('说明：解封不会恢复已吊销的旧会话与票据。')
+    if data.get('idempotent_replay') is True:
+        lines.append('幂等重放：该操作此前已生效，本次未重复执行。')
+    return '\n'.join(lines)
+
+
+def _ban_status_text(item: dict, now: int) -> str:
+    lifted_at = item.get('lifted_at')
+    expires_at = item.get('expires_at')
+    if lifted_at is not None:
+        return f'已解封（{format_timestamp(lifted_at)}）'
+    if expires_at is None:
+        return '永久封禁（生效中）'
+    if expires_at > now:
+        return f'封禁中（至 {format_timestamp(expires_at)}）'
+    return f'已到期（{format_timestamp(expires_at)}）'
+
+
+def format_ban_list_result(
+    result: RunResult, user_id: int | None = None, *, now: int | None = None
+) -> str:
+    if not result.ok:
+        return _failure('查询失败', result.error)
+    data = result.data or {}
+    items = data.get('items') if isinstance(data.get('items'), list) else []
+    total = data.get('total') if type(data.get('total')) is int else len(items)
+    scope = '仅未解封' if data.get('active_only') is True else '含已解封/已到期'
+    if user_id is not None:
+        header = f'封禁记录（用户 ID={user_id}，共 {total} 条，{scope}）：'
+    else:
+        header = f'封禁记录（共 {total} 条，{scope}）：'
+    if not items:
+        return f'{header}\n（无记录）'
+    if now is None:
+        now = int(time.time())
+    profiles: dict[int, Profile] = {}
+    top_profile = data.get('target_profile')
+    if isinstance(top_profile, dict):
+        profile = _profile_from_mapping(top_profile)
+        if profile is not None and (user_id is None or profile.user_id == user_id):
+            profiles[profile.user_id] = profile
+    lines = [header]
+    shown = items[:MAX_BAN_LIST_DISPLAY]
+    for index, item in enumerate(shown, 1):
+        if not isinstance(item, dict):
+            continue
+        uid = item.get('eims_user_id')
+        item_profile_raw = item.get('target_profile')
+        if isinstance(item_profile_raw, dict):
+            item_profile = _profile_from_mapping(item_profile_raw)
+            if item_profile is not None and item_profile.user_id == uid:
+                profiles[item_profile.user_id] = item_profile
+        nickname = profile_nickname(profiles.get(uid)) if isinstance(uid, int) else ''
+        label = account_label(uid, nickname)
+        lines.append(f'{index}. {label} · {_ban_status_text(item, now)}')
+        reason = clean_display(item.get('reason'), MAX_LIST_REASON_DISPLAY)
+        created_at = item.get('created_at')
+        created_text = format_timestamp(created_at) if type(created_at) is int else '—'
+        lines.append(
+            f'   原因：{reason or "（空）"}；创建：{created_text}'
+            f'（操作者 {_operator_ref_text(item.get("created_by"))}）'
+        )
+        if item.get('lifted_at') is not None:
+            lifted_at = item.get('lifted_at')
+            lifted_text = format_timestamp(lifted_at) if type(lifted_at) is int else '—'
+            lift_reason = clean_display(item.get('lift_reason'), MAX_LIST_REASON_DISPLAY)
+            extra = f'；解封原因：{lift_reason}' if lift_reason else ''
+            lines.append(
+                f'   解封：{lifted_text}（操作者 {_operator_ref_text(item.get("lifted_by"))}）{extra}'
+            )
+    hidden = max(total, len(items)) - len(shown)
+    if hidden > 0:
+        lines.append(
+            f'仅显示前 {len(shown)} 条，其余 {hidden} 条；可用 .ops ban list <用户ID> 过滤。'
+        )
+    elif len(items) > len(shown):
+        lines.append(f'仅显示前 {len(shown)} 条；可用 .ops ban list <用户ID> 过滤。')
+    return '\n'.join(lines)
+
+
 def preview_text(request: Request, nickname: str = '') -> str:
-    if request.action not in (GRANT, REVOKE):
-        raise ValueError('preview only applies to grant/revoke')
-    verb = '添加' if request.action == GRANT else '移除'
-    target = f'用户 ID={request.user_id}'
+    if request.action not in (GRANT, REVOKE, BAN, UNBAN):
+        raise ValueError('preview only applies to mutations')
     display = clean_display(nickname, 192)
+    target = f'用户 ID={request.user_id}'
     if display:
         target += f'（昵称：{display}）'
+    if request.action == BAN:
+        if request.permanent:
+            expiry = '永久'
+        elif type(request.expires_at) is int:
+            expiry = format_timestamp(request.expires_at)
+        else:
+            expiry = '—'
+        return (
+            f'即将封禁账号：{target}\n'
+            f'原因：{request.reason}\n'
+            f'到期时间：{expiry}\n'
+            f'封禁生效后会撤销该账号当前的活动会话与票据。\n'
+            f'请在 {CONFIRM_TTL_SECONDS} 秒内由同一操作人发送 .ops confirm 确认；超时需重新发起。'
+        )
+    if request.action == UNBAN:
+        return (
+            f'即将解封账号：{target}\n'
+            f'原因：{request.reason}\n'
+            f'说明：解封不会恢复已吊销的旧会话与票据。\n'
+            f'请在 {CONFIRM_TTL_SECONDS} 秒内由同一操作人发送 .ops confirm 确认；超时需重新发起。'
+        )
+    verb = '添加' if request.action == GRANT else '移除'
     extra = '；移除会同步撤销该账号正在使用的活动会话与票据' if request.action == REVOKE else ''
     return (
         f'即将{verb}测试账号：{target}，原因：{request.reason}{extra}。\n'
@@ -730,6 +1281,13 @@ def audit_record(
     if data:
         if action == SEARCH:
             fields = ('total', 'truncated', 'gate_enabled')
+        elif action == BAN_LIST:
+            fields = ('outcome', 'total', 'active_only')
+        elif action in ACCOUNT_MUTATION_ACTIONS:
+            fields = (
+                'outcome', 'idempotent_replay', 'operation_id', 'error_code',
+                'revoked_sessions', 'revoked_tickets',
+            )
         else:
             fields = (
                 'revision', 'written_revision', 'superseded',
@@ -737,14 +1295,26 @@ def audit_record(
                 'items', 'gate_enabled',
             )
         summary = {name: data[name] for name in fields if name in data}
-    mutable = request is not None and request.action in (GRANT, REVOKE)
+        ban = data.get('ban')
+        if action in ACCOUNT_MUTATION_ACTIONS and isinstance(ban, dict):
+            ban_id = ban.get('ban_id')
+            if isinstance(ban_id, str) and ban_id.strip():
+                summary['ban_id'] = clean_display(ban_id, 64)
+    mutable = request is not None and request.action in MUTATION_ACTIONS
+    filtered_list = request is not None and request.action == BAN_LIST and request.user_id is not None
+    target_id = request.user_id if (mutable or filtered_list) else None
     resolved_nickname = target_nickname(
-        result if action in (GRANT, REVOKE, LOOKUP) else None,
-        request.user_id if mutable else None,
+        result if action in (GRANT, REVOKE, BAN, UNBAN, LOOKUP, BAN_LIST) else None,
+        target_id if action in (GRANT, REVOKE, BAN, UNBAN, BAN_LIST) else None,
         fallback=nickname,
     )
     if not resolved_nickname and action == LOOKUP and result is not None:
         resolved_nickname = profile_nickname(lookup_profile(result, request.user_id if request else None))
+    ban_id = None
+    if action in ACCOUNT_MUTATION_ACTIONS and isinstance(data.get('ban'), dict):
+        raw_ban_id = data['ban'].get('ban_id')
+        if isinstance(raw_ban_id, str) and raw_ban_id.strip():
+            ban_id = clean_display(raw_ban_id, 64)
     return {
         'time': utc_now(),
         'phase': phase,
@@ -753,9 +1323,20 @@ def audit_record(
         'operator_nickname': clean_display(operator.nickname),
         'operator_card': clean_display(operator.card),
         'action': action,
-        'user_id': request.user_id if mutable else None,
+        'user_id': target_id,
         'nickname': resolved_nickname or None,
         'reason': request.reason if mutable else None,
+        'expires_at': (
+            request.expires_at
+            if request is not None and request.action == BAN and not request.permanent
+            else None
+        ),
+        'permanent': (
+            bool(request.permanent)
+            if request is not None and request.action == BAN
+            else None
+        ),
+        'ban_id': ban_id,
         'query': request.query if request is not None and request.query else None,
         'key': key,
         'ok': None if ok is None else bool(ok),

@@ -689,24 +689,43 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
 
 本地/联调可用临时状态文件、测试群号和测试 Grafana 地址，在管理面板启用「Grafana 告警通知」插件后重启机器人；在 Grafana 建一条临时测试告警规则或触发测试通知，观察日志 `[grafana_alert] 已发送` 和群内消息，恢复后再确认 `[resolved]`。生产上线前先用 `curl` 核对接口与只读权限，排障时查看 `[grafana_alert] 拉取告警失败` / `发送失败` 日志和状态文件即可（不要打印 token）。
 
-## 8.14 Ybbubble-Ops 测试人员名单
+## 8.14 Ybbubble-Ops 测试人员名单与账号封禁
 
 插件 `ybbubble_ops` 仅在 `QQBOT_OPS_ALLOWED_GROUP` 指定的单个群开放；配置与启用方式见 README「Ybbubble-Ops 运维插件」。仓库只保留占位/合成示例（如用户 ID `10000001`、昵称 `示例昵称`），真实群号与 runner 路径只在部署机本地 env。
+
+**权限**：`.ops dev ...` 保留原行为（允许群内成员可用）；`.ops ban` / `.ops unban` / `.ops ban list` 仅 `driver.config.superusers` 内的超级管理员可执行（由 `plugins/superusers` 按 `data/superusers.json` 热加载，面板「超级管理员」维护），普通群员收到明确拒绝且不暴露内部信息；非允许群/私聊保持静默；匿名消息与占位账号 `80000000` 一律拒绝。
 
 **输出与昵称显示**：
 
 - `.ops dev list`：runner 响应含 `dev_tester_profiles` 时按 `items` 每人一行显示 `YBB 昵称（用户 ID=10000001）`；昵称优先 `voice_name`，空则 `character_name`，再空显示 `（无昵称）`；某个 ID 缺 profile 时回退 `用户 ID=xxx`。旧 runner 无该字段时保持原格式 `测试人员名单（修订号 N）：10000001、10000002`。
 - `.ops dev add/remove <用户 ID> <原因>`：预览前调用只读 runner `lookup <用户 ID>` 查询昵称，预览显示 `用户 ID=10000001（昵称：示例昵称）`；lookup 失败、超时（15 秒）、忙或旧 runner 不支持时静默回退只显示用户 ID，不阻塞预览。
 - `.ops dev select <序号>`：预览沿用搜索结果里的候选 `nickname`，为空时回退 `character_name`，再空回退用户 ID。
-- `.ops dev confirm` 的成功/已被后续变更替代结果：优先使用响应中的 `target_profile` 与 `dev_tester_profiles` 显示 `昵称（用户 ID=10000001）`，否则回退预览时查到的昵称或用户 ID。审计日志在已知时额外记录目标 `nickname`。
+- `.ops dev confirm` / `.ops confirm` 的成功/已被后续变更替代结果：优先使用响应中的 `target_profile` 与 `dev_tester_profiles` 显示 `昵称（用户 ID=10000001）`，否则回退预览时查到的昵称或用户 ID。审计日志在已知时额外记录目标 `nickname`。
 
-**runner 契约扩展（向后兼容）**：`list` 响应可选 `dev_tester_profiles`（数组，顺序同 `items` 或按 `eims_user_id` 映射，元素 `{"eims_user_id", "voice_name", "character_name"}`）；`grant`/`revoke` 响应可选 `target_profile` 与 `dev_tester_profiles`；新增只读 `lookup <用户 ID>`（上游策略 CLI 为 `dev-lookup --user-id <id>`），返回昵称资料 `profile` 或同字段顶层对象。旧 runner 只返回既有字段时全部功能仍可用，仅昵称展示回退为 ID。
+**账号封禁命令（仅超级管理员 + 允许群）**：
+
+- `.ops ban <用户 ID> <原因> --days <1-3650>` 或 `.ops ban <用户 ID> <原因> --permanent`：`--days` 与 `--permanent` 必须显式二选一；原因必填，去首尾空白后 1–500 字符并拒绝控制字符。预览通过只读 `lookup` 显示目标昵称/ID（失败回退 ID）、原因、到期时间（同时标注 UTC 与本地时区）或永久；60 秒内由同一操作人发送 `.ops confirm` 确认后才执行，确认时复用预览确定的 `expires_at` 与同一幂等键（`new_key`）。
+- `.ops unban <用户 ID> <原因>`：同样预览 + `.ops confirm`；解封不会恢复已吊销的旧会话与票据。
+- `.ops ban list [用户 ID]`：只读直接执行，可按用户 ID 过滤；展示生效中/永久/到期/已解封状态、原因、操作者与时间，最多显示前 10 条并提示用用户 ID 过滤以控制输出长度。
+- 结果未知（runner 返回 `outcome=unknown` / `uncertain`、超时、非法输出）：待确认状态保留 600 秒，同一操作人再次 `.ops confirm` 会复用同一幂等键与原到期时间重试；明确拒绝（`outcome=rejected`，如账号不存在、已被封禁、无有效封禁、幂等键冲突）给出中文提示、不自动重试并清除 pending；成功后清除 pending。
+
+**runner 契约扩展（向后兼容）**：
+
+- 旧 dev 动作：`list` 响应可选 `dev_tester_profiles`；`grant`/`revoke` 可选 `target_profile` 与 `dev_tester_profiles`；只读 `lookup <用户 ID>` 调用策略 CLI `dev-lookup --user-id=<id>`。旧 runner 只返回既有字段时全部 dev 功能仍可用。
+- 新封禁动作（严格校验平台 `ybb-policy-v1` 响应，不复用旧 dev 名单快照校验器）：
+  - `ban <用户 ID> <到期时间 UTC ISO|-> <原因> <幂等键>` → 策略 CLI `account-ban --user-id=<id> --reason=<原因> (--expires-at=<ISO>|--permanent) --apply --key=<key>`；
+  - `unban <用户 ID> <原因> <幂等键>` → 策略 CLI `account-unban --user-id=<id> --reason=<原因> --apply --key=<key>`；
+  - `ban-list [用户 ID]` → 策略 CLI `account-ban-list [--user-id=<id>] --all --limit=20`；
+  - 新动作**不向策略 CLI 传 `--channel`**；runner 校验 `protocol/action/outcome`、`operation_id`、`idempotent_replay`、`ban` 关键字段、`items/total/active_only` 与 `target_profile`（展示可选），只透传白名单字段；`outcome=rejected` 标记 `uncertain=false`，`outcome=unknown`/超时/异常标记 `uncertain=true`（ban-list 只读不标记重试）。
+- **部署同步**：部署机 `/opt/qqbot/local/ybbubble_ops_runner.py` 必须替换为仓库 `local-sync/ybbubble_ops_runner.py` 的新版本，且 `/opt/qqbot/local/ybbubble_ops_policy/` 下的 `client-version-policy.py` 需由运维从平台仓库同步到支持 `account-ban` / `account-unban` / `account-ban-list` 的版本（后端侧先用 `YBB_ACCOUNT_BAN_OPERATOR_IDS` 配置允许的 operator）。替换前备份旧 runner；不新增 `QQBOT_OPS_*` 环境变量，沿用现有 `QQBOT_OPS_ALLOWED_GROUP` / `QQBOT_OPS_RUNNER` / `QQBOT_OPS_PYTHON` 与 `local/bot.env`。
+
+**审计**：封禁/解封在调用 runner 前写入 `intent`（写失败拒绝执行），随后写 `result`；除既有字段外记录 `expires_at` / `permanent`、`ban_id`，`result` 摘要含 `outcome`、`idempotent_replay`、`operation_id`、`ban_id`、`error_code`、`revoked_sessions`、`revoked_tickets`（封禁列表含 `total`/`active_only`）。日志与群回复不暴露 token 或 SSH 细节，runner 原始 stderr 只进本地日志。
 
 **本地测试**：
 
 ```bash
 cd nonebot
-python -m pytest tests/test_ybbubble_ops_logic.py tests/test_ybbubble_ops_plugin.py -q
+python -m pytest tests/test_ybbubble_ops_logic.py tests/test_ybbubble_ops_plugin.py tests/test_ybbubble_ops_runner.py -q
 ```
 
 ## 9. 上线前检查

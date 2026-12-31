@@ -1,0 +1,756 @@
+#!/usr/bin/env python3
+"""本地受信任 runner（不进入仓库）：把通用 list/search/lookup/grant/revoke 与
+账号封禁 ban/unban/ban-list 调用转换为内部策略 CLI。
+
+内部配置从同目录 ybbubble_ops_internal.env 或进程环境读取：
+  OPS_POLICY_SCRIPT=内部策略 CLI 绝对路径
+  OPS_SSH_HOST=受限 SSH 配置别名
+  OPS_SSH_IDENTITY=可选，SSH 私钥路径
+  OPS_PYTHON=可选，运行策略 CLI 的解释器，默认 sys.executable
+
+兼容性：
+- list/show 透传服务端可选返回的 dev_tester_profiles；grant/revoke 额外透传
+  dev_tester_profiles 与 target_profile；服务端未返回这些字段时保持旧输出。
+- lookup <user_id> 调用策略 CLI 的 dev-lookup --user-id=<id>，输出
+  {"ok": true, "profile": {eims_user_id, voice_name, character_name}}；
+  旧服务端/旧 CLI 不支持时返回 {"ok": false, ...}，由调用方回退显示用户 ID。
+- ban <user_id> <expires_at|-> <reason> <key> 调用 account-ban；unban 调用
+  account-unban；ban-list [user_id] 调用 account-ban-list --all --limit=20。
+  新动作不向 CLI 传 --channel，严格校验 ybb-policy-v1 的 protocol/action/
+  outcome 与关键字段；rejected 不重试（uncertain=false），unknown/超时/异常
+  对变更动作标记 uncertain=true 以保留原幂等键重试。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+PROTOCOL = 'ybb-policy-v1'
+MAX_USER_ID = 2_147_483_647
+MAX_VOICE_NAME = 192
+MAX_CHARACTER_NAME = 128
+MAX_DEV_REASON = 200
+MAX_BAN_REASON = 500
+BAN_LIST_LIMIT = 20
+KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
+_ISO_UTC_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
+RETRY_HINT = '如需重试，请复用原幂等键'
+BAN_LIST_ACTIONS = ('ban', 'unban', 'ban-list')
+ERROR_CODE_MESSAGES = {
+    'VALIDATION_ERROR': '请求参数无效',
+    'FORBIDDEN': '无权执行该封禁操作',
+    'ACCOUNT_NOT_FOUND': '目标账号不存在',
+    'ACCOUNT_ALREADY_BANNED': '账号当前已被封禁',
+    'ACCOUNT_BAN_NOT_FOUND': '未找到有效的封禁记录',
+    'IDEMPOTENCY_KEY_CONFLICT': '幂等键与已有操作冲突',
+}
+
+
+def _env_file() -> dict[str, str]:
+    values: dict[str, str] = {}
+    path = Path(__file__).with_name('ybbubble_ops_internal.env')
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return values
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def _setting(name: str, default: str = '') -> str:
+    return (os.environ.get(name) or _env_file().get(name) or default).strip()
+
+
+def _emit(data: dict) -> None:
+    print(json.dumps(data, ensure_ascii=False))
+
+
+def _fail(error: str, *, uncertain: bool = False) -> None:
+    _emit({'ok': False, 'error': error, 'uncertain': uncertain})
+
+
+def _error_from_stderr(stderr: str, returncode: int) -> str:
+    for line in reversed([ln.strip() for ln in stderr.splitlines() if ln.strip()]):
+        if line.startswith('操作未完成：'):
+            return line.removeprefix('操作未完成：').strip() or '运维命令执行失败'
+    return f'运维命令执行失败（退出码 {returncode}）'
+
+
+def _gate(data: dict) -> dict:
+    result = {}
+    if isinstance(data.get('client_gate_enabled'), bool):
+        result['gate_enabled'] = data['client_gate_enabled']
+    return result
+
+
+def _clean_display(value: object, limit: int) -> str:
+    return _CONTROL_RE.sub(' ', str(value or '')).strip()[:limit]
+
+
+def _valid_profile(item: object) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    uid = item.get('eims_user_id')
+    if uid is None:
+        uid = item.get('user_id')
+    if type(uid) is not int or not 1 <= uid <= MAX_USER_ID:
+        return None
+    voice_name = item.get('voice_name')
+    if voice_name is None:
+        voice_name = item.get('nickname')
+    character_name = item.get('character_name')
+    if not isinstance(voice_name, str):
+        voice_name = ''
+    if not isinstance(character_name, str):
+        character_name = ''
+    return {
+        'eims_user_id': uid,
+        'voice_name': _clean_display(voice_name, MAX_VOICE_NAME),
+        'character_name': _clean_display(character_name, MAX_CHARACTER_NAME),
+    }
+
+
+def _valid_profiles(value: object) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    profiles = []
+    seen = set()
+    for item in value:
+        profile = _valid_profile(item)
+        if profile is None or profile['eims_user_id'] in seen:
+            continue
+        seen.add(profile['eims_user_id'])
+        profiles.append(profile)
+    return profiles
+
+
+def _profiles_field(data: object) -> tuple[bool, list[dict] | None]:
+    """返回 (是否合法, 规范化 profiles)；旧服务端缺失/null/非数组时回退旧行为。"""
+    if not isinstance(data, dict) or 'dev_tester_profiles' not in data:
+        return True, None
+    raw = data.get('dev_tester_profiles')
+    if raw is None:
+        return True, None
+    if not isinstance(raw, list):
+        return True, None
+    return True, _valid_profiles(raw)
+
+
+def _valid_snapshot(data: object) -> tuple[list[int], int] | None:
+    if not isinstance(data, dict) or data.get('protocol') != PROTOCOL or data.get('channel') != 'dev':
+        return None
+    items = data.get('dev_testers')
+    revision = data.get('dev_revision')
+    if (
+        type(revision) is not int or revision < 0
+        or not isinstance(items, list)
+        or not all(type(uid) is int and 1 <= uid <= MAX_USER_ID for uid in items)
+        or items != sorted(set(items))
+    ):
+        return None
+    return items, revision
+
+
+def _valid_candidate(item: object) -> bool:
+    if not isinstance(item, dict):
+        return False
+    uid = item.get('eims_user_id')
+    voice_name = item.get('voice_name')
+    character_name = item.get('character_name')
+    return (
+        type(uid) is int and 1 <= uid <= MAX_USER_ID
+        and isinstance(voice_name, str) and len(voice_name) <= 192
+        and isinstance(character_name, str) and len(character_name) <= 128
+        and type(item.get('eligible')) is bool
+        and type(item.get('already_tester')) is bool
+    )
+
+
+def _lookup_profile(data: object, user_id: int) -> dict | None:
+    if (
+        not isinstance(data, dict)
+        or data.get('protocol') != PROTOCOL
+        or data.get('channel') != 'dev'
+        or data.get('action') != 'dev-lookup'
+    ):
+        return None
+    source = data.get('profile') if isinstance(data.get('profile'), dict) else data
+    profile = _valid_profile(source)
+    if profile is None or profile['eims_user_id'] != user_id:
+        return None
+    return profile
+
+
+def _search_items(data: object, query: str) -> dict | None:
+    if (
+        not isinstance(data, dict)
+        or data.get('protocol') != PROTOCOL
+        or data.get('channel') != 'dev'
+        or data.get('query') != query
+    ):
+        return None
+    candidates = data.get('candidates')
+    total = data.get('total')
+    truncated = data.get('truncated')
+    if (
+        not isinstance(candidates, list)
+        or len(candidates) > 20
+        or not all(_valid_candidate(item) for item in candidates)
+        or len({item['eims_user_id'] for item in candidates}) != len(candidates)
+        or type(total) is not int or total < len(candidates)
+        or type(truncated) is not bool or truncated != (total > len(candidates))
+    ):
+        return None
+    return {
+        'ok': True,
+        'items': [
+            {
+                'user_id': item['eims_user_id'],
+                'nickname': item['voice_name'],
+                'character_name': item['character_name'],
+                'eligible': item['eligible'],
+                'already_tester': item['already_tester'],
+            }
+            for item in candidates
+        ],
+        'total': total,
+        'truncated': truncated,
+        **_gate(data),
+    }
+
+
+def _sanitize_operator_ref(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    typ = value.get('type')
+    ident = value.get('id')
+    tier = value.get('tier')
+    if not (
+        isinstance(typ, str) and 0 < len(typ) <= 16 and not _CONTROL_RE.search(typ)
+        and isinstance(ident, str) and 0 < len(ident) <= 128 and not _CONTROL_RE.search(ident)
+        and (
+            tier is None
+            or (isinstance(tier, str) and len(tier) <= 16 and not _CONTROL_RE.search(tier))
+        )
+    ):
+        return None
+    return {'type': typ, 'id': ident, 'tier': tier}
+
+
+def _valid_ban_record(item: object, user_id: int | None = None) -> dict | None:
+    if not isinstance(item, dict):
+        return None
+    ban_id = item.get('ban_id')
+    uid = item.get('eims_user_id')
+    reason = item.get('reason')
+    created_at = item.get('created_at')
+    expires_at = item.get('expires_at')
+    lifted_at = item.get('lifted_at')
+    if not (
+        isinstance(ban_id, str)
+        and 0 < len(ban_id) <= 64
+        and ban_id.strip() == ban_id
+        and not _CONTROL_RE.search(ban_id)
+        and type(uid) is int and 1 <= uid <= MAX_USER_ID
+        and (user_id is None or uid == user_id)
+        and isinstance(reason, str)
+        and 1 <= len(reason) <= MAX_BAN_REASON
+        and bool(reason.strip())
+        and not _CONTROL_RE.search(reason)
+        and type(created_at) is int and created_at >= 0
+        and (expires_at is None or (type(expires_at) is int and expires_at > created_at))
+        and (lifted_at is None or (type(lifted_at) is int and lifted_at >= created_at))
+    ):
+        return None
+    cleaned = {
+        'ban_id': ban_id,
+        'eims_user_id': uid,
+        'reason': reason,
+        'created_at': created_at,
+        'expires_at': expires_at,
+        'lifted_at': lifted_at,
+    }
+    for field in ('created_by', 'lifted_by'):
+        if item.get(field) is not None:
+            ref = _sanitize_operator_ref(item[field])
+            if ref is None:
+                return None
+            cleaned[field] = ref
+    lift_reason = item.get('lift_reason')
+    if lift_reason is not None:
+        if not (
+            isinstance(lift_reason, str)
+            and len(lift_reason) <= MAX_BAN_REASON
+            and not _CONTROL_RE.search(lift_reason)
+        ):
+            return None
+        cleaned['lift_reason'] = lift_reason
+    return cleaned
+
+
+def _sanitize_target_profile(data: object, user_id: int | None) -> dict | None:
+    if not isinstance(data, dict):
+        return None
+    profile = _valid_profile(data.get('target_profile'))
+    if profile is None:
+        return None
+    if user_id is not None and profile['eims_user_id'] != user_id:
+        return None
+    return profile
+
+
+def _account_success(action: str, data: dict, user_id: int | None) -> dict | None:
+    if data.get('protocol') != PROTOCOL:
+        return None
+    if action == 'ban-list':
+        if data.get('action') != 'account-ban-list' or data.get('outcome') != 'ok':
+            return None
+        raw_items = data.get('items')
+        total = data.get('total')
+        active_only = data.get('active_only')
+        if not (
+            isinstance(raw_items, list)
+            and len(raw_items) <= 200
+            and type(total) is int and total >= len(raw_items)
+            and type(active_only) is bool
+        ):
+            return None
+        items = []
+        seen = set()
+        for raw in raw_items:
+            item = _valid_ban_record(raw, user_id)
+            if item is None or item['ban_id'] in seen:
+                return None
+            seen.add(item['ban_id'])
+            if isinstance(raw, dict) and raw.get('target_profile') is not None:
+                profile = _valid_profile(raw.get('target_profile'))
+                if profile is not None and profile['eims_user_id'] == item['eims_user_id']:
+                    item['target_profile'] = profile
+            items.append(item)
+        result = {
+            'ok': True,
+            'protocol': PROTOCOL,
+            'action': 'account-ban-list',
+            'outcome': 'ok',
+            'items': items,
+            'total': total,
+            'active_only': active_only,
+        }
+        profile = _sanitize_target_profile(data, user_id)
+        if profile is not None:
+            result['target_profile'] = profile
+        return result
+    expected_action = 'account-ban' if action == 'ban' else 'account-unban'
+    if data.get('action') != expected_action or data.get('outcome') != 'applied':
+        return None
+    operation_id = data.get('operation_id')
+    if not (
+        type(data.get('idempotent_replay')) is bool
+        and isinstance(operation_id, str)
+        and 0 < len(operation_id) <= 128
+        and bool(operation_id.strip())
+        and not _CONTROL_RE.search(operation_id)
+    ):
+        return None
+    ban = _valid_ban_record(data.get('ban'), user_id)
+    if ban is None:
+        return None
+    if action == 'unban' and ban.get('lifted_at') is None:
+        return None
+    result = {
+        'ok': True,
+        'protocol': PROTOCOL,
+        'action': expected_action,
+        'outcome': 'applied',
+        'idempotent_replay': data['idempotent_replay'],
+        'operation_id': operation_id,
+        'ban': ban,
+    }
+    for field in ('revoked_sessions', 'revoked_tickets'):
+        if field in data:
+            if type(data[field]) is not int or data[field] < 0:
+                return None
+            result[field] = data[field]
+        elif action == 'ban':
+            return None
+    profile = _sanitize_target_profile(data, user_id)
+    if profile is not None:
+        result['target_profile'] = profile
+    return result
+
+
+def _clean_account_error(value: object, code: object) -> str:
+    if isinstance(value, str):
+        text = _CONTROL_RE.sub(' ', value).strip()
+        if text:
+            return text[:500]
+    if isinstance(code, str):
+        return ERROR_CODE_MESSAGES.get(code, '操作被拒绝')
+    return '操作被拒绝'
+
+
+def _handle_account_result(
+    action: str, user_id: int | None, data: object, returncode: int, stderr: str
+) -> dict:
+    mutation = action in ('ban', 'unban')
+    expected_action = {
+        'ban': 'account-ban',
+        'unban': 'account-unban',
+        'ban-list': 'account-ban-list',
+    }[action]
+    if (
+        isinstance(data, dict)
+        and data.get('protocol') == PROTOCOL
+        and data.get('action') == expected_action
+    ):
+        outcome = data.get('outcome')
+        if outcome == 'rejected':
+            result = {
+                'ok': False,
+                'outcome': 'rejected',
+                'error': _clean_account_error(data.get('error'), data.get('error_code')),
+                'uncertain': False,
+            }
+            code = data.get('error_code')
+            if isinstance(code, str) and re.fullmatch(r'[A-Z_]{1,64}', code):
+                result['error_code'] = code
+            return result
+        if outcome == 'unknown':
+            error = data.get('error')
+            text = _CONTROL_RE.sub(' ', error).strip() if isinstance(error, str) else ''
+            return {
+                'ok': False,
+                'outcome': 'unknown',
+                'error': text[:500] or '结果未知，请稍后使用同一操作键重试。',
+                'uncertain': mutation,
+            }
+        success_outcome = 'ok' if action == 'ban-list' else 'applied'
+        if outcome == success_outcome:
+            result = _account_success(action, data, user_id)
+            if result is not None and returncode == 0:
+                return result
+            return {
+                'ok': False,
+                'outcome': 'unknown' if mutation else 'malformed',
+                'error': '内部策略响应格式无效',
+                'uncertain': mutation,
+            }
+    return {
+        'ok': False,
+        'error': _error_from_stderr(stderr, returncode),
+        'uncertain': mutation,
+    }
+
+
+def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *, query: str = '', expires_at: str = '') -> dict:
+    script = _setting('OPS_POLICY_SCRIPT')
+    ssh_host = _setting('OPS_SSH_HOST')
+    identity = _setting('OPS_SSH_IDENTITY')
+    python = _setting('OPS_PYTHON') or sys.executable
+    if not script or not Path(script).is_absolute() or not Path(script).is_file():
+        return {'ok': False, 'error': '内部策略脚本未配置或不可用', 'uncertain': False}
+    if not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*', ssh_host):
+        return {'ok': False, 'error': '内部 SSH 别名未配置或无效', 'uncertain': False}
+    if action in BAN_LIST_ACTIONS:
+        argv = [python, '-I', script, '--ssh', ssh_host]
+        if identity:
+            argv.extend(('-i', identity))
+        if action == 'ban':
+            argv.extend((
+                'account-ban',
+                f'--user-id={user_id}',
+                f'--reason={reason}',
+                '--permanent' if expires_at == '-' else f'--expires-at={expires_at}',
+                '--apply',
+                f'--key={key}',
+            ))
+        elif action == 'unban':
+            argv.extend((
+                'account-unban',
+                f'--user-id={user_id}',
+                f'--reason={reason}',
+                '--apply',
+                f'--key={key}',
+            ))
+        else:
+            argv.append('account-ban-list')
+            if user_id is not None:
+                argv.append(f'--user-id={user_id}')
+            argv.extend(('--all', f'--limit={BAN_LIST_LIMIT}'))
+    else:
+        argv = [python, '-I', script, '--ssh', ssh_host, '--channel', 'dev']
+        if identity:
+            argv.extend(('-i', identity))
+        if action == 'list':
+            argv.append('show')
+        elif action == 'search':
+            argv.extend(('dev-search', f'--query={query}'))
+        elif action == 'lookup':
+            argv.extend(('dev-lookup', f'--user-id={user_id}'))
+        else:
+            cli_action = 'dev-grant' if action == 'grant' else 'dev-revoke'
+            argv.extend((
+                cli_action,
+                f'--user-id={user_id}',
+                f'--reason={reason}',
+                '--apply',
+                f'--key={key}',
+            ))
+    try:
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=120,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        if action == 'lookup':
+            return {'ok': False, 'error': '查询测试账号昵称超时', 'uncertain': False}
+        if action in ('ban', 'unban'):
+            return {
+                'ok': False,
+                'outcome': 'unknown',
+                'error': '请求超时或结果未知，请先用 .ops ban list 核对封禁状态。',
+                'uncertain': True,
+            }
+        if action == 'ban-list':
+            return {'ok': False, 'error': '查询封禁列表超时', 'uncertain': False}
+        return {
+            'ok': False,
+            'error': '请求超时或结果未知，请先用 .ops dev list 确认当前名单。',
+            'uncertain': action != 'list',
+        }
+    except OSError:
+        return {'ok': False, 'error': '无法启动内部策略脚本', 'uncertain': False}
+    data = None
+    raw = (proc.stdout or '').strip()
+    if raw:
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+    if action in BAN_LIST_ACTIONS:
+        return _handle_account_result(
+            action, user_id, data, proc.returncode, proc.stderr or ''
+        )
+    uncertain = action != 'list' and RETRY_HINT in (proc.stderr or '')
+    if action == 'list':
+        snapshot = _valid_snapshot(data)
+        if proc.returncode == 0 and snapshot is not None:
+            items, revision = snapshot
+            result = {'ok': True, 'items': items, 'revision': revision, **_gate(data)}
+            _, profiles = _profiles_field(data)
+            if profiles is not None:
+                result['dev_tester_profiles'] = profiles
+            return result
+        return {
+            'ok': False,
+            'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+            'uncertain': False,
+        }
+    if action == 'search':
+        found = _search_items(data, query) if proc.returncode == 0 else None
+        if found is not None:
+            return found
+        return {
+            'ok': False,
+            'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+            'uncertain': False,
+        }
+    if action == 'lookup':
+        profile = _lookup_profile(data, user_id) if proc.returncode == 0 else None
+        if profile is not None:
+            return {'ok': True, 'profile': profile}
+        return {
+            'ok': False,
+            'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+            'uncertain': False,
+        }
+    snapshot = _valid_snapshot(data)
+    _, profiles = _profiles_field(data)
+    target_raw = data.get('target_profile') if isinstance(data, dict) else None
+    target_profile = _valid_profile(target_raw) if target_raw is not None else None
+    if snapshot is not None and (
+        proc.returncode == 0 or (proc.returncode == 1 and data.get('superseded') is True)
+    ) and (
+        isinstance(data.get('operation_id'), str) and data['operation_id'].strip()
+        and type(data.get('superseded')) is bool
+        and all(
+            type(data.get(field)) is int and data[field] >= 0
+            for field in ('written_revision', 'revoked_sessions', 'revoked_tickets')
+        )
+    ):
+        items, revision = snapshot
+        result = {
+            'ok': True,
+            'items': items,
+            'revision': revision,
+            'written_revision': data['written_revision'],
+            'superseded': data['superseded'],
+            'operation_id': data['operation_id'],
+            'revoked_sessions': data['revoked_sessions'],
+            'revoked_tickets': data['revoked_tickets'],
+            **_gate(data),
+        }
+        if profiles is not None:
+            result['dev_tester_profiles'] = profiles
+        if target_profile is not None:
+            result['target_profile'] = target_profile
+        return result
+    return {
+        'ok': False,
+        'error': _error_from_stderr(proc.stderr or '', proc.returncode),
+        'uncertain': uncertain,
+    }
+
+
+def _parse_user_id_text(text: str) -> int | None:
+    if not re.fullmatch(r'[1-9][0-9]{0,9}', text or ''):
+        return None
+    user_id = int(text)
+    return user_id if 1 <= user_id <= MAX_USER_ID else None
+
+
+def _valid_reason(reason: str, limit: int) -> str | None:
+    reason = (reason or '').strip()
+    if not 1 <= len(reason) <= limit or _CONTROL_RE.search(reason):
+        return None
+    return reason
+
+
+def _valid_expires_at(value: str) -> bool:
+    if value == '-':
+        return True
+    if not _ISO_UTC_RE.fullmatch(value or ''):
+        return False
+    try:
+        datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ')
+    except ValueError:
+        return False
+    return True
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 1 or argv[0] not in (
+        'list', 'search', 'lookup', 'grant', 'revoke', 'ban', 'unban', 'ban-list',
+    ):
+        _fail('runner 参数无效')
+        return 0
+    action = argv[0]
+    if action == 'list':
+        if len(argv) != 1:
+            _fail('runner 参数无效')
+            return 0
+        _emit(_call_cli('list', None, '', None))
+        return 0
+    if action == 'search':
+        if len(argv) != 2:
+            _fail('runner 参数无效')
+            return 0
+        query = argv[1].strip()
+        if (
+            not 1 <= len(query) <= 64
+            or _CONTROL_RE.search(query)
+        ):
+            _fail('昵称关键字无效')
+            return 0
+        _emit(_call_cli('search', None, '', None, query=query))
+        return 0
+    if action == 'lookup':
+        if len(argv) != 2:
+            _fail('runner 参数无效')
+            return 0
+        user_id = _parse_user_id_text(argv[1])
+        if user_id is None:
+            _fail('用户 ID 无效')
+            return 0
+        _emit(_call_cli('lookup', user_id, '', None))
+        return 0
+    if action == 'ban-list':
+        if len(argv) not in (1, 2):
+            _fail('runner 参数无效')
+            return 0
+        user_id = None
+        if len(argv) == 2:
+            user_id = _parse_user_id_text(argv[1])
+            if user_id is None:
+                _fail('用户 ID 无效')
+                return 0
+        _emit(_call_cli('ban-list', user_id, '', None))
+        return 0
+    if action == 'ban':
+        if len(argv) != 5:
+            _fail('runner 参数无效')
+            return 0
+        user_id = _parse_user_id_text(argv[1])
+        if user_id is None:
+            _fail('用户 ID 无效')
+            return 0
+        expires_at = argv[2]
+        if not _valid_expires_at(expires_at):
+            _fail('到期时间无效')
+            return 0
+        reason = _valid_reason(argv[3], MAX_BAN_REASON)
+        if reason is None:
+            _fail('原因无效')
+            return 0
+        key = argv[4]
+        if not KEY_RE.fullmatch(key):
+            _fail('幂等键无效')
+            return 0
+        _emit(_call_cli('ban', user_id, reason, key, expires_at=expires_at))
+        return 0
+    if action == 'unban':
+        if len(argv) != 4:
+            _fail('runner 参数无效')
+            return 0
+        user_id = _parse_user_id_text(argv[1])
+        if user_id is None:
+            _fail('用户 ID 无效')
+            return 0
+        reason = _valid_reason(argv[2], MAX_BAN_REASON)
+        if reason is None:
+            _fail('原因无效')
+            return 0
+        key = argv[3]
+        if not KEY_RE.fullmatch(key):
+            _fail('幂等键无效')
+            return 0
+        _emit(_call_cli('unban', user_id, reason, key))
+        return 0
+    if len(argv) != 4:
+        _fail('runner 参数无效')
+        return 0
+    user_id = _parse_user_id_text(argv[1])
+    if user_id is None:
+        _fail('用户 ID 无效')
+        return 0
+    reason = _valid_reason(argv[2], MAX_DEV_REASON)
+    if reason is None:
+        _fail('原因无效')
+        return 0
+    key = argv[3]
+    if not KEY_RE.fullmatch(key):
+        _fail('幂等键无效')
+        return 0
+    _emit(_call_cli(action, user_id, reason, key))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))
