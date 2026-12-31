@@ -1576,11 +1576,12 @@ def test_redact_sensitive_and_sanitize_log_text():
     raw = (
         'token=SECRET123 --ssh my-internal-host -i /secret/key '
         'ssh deploy@prod.example https://internal.example/path 10.0.0.5 '
+        '/opt/qqbot/local/secret.key '
         + 'x' * 500
     )
     redacted = logic.redact_sensitive(raw)
     for secret in ('SECRET123', 'my-internal-host', '/secret/key', 'deploy@prod.example',
-                   'internal.example', '10.0.0.5'):
+                   'internal.example', '10.0.0.5', '/opt/qqbot/local/secret.key'):
         assert secret not in redacted, secret
     cleaned = logic.sanitize_log_text(raw, limit=80)
     assert len(cleaned) <= 81

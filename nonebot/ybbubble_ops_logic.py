@@ -128,6 +128,8 @@ _REDACTIONS = (
     (re.compile(r'https?://\S+'), '[url]'),
     (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), '[ip]'),
     (re.compile(r'\b[\w.+-]+@[\w.-]+\b'), '[host]'),
+    (re.compile(r'(?<![\w:])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+'), '[path]'),
+    (re.compile(r'(?i)\b[A-Za-z]:\\[^\s]+'), '[path]'),
     (re.compile(r'\b[A-Za-z0-9/_+=.-]{32,}\b'), '[redacted]'),
 )
 _TOKEN_RE = re.compile(r'\S+')

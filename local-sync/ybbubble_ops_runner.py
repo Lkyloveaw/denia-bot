@@ -54,6 +54,8 @@ _REDACTIONS = (
     (re.compile(r'https?://\S+'), '[url]'),
     (re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b'), '[ip]'),
     (re.compile(r'\b[\w.+-]+@[\w.-]+\b'), '[host]'),
+    (re.compile(r'(?<![\w:])/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+'), '[path]'),
+    (re.compile(r'(?i)\b[A-Za-z]:\\[^\s]+'), '[path]'),
     (re.compile(r'\b[A-Za-z0-9/_+=.-]{32,}\b'), '[redacted]'),
 )
 ERROR_CODE_MESSAGES = {
@@ -487,6 +489,18 @@ def _handle_account_result(
     }
 
 
+def _dev_error_from_stderr(stderr: str) -> str | None:
+    """dev 动作保留策略 CLI 的业务提示（操作未完成：<原因>），返回前脱敏截断。"""
+    for line in reversed([ln.strip() for ln in (stderr or '').splitlines() if ln.strip()]):
+        if line.startswith('操作未完成：'):
+            reason = line.removeprefix('操作未完成：').strip()
+            cleaned = _redact_sensitive(reason).strip()
+            if cleaned:
+                return cleaned[:500]
+            return None
+    return None
+
+
 def _extract_json_object(*texts: str) -> dict | None:
     for text in texts:
         raw = (text or '').strip()
@@ -606,7 +620,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             return result
         return {
             'ok': False,
-            'error': GENERIC_OPERATION_ERROR,
+            'error': _dev_error_from_stderr(proc.stderr or '') or GENERIC_OPERATION_ERROR,
             'uncertain': False,
         }
     if action == 'search':
@@ -615,7 +629,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             return found
         return {
             'ok': False,
-            'error': GENERIC_OPERATION_ERROR,
+            'error': _dev_error_from_stderr(proc.stderr or '') or GENERIC_OPERATION_ERROR,
             'uncertain': False,
         }
     if action == 'lookup':
@@ -624,7 +638,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             return {'ok': True, 'profile': profile}
         return {
             'ok': False,
-            'error': GENERIC_OPERATION_ERROR,
+            'error': _dev_error_from_stderr(proc.stderr or '') or GENERIC_OPERATION_ERROR,
             'uncertain': False,
         }
     snapshot = _valid_snapshot(data)
@@ -660,7 +674,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
         return result
     return {
         'ok': False,
-        'error': GENERIC_OPERATION_ERROR,
+        'error': _dev_error_from_stderr(proc.stderr or '') or GENERIC_OPERATION_ERROR,
         'uncertain': uncertain,
     }
 

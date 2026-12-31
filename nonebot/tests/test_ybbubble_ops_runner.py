@@ -469,3 +469,58 @@ def test_runner_keeps_legacy_dev_commands(policy):
         '--apply',
         '--key=qqbot-grant-1',
     ]
+
+
+def test_runner_dev_cli_failure_keeps_redacted_business_reason(policy):
+    cases = (
+        (['list'], '名单已变化'),
+        (['search', '三坑'], '搜索服务拒绝'),
+        (['lookup', '123'], '账号查询失败'),
+        (['grant', '123', '联调', 'qqbot-grant-1'], '幂等键冲突'),
+        (['revoke', '123', '联调', 'qqbot-revoke-1'], '服务器拒绝'),
+    )
+    for args, reason in cases:
+        out = policy.call(
+            args,
+            response='',
+            stderr=(
+                f'Traceback ignored\n操作未完成：{reason} --ssh internal-host '
+                'token=SECRET123 /opt/qqbot/local/secret.key '
+                'https://internal.example/path root@prod 10.0.0.8'
+            ),
+            rc=1,
+        )
+        assert out['ok'] is False
+        assert out['error'].startswith(reason)
+        for secret in (
+            'internal-host', 'SECRET123', '/opt/qqbot/local/secret.key',
+            'internal.example', 'root@prod', '10.0.0.8', 'Traceback',
+        ):
+            assert secret not in out['error'], (args, secret, out['error'])
+    # 没有“操作未完成：”业务原因时回退通用中文错误，原始 stderr 不外泄。
+    out = policy.call(
+        ['grant', '123', '联调', 'qqbot-grant-1'],
+        response='',
+        stderr='Traceback: --ssh internal-host token=SECRET123',
+        rc=1,
+    )
+    assert out['ok'] is False and out['error'] == runner.GENERIC_OPERATION_ERROR
+    assert out['uncertain'] is False
+    # dev 变更的 stderr 重试提示仍能标记 uncertain。
+    out = policy.call(
+        ['grant', '123', '联调', 'qqbot-grant-1'],
+        response='',
+        stderr='操作未完成：幂等键冲突\n如需重试，请复用原幂等键',
+        rc=1,
+    )
+    assert out['error'] == '幂等键冲突' and out['uncertain'] is True
+    # account 动作仍保持通用中文错误，不直接透传 stderr 业务行。
+    out = policy.call(
+        ['ban', '123', BAN_EXPIRES_ISO, '刷屏', 'qqbot-ban-1'],
+        response='',
+        stderr='操作未完成：账号不存在 --ssh internal-host token=SECRET123',
+        rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+    assert out['error'] == runner.GENERIC_UNKNOWN_ERROR
+    assert '账号不存在' not in out['error']
