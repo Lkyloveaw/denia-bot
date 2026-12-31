@@ -1780,6 +1780,7 @@ def test_usage_text_is_grouped_multiline_plain_text():
     assert lines[0] == 'Ybbubble 运维命令（仅限指定群）'
     assert '测试名单（群成员可用）：' in lines
     assert '账号封禁（群成员可用）：' in lines
+    assert 'IP 封禁（群成员可用）：' in lines
     assert '确认：' in lines
     for command in (
         '.ops dev list',
@@ -1793,13 +1794,18 @@ def test_usage_text_is_grouped_multiline_plain_text():
         '.ops unban <用户 ID|昵称> <原因>',
         '.ops unban select <序号>',
         '.ops ban list [用户 ID]',
+        '.ops ipban <IP|CIDR> <原因> --hours <1-8760>',
+        '.ops ipban <IP|CIDR> <原因> --days <1-3650>',
+        '.ops ipban <IP|CIDR> <原因> --permanent',
+        '.ops ipunban <IP|CIDR> <原因>',
+        '.ops ipban list [IP|CIDR]',
         '.ops confirm',
     ):
         assert command in usage, command
-    assert usage.count('群成员可用') >= 2
+    assert usage.count('群成员可用') >= 3
     assert '仅超级管理员' not in usage and '仅超管' not in usage
+    assert 'IPv4 最宽 /24' in usage and 'IPv6 最宽 /64' in usage
     assert '60 秒内' in usage and '600 秒内' in usage and '二次确认' in usage
-    # 纯文本群消息：不用 markdown、不把命令挤成一行管道符拼接。
     assert ' | ' not in usage
     assert '**' not in usage and '`' not in usage
     assert [line for line in lines if line.startswith('  .ops ')] == [
@@ -1813,6 +1819,11 @@ def test_usage_text_is_grouped_multiline_plain_text():
         '  .ops unban <用户 ID|昵称> <原因>',
         '  .ops unban select <序号> — 选择解封昵称搜索候选（.ops select <序号> 亦可）',
         '  .ops ban list [用户 ID]',
+        '  .ops ipban <IP|CIDR> <原因> --hours <1-8760>',
+        '  .ops ipban <IP|CIDR> <原因> --days <1-3650>',
+        '  .ops ipban <IP|CIDR> <原因> --permanent',
+        '  .ops ipunban <IP|CIDR> <原因>',
+        '  .ops ipban list [IP|CIDR]',
         '  .ops confirm — 确认待处理操作（60 秒内，仅本人）',
         '  .ops dev confirm — 同上（兼容旧写法）',
     ]
@@ -1870,3 +1881,848 @@ def test_make_ban_request_and_ban_search_formatting():
     assert unban_selection.action == logic.UNBAN
     assert 'ops ban' in logic.SELECTION_EXPIRED_TEXT
     assert 'ops unban' in logic.SELECTION_EXPIRED_TEXT
+
+
+# ---------------------------------------------------------------------------
+# CrowdSec IP 封禁（.ops ipban / ipunban / ipban list）纯逻辑测试
+# ---------------------------------------------------------------------------
+
+IPBAN_DATA = {
+    'ok': True,
+    'protocol': 'ybb-ip-ban-v1',
+    'action': 'ip-ban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-ipban-1',
+    'entry': {
+        'ban_id': 'ipban-uuid-1',
+        'target': '203.0.113.0/24',
+        'family': 'ipv4',
+        'scope': 'cidr',
+        'prefixlen': 24,
+        'mode': 'temporary',
+        'reason': '端口扫描',
+        'created_at': FIXED_TS,
+        'expires_at': FIXED_TS + 24 * 3600,
+        'lifted_at': None,
+        'managed_by': 'qqbot',
+        'source': 'qqbot',
+        'created_by': {'type': 'ssh', 'id': '1001'},
+        'requested_by': 'qq-123456',
+    },
+}
+
+IPUNBAN_DATA = {
+    'ok': True,
+    'protocol': 'ybb-ip-ban-v1',
+    'action': 'ip-unban',
+    'outcome': 'applied',
+    'idempotent_replay': False,
+    'operation_id': 'op-ipunban-1',
+    'entry': {
+        **IPBAN_DATA['entry'],
+        'ban_id': 'ipban-uuid-2',
+        'lifted_at': FIXED_TS + 3600,
+        'lifted_by': {'type': 'ssh', 'id': '1001'},
+        'lift_reason': '误报',
+    },
+}
+
+IPBAN_LIST_DATA = {
+    'ok': True,
+    'protocol': 'ybb-ip-ban-v1',
+    'action': 'ip-ban-list',
+    'outcome': 'ok',
+    'items': [
+        {
+            'ban_id': 'ipban-perm',
+            'target': '203.0.113.10',
+            'family': 'ipv4',
+            'scope': 'ip',
+            'prefixlen': 32,
+            'mode': 'permanent',
+            'reason': '永久封禁',
+            'created_at': FIXED_TS,
+            'expires_at': None,
+            'lifted_at': None,
+            'managed_by': 'qqbot',
+            'source': 'qqbot',
+            'created_by': {'type': 'ssh', 'id': '1001'},
+            'requested_by': 'qq-123456',
+        },
+        {
+            'ban_id': 'ipban-temp',
+            'target': '203.0.113.0/24',
+            'family': 'ipv4',
+            'scope': 'cidr',
+            'prefixlen': 24,
+            'mode': 'temporary',
+            'reason': '端口扫描',
+            'created_at': FIXED_TS,
+            'expires_at': FIXED_TS + 3600,
+            'lifted_at': None,
+            'managed_by': 'qqbot',
+            'created_by': {'type': 'ssh', 'id': '1001'},
+            'requested_by': 'qq-123456',
+        },
+        {
+            'ban_id': 'ipban-expired',
+            'target': '2001:db8::/64',
+            'family': 'ipv6',
+            'scope': 'cidr',
+            'prefixlen': 64,
+            'mode': 'temporary',
+            'reason': 'IPv6 扫描',
+            'created_at': FIXED_TS - 7200,
+            'expires_at': FIXED_TS - 60,
+            'lifted_at': None,
+            'managed_by': 'qqbot',
+            'created_by': {'type': 'ssh', 'id': '1001'},
+        },
+        {
+            'ban_id': 'ipban-lifted',
+            'target': '2001:db8::1',
+            'family': 'ipv6',
+            'scope': 'ip',
+            'prefixlen': 128,
+            'mode': 'temporary',
+            'reason': '误封',
+            'created_at': FIXED_TS,
+            'expires_at': FIXED_TS + 7200,
+            'lifted_at': FIXED_TS + 100,
+            'managed_by': 'qqbot',
+            'source': 'host-manual',
+            'created_by': {'type': 'ssh', 'id': '1001'},
+            'lifted_by': {'type': 'ssh', 'id': '1001'},
+            'lift_reason': '申诉',
+            'requested_by': 'qq-123456',
+        },
+    ],
+    'total': 4,
+    'active_only': False,
+}
+
+
+def _ipban_request(**overrides):
+    base = dict(
+        action=logic.IPBAN,
+        reason='端口扫描',
+        expires_at=FIXED_TS + 24 * 3600,
+        mode='temporary',
+        hours=24,
+        target='203.0.113.0/24',
+        scope='cidr',
+        prefix=24,
+    )
+    base.update(overrides)
+    return logic.Request(**base)
+
+
+@pytest.mark.parametrize(
+    ('raw', 'expected'),
+    [
+        ('ipban 203.0.113.10 刷屏 --hours 24', logic.Request(
+            logic.IPBAN, reason='刷屏', expires_at=FIXED_TS + 24 * 3600,
+            mode='temporary', hours=24, target='203.0.113.10',
+            scope='ip', prefix=32,
+        )),
+        ('ipban 203.0.113.0/24 原因 带空格 --days 7', logic.Request(
+            logic.IPBAN, reason='原因 带空格', expires_at=FIXED_TS + 7 * 86400,
+            days=7, mode='temporary', target='203.0.113.0/24',
+            scope='cidr', prefix=24,
+        )),
+        ('IPBAN 2001:DB8::/64 扫描 --permanent', logic.Request(
+            logic.IPBAN, reason='扫描', permanent=True, mode='permanent',
+            target='2001:db8::/64', scope='cidr', prefix=64,
+        )),
+        ('ipban 2001:DB8::1 扫描 --hours 1', logic.Request(
+            logic.IPBAN, reason='扫描', expires_at=FIXED_TS + 3600,
+            mode='temporary', hours=1, target='2001:db8::1',
+            scope='ip', prefix=128,
+        )),
+        ('ipban 203.0.113.10/32 扫描 --hours 1', logic.Request(
+            logic.IPBAN, reason='扫描', expires_at=FIXED_TS + 3600,
+            mode='temporary', hours=1, target='203.0.113.10',
+            scope='ip', prefix=32,
+        )),
+        ('ipunban 203.0.113.0/24 误报', logic.Request(
+            logic.IPUNBAN, reason='误报', target='203.0.113.0/24',
+            scope='cidr', prefix=24,
+        )),
+        ('ipunban 203.0.113.10 误报处理', logic.Request(
+            logic.IPUNBAN, reason='误报处理', target='203.0.113.10',
+            scope='ip', prefix=32,
+        )),
+        ('ipban list', logic.Request(logic.IPBAN_LIST)),
+        ('ipban LIST', logic.Request(logic.IPBAN_LIST)),
+        ('ipban list 203.0.113.10', logic.Request(
+            logic.IPBAN_LIST, target='203.0.113.10', scope='ip', prefix=32,
+        )),
+        ('ipban list 2001:DB8::/64', logic.Request(
+            logic.IPBAN_LIST, target='2001:db8::/64', scope='cidr', prefix=64,
+        )),
+    ],
+)
+def test_parse_ip_commands(raw, expected):
+    assert logic.parse_command(raw, now=FIXED_NOW) == expected
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        'ipban',
+        'ipban 203.0.113.10',
+        'ipban 203.0.113.10 原因',
+        'ipban 203.0.113.10 原因 --hours',
+        'ipban 203.0.113.10 原因 --hours 0',
+        'ipban 203.0.113.10 原因 --hours 8761',
+        'ipban 203.0.113.10 原因 --hours 07',
+        'ipban 203.0.113.10 原因 --hours 1.5',
+        'ipban 203.0.113.10 原因 --days 0',
+        'ipban 203.0.113.10 原因 --days 3651',
+        'ipban 203.0.113.10 原因 --days 7 --hours 1',
+        'ipban 203.0.113.10 原因 --permanent --days 1',
+        'ipban 203.0.113.10 原因 --hours 1 --permanent',
+        'ipban 203.0.113.10 原因 --hours 1 extra',
+        'ipban 203.0.113.10 --hours 1',
+        'ipban 203.0.113.10 原因\x00 --hours 1',
+        'ipban 203.0.113.10 刷\n屏 --hours 1',
+        'ipban 203.0.113.10 ' + 'a' * 501 + ' --hours 1',
+        'ipban 999.1.1.1 原因 --hours 1',
+        'ipban 203.0.113.1/24 原因 --hours 1',
+        'ipban 203.0.112.0/23 原因 --hours 1',
+        'ipban 10.0.0.0/8 原因 --hours 1',
+        'ipban 0.0.0.0/0 原因 --hours 1',
+        'ipban 2001:db8::/56 原因 --hours 1',
+        'ipban 2001:db8::1%eth0 原因 --hours 1',
+        'ipban 127.0.0.1 原因 --hours 1',
+        'ipban ::1 原因 --hours 1',
+        'ipban 224.0.0.1 原因 --hours 1',
+        'ipban 0.0.0.0 原因 --hours 1',
+        'ipban 255.255.255.255 原因 --hours 1',
+        'ipban fe80::1 原因 --hours 1',
+        'ipban "203.0.113.10" 原因 --hours 1',
+        'ipunban',
+        'ipunban 203.0.113.10',
+        'ipunban 0 原因',
+        'ipunban 203.0.113.1/24 原因',
+        'ipunban 203.0.112.0/23 原因',
+        'ipunban 203.0.113.10 a\x01b',
+        'ipunban 203.0.113.10 ' + 'x' * 501,
+        'ipban list 0',
+        'ipban list 203.0.112.0/23',
+        'ipban list 123 extra',
+        'ipban select 1',
+    ],
+)
+def test_parse_ip_rejects_invalid(raw):
+    assert logic.parse_command(raw, now=FIXED_NOW) is None
+
+
+def test_parse_ip_target_normalization_and_limits():
+    assert logic.parse_ip_target('203.0.113.10') == (
+        logic.IpTarget('203.0.113.10', 'ipv4', 'ip', 32), '',
+    )
+    assert logic.parse_ip_target('203.0.113.10/32') == (
+        logic.IpTarget('203.0.113.10', 'ipv4', 'ip', 32), '',
+    )
+    assert logic.parse_ip_target('203.0.113.0/24') == (
+        logic.IpTarget('203.0.113.0/24', 'ipv4', 'cidr', 24), '',
+    )
+    assert logic.parse_ip_target('203.0.113.0/25') == (
+        logic.IpTarget('203.0.113.0/25', 'ipv4', 'cidr', 25), '',
+    )
+    assert logic.parse_ip_target('2001:DB8::1') == (
+        logic.IpTarget('2001:db8::1', 'ipv6', 'ip', 128), '',
+    )
+    assert logic.parse_ip_target('2001:DB8::/64') == (
+        logic.IpTarget('2001:db8::/64', 'ipv6', 'cidr', 64), '',
+    )
+    for bad, keyword in (
+        ('203.0.112.0/23', '/24'),
+        ('10.0.0.0/8', '/24'),
+        ('0.0.0.0/0', '/24'),
+        ('2001:db8::/56', '/64'),
+        ('2001:db8::1/64', '主机位'),
+        ('203.0.113.1/24', '主机位'),
+        ('fe80::1%eth0', 'zone'),
+        ('127.0.0.1', '不允许'),
+        ('::1', '不允许'),
+        ('224.0.0.1', '不允许'),
+        ('0.0.0.0', '不允许'),
+        (' 203.0.113.10', '格式'),
+        ('203.0.113.10 ', '格式'),
+        ('', '格式'),
+        ('203.0.113.10\n', '格式'),
+        ('x' * 65, '格式'),
+    ):
+        parsed, error = logic.parse_ip_target(bad)
+        assert parsed is None and keyword in error, (bad, error)
+    assert logic.parse_ip_target(None)[0] is None
+
+
+def test_make_ipban_request_validation_and_durations():
+    assert logic.make_ipban_request('203.0.113.10', ' 刷屏 ', hours=24, now=FIXED_NOW) == (
+        logic.Request(
+            logic.IPBAN, reason='刷屏', expires_at=FIXED_TS + 24 * 3600,
+            mode='temporary', hours=24, target='203.0.113.10',
+            scope='ip', prefix=32,
+        )
+    )
+    assert logic.make_ipban_request(
+        '203.0.113.0/24', '刷屏', days=7, now=FIXED_NOW,
+    ) == logic.Request(
+        logic.IPBAN, reason='刷屏', expires_at=FIXED_TS + 7 * 86400,
+        days=7, mode='temporary', target='203.0.113.0/24',
+        scope='cidr', prefix=24,
+    )
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', permanent=True) == logic.Request(
+        logic.IPBAN, reason='刷屏', permanent=True, mode='permanent',
+        target='203.0.113.0/24', scope='cidr', prefix=24,
+    )
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', now=FIXED_NOW) is None
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', hours=24, days=1) is None
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', hours=24, permanent=True) is None
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', hours=0) is None
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', hours=8761) is None
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', days=3651) is None
+    assert logic.make_ipban_request('203.0.112.0/23', '刷屏', hours=1) is None
+    assert logic.make_ipban_request('203.0.113.0/24', '  ', hours=1) is None
+    assert logic.make_ipban_request('203.0.113.0/24', '刷屏', hours=1, permanent=False, now=FIXED_NOW) == (
+        logic.Request(
+            logic.IPBAN, reason='刷屏', expires_at=FIXED_TS + 3600,
+            mode='temporary', hours=1, target='203.0.113.0/24',
+            scope='cidr', prefix=24,
+        )
+    )
+    assert logic.make_ipban_request(
+        '203.0.113.0/24', '刷屏', hours=1,
+        now=datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone.utc),
+    ) is None
+
+
+def test_ip_build_runner_argv_and_new_key():
+    runner = '/opt/qqbot/local/runner.py'
+    expires = int(datetime(2027, 1, 1, 0, 0, 0, tzinfo=timezone.utc).timestamp())
+    timed = logic.Request(
+        logic.IPBAN, reason='端口扫描; $(id)', expires_at=expires,
+        mode='temporary', hours=24, target='203.0.113.0/24',
+        scope='cidr', prefix=24,
+    )
+    assert logic.build_runner_argv('py', runner, timed, key='qqbot-ipban-1') == [
+        'py', '-I', runner, 'ipban', '203.0.113.0/24',
+        '2027-01-01T00:00:00Z', '端口扫描; $(id)', 'qqbot-ipban-1',
+    ]
+    permanent = logic.Request(
+        logic.IPBAN, reason='刷屏', permanent=True, mode='permanent',
+        target='2001:db8::1', scope='ip', prefix=128,
+    )
+    assert logic.build_runner_argv('py', runner, permanent, key='qqbot-ipban-2') == [
+        'py', '-I', runner, 'ipban', '2001:db8::1', '-', '刷屏', 'qqbot-ipban-2',
+    ]
+    unban = logic.Request(
+        logic.IPUNBAN, reason='误报', target='203.0.113.10',
+        scope='ip', prefix=32,
+    )
+    assert logic.build_runner_argv('py', runner, unban, key='qqbot-ipunban-1') == [
+        'py', '-I', runner, 'ipunban', '203.0.113.10', '误报', 'qqbot-ipunban-1',
+    ]
+    assert logic.build_runner_argv('py', runner, logic.Request(logic.IPBAN_LIST)) == [
+        'py', '-I', runner, 'ipban-list',
+    ]
+    assert logic.build_runner_argv(
+        'py', runner,
+        logic.Request(
+            logic.IPBAN_LIST, target='203.0.113.10', scope='ip', prefix=32,
+        ),
+    ) == ['py', '-I', runner, 'ipban-list', '203.0.113.10']
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, timed)  # 缺 key
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, timed, key='bad key')
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner,
+            logic.Request(logic.IPBAN, reason='x', permanent=True, target='203.0.112.0/23'),
+            key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner,
+            logic.Request(
+                logic.IPBAN, reason='x', permanent=True, expires_at=expires,
+                target='203.0.113.10',
+            ),
+            key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner,
+            logic.Request(logic.IPBAN, reason='x', hours=1, target='203.0.113.10'),
+            key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner,
+            logic.Request(logic.IPUNBAN, reason='x', permanent=True, target='203.0.113.10'),
+            key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv('py', runner, unban)
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner,
+            logic.Request(logic.IPBAN_LIST, target='203.0.113.10'),
+            key='k',
+        )
+    with pytest.raises(ValueError):
+        logic.build_runner_argv(
+            'py', runner, logic.Request(logic.IPBAN_LIST, reason='x'),
+        )
+    now = datetime(2026, 12, 31, 8, 9, 10, tzinfo=timezone.utc)
+    assert logic.new_key(logic.IPBAN, now=now, token='abc') == 'qqbot-ipban-20261231T080910Z-abc'
+    assert logic.new_key(logic.IPUNBAN, now=now, token='abc') == 'qqbot-ipunban-20261231T080910Z-abc'
+    for action in (logic.IPBAN, logic.IPUNBAN):
+        assert logic._KEY_RE.fullmatch(logic.new_key(action))
+    with pytest.raises(ValueError):
+        logic.new_key(logic.IPBAN_LIST)
+
+
+def test_parse_runner_output_ipban_ok_and_strict_validation():
+    request = _ipban_request()
+    ok = logic.parse_runner_output('ipban', 0, json.dumps(IPBAN_DATA), '', request)
+    assert ok.ok and ok.action == logic.IPBAN and ok.uncertain is False
+    assert ok.data['entry']['ban_id'] == 'ipban-uuid-1'
+    # 请求绑定：永久 ⇔ expires_at 为空；临时必须精确等于请求 expires_at。
+    permanent_request = logic.Request(
+        logic.IPBAN, reason='端口扫描', permanent=True, mode='permanent',
+        target='203.0.113.0/24', scope='cidr', prefix=24,
+    )
+    assert not logic.parse_runner_output('ipban', 0, json.dumps(IPBAN_DATA), '', permanent_request).ok
+    permanent_data = dict(
+        IPBAN_DATA,
+        entry=dict(IPBAN_DATA['entry'], mode='permanent', expires_at=None),
+    )
+    assert logic.parse_runner_output('ipban', 0, json.dumps(permanent_data), '', permanent_request).ok
+    assert not logic.parse_runner_output('ipban', 0, json.dumps(permanent_data), '', request).ok
+    wrong_expires = dict(
+        IPBAN_DATA,
+        entry=dict(IPBAN_DATA['entry'], expires_at=FIXED_TS + 48 * 3600),
+    )
+    assert not logic.parse_runner_output('ipban', 0, json.dumps(wrong_expires), '', request).ok
+    # 幂等重放：ban 响应允许 lifted_at 非空；非重放不允许。
+    lifted_data = dict(
+        IPBAN_DATA,
+        idempotent_replay=True,
+        entry=dict(IPBAN_DATA['entry'], lifted_at=FIXED_TS + 600),
+    )
+    reloaded = logic.parse_runner_output('ipban', 0, json.dumps(lifted_data), '', request)
+    assert reloaded.ok
+    assert not logic.parse_runner_output(
+        'ipban', 0, json.dumps(dict(lifted_data, idempotent_replay=False)), '', request,
+    ).ok
+    bad_payloads = [
+        dict(IPBAN_DATA, protocol='other'),
+        dict(IPBAN_DATA, action='ip-unban'),
+        dict(IPBAN_DATA, outcome='ok'),
+        dict(IPBAN_DATA, idempotent_replay='false'),
+        dict(IPBAN_DATA, operation_id=''),
+        dict(IPBAN_DATA, operation_id='op\n1'),
+        dict(IPBAN_DATA, entry='x'),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], ban_id='')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], target='203.0.113.10')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], target='203.0.113.1/24')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], family='ipv6')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], scope='ip')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], prefixlen=25)),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], mode='permanent')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], reason='')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], reason='a\x00b')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], created_at='x')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], created_at=253402300800)),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], expires_at=FIXED_TS - 1)),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], lifted_at='x')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], created_by={'type': 'ssh'})),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], requested_by='bad value!')),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], managed_by='x' * 33)),
+        dict(IPBAN_DATA, entry=dict(IPBAN_DATA['entry'], lift_reason='a\x01b')),
+    ]
+    for bad in bad_payloads:
+        result = logic.parse_runner_output('ipban', 0, json.dumps(bad), '', request)
+        assert not result.ok and result.uncertain is True, bad
+    # 目标不匹配请求。
+    other_request = _ipban_request(target='203.0.113.10', scope='ip', prefix=32)
+    assert not logic.parse_runner_output('ipban', 0, json.dumps(IPBAN_DATA), '', other_request).ok
+
+
+def test_parse_runner_output_ipunban_and_list_validation():
+    request = logic.Request(
+        logic.IPUNBAN, reason='误报', target='203.0.113.0/24',
+        scope='cidr', prefix=24,
+    )
+    ok = logic.parse_runner_output('ipunban', 0, json.dumps(IPUNBAN_DATA), '', request)
+    assert ok.ok and ok.action == logic.IPUNBAN and ok.uncertain is False
+    assert ok.data['entry']['lifted_at'] == FIXED_TS + 3600
+    not_lifted = dict(IPUNBAN_DATA, entry=dict(IPUNBAN_DATA['entry'], lifted_at=None))
+    bad = logic.parse_runner_output('ipunban', 0, json.dumps(not_lifted), '', request)
+    assert not bad.ok and bad.uncertain is True
+    wrong_action = dict(IPUNBAN_DATA, action='ip-ban')
+    assert not logic.parse_runner_output('ipunban', 0, json.dumps(wrong_action), '', request).ok
+    wrong_target = logic.Request(
+        logic.IPUNBAN, reason='误报', target='203.0.113.10', scope='ip', prefix=32,
+    )
+    assert not logic.parse_runner_output('ipunban', 0, json.dumps(IPUNBAN_DATA), '', wrong_target).ok
+
+    listed = logic.parse_runner_output('ipban-list', 0, json.dumps(IPBAN_LIST_DATA), '')
+    assert listed.ok and listed.action == logic.IPBAN_LIST and listed.uncertain is False
+    assert len(listed.data['items']) == 4
+    filtered_req = logic.Request(
+        logic.IPBAN_LIST, target='203.0.113.10', scope='ip', prefix=32,
+    )
+    filtered_data = dict(
+        IPBAN_LIST_DATA,
+        items=[dict(IPBAN_LIST_DATA['items'][0])],
+        total=1,
+        active_only=True,
+    )
+    assert logic.parse_runner_output(
+        'ipban-list', 0, json.dumps(filtered_data), '', filtered_req,
+    ).ok
+    assert not logic.parse_runner_output(
+        'ipban-list', 0, json.dumps(filtered_data), '',
+        logic.Request(logic.IPBAN_LIST, target='203.0.113.0/24', scope='cidr', prefix=24),
+    ).ok
+    bad_payloads = [
+        dict(IPBAN_LIST_DATA, protocol='other'),
+        dict(IPBAN_LIST_DATA, action='ip-ban'),
+        dict(IPBAN_LIST_DATA, outcome='applied'),
+        dict(IPBAN_LIST_DATA, items='x'),
+        dict(IPBAN_LIST_DATA, total='4'),
+        dict(IPBAN_LIST_DATA, total=3),
+        dict(IPBAN_LIST_DATA, active_only='no'),
+        dict(IPBAN_LIST_DATA, items=[IPBAN_LIST_DATA['items'][0], IPBAN_LIST_DATA['items'][0]]),
+        dict(IPBAN_LIST_DATA, items=[dict(IPBAN_LIST_DATA['items'][0], target='203.0.113.1/24')]),
+        dict(IPBAN_LIST_DATA, items=[dict(IPBAN_LIST_DATA['items'][0], prefixlen=16)]),
+    ]
+    for bad in bad_payloads:
+        result = logic.parse_runner_output('ipban-list', 0, json.dumps(bad), '')
+        assert not result.ok and result.uncertain is False, bad
+
+
+def test_parse_runner_output_ip_failure_classification():
+    rejected = {
+        'ok': False,
+        'outcome': 'rejected',
+        'error_code': 'IP_ALREADY_BANNED',
+        'error': '该 IP/CIDR 已处于封禁中',
+        'uncertain': False,
+    }
+    result = logic.parse_runner_output('ipban', 1, json.dumps(rejected), '')
+    assert not result.ok and result.uncertain is False
+    assert result.error == '该 IP/CIDR 已处于封禁中'
+    assert result.data['error_code'] == 'IP_ALREADY_BANNED'
+    code_only = logic.parse_runner_output(
+        'ipunban', 1,
+        json.dumps({'ok': False, 'outcome': 'rejected', 'error_code': 'IP_NOT_QQBOT_MANAGED'}),
+        '',
+    )
+    assert not code_only.ok and code_only.uncertain is False
+    assert code_only.error == '该封禁条目非 qqbot 创建，不能通过此处解封'
+    covered = logic.parse_runner_output(
+        'ipunban', 1,
+        json.dumps({'ok': False, 'outcome': 'rejected', 'error_code': 'IP_COVERED_BY_BROADER'}),
+        '',
+    )
+    assert '更宽' in covered.error
+    unknown = logic.parse_runner_output(
+        'ipban', 1, json.dumps({'ok': False, 'outcome': 'unknown', 'error': '主机结果未知'}), '',
+    )
+    assert not unknown.ok and unknown.uncertain is True and unknown.error == '主机结果未知'
+    plain = logic.parse_runner_output(
+        'ipunban', 1, json.dumps({'ok': False, 'error': '失败', 'uncertain': False}), '',
+    )
+    assert not plain.ok and plain.uncertain is False
+    assert logic.parse_runner_output('ipban', 0, 'not json', '').uncertain is True
+    assert logic.parse_runner_output('ipunban', 7, '', 'Traceback').uncertain is True
+    assert logic.parse_runner_output('ipban-list', 7, '', 'Traceback').uncertain is False
+    nonzero_ok = logic.parse_runner_output('ipban', 1, json.dumps(IPBAN_DATA), '')
+    assert not nonzero_ok.ok and nonzero_ok.uncertain is True
+
+
+def test_ip_preview_and_result_formatting():
+    timed = _ipban_request()
+    preview = logic.preview_text(timed)
+    assert '即将封禁 IP：203.0.113.0/24（IPv4 CIDR，/24）' in preview
+    assert '原因：端口扫描' in preview
+    assert '封禁模式：临时封禁（24 小时）' in preview
+    assert '到期时间：' in preview and 'UTC' in preview and '本地' in preview
+    assert '.ops confirm' in preview and '60 秒' in preview
+    days_req = logic.Request(
+        logic.IPBAN, reason='扫描', expires_at=FIXED_TS + 2 * 86400,
+        days=2, mode='temporary', target='203.0.113.10', scope='ip', prefix=32,
+    )
+    days_preview = logic.preview_text(days_req)
+    assert '203.0.113.10（IPv4 单 IP，/32）' in days_preview
+    assert '封禁模式：临时封禁（2 天）' in days_preview
+    permanent = logic.Request(
+        logic.IPBAN, reason='永久原因', permanent=True, mode='permanent',
+        target='2001:db8::/64', scope='cidr', prefix=64,
+    )
+    permanent_preview = logic.preview_text(permanent)
+    assert '2001:db8::/64（IPv6 CIDR，/64）' in permanent_preview
+    assert '封禁模式：永久封禁' in permanent_preview and '到期时间：永久' in permanent_preview
+    unban_req = logic.Request(
+        logic.IPUNBAN, reason='误报', target='203.0.113.0/24',
+        scope='cidr', prefix=24,
+    )
+    unban_preview = logic.preview_text(unban_req)
+    assert '即将解封 IP：203.0.113.0/24（IPv4 CIDR，/24）' in unban_preview
+    assert '原因：误报' in unban_preview
+    assert '仅解封由 qqbot 创建的条目' in unban_preview and '.ops confirm' in unban_preview
+    with pytest.raises(ValueError):
+        logic.preview_text(logic.Request(logic.IPBAN_LIST))
+
+    shown = logic.format_ipban_result(
+        timed, logic.RunResult(ok=True, action=logic.IPBAN, data=IPBAN_DATA), 'qqbot-ipban-1',
+    )
+    assert '已封禁 IP：203.0.113.0/24（IPv4 CIDR，/24）' in shown
+    assert '封禁原因：端口扫描' in shown
+    assert '封禁模式：临时封禁（24 小时）' in shown
+    assert '到期时间：' in shown and 'UTC' in shown
+    assert '封禁 ID：ipban-uuid-1' in shown and '操作 ID：op-ipban-1' in shown
+    assert '幂等重放' not in shown
+
+    permanent_data = dict(
+        IPBAN_DATA,
+        entry=dict(IPBAN_DATA['entry'], mode='permanent', expires_at=None),
+    )
+    permanent_shown = logic.format_ipban_result(
+        permanent,
+        logic.RunResult(ok=True, action=logic.IPBAN, data=permanent_data),
+        'qqbot-ipban-2',
+    )
+    assert '封禁模式：永久封禁' in permanent_shown and '封禁期限：永久' in permanent_shown
+
+    replay_lifted = dict(
+        IPBAN_DATA,
+        idempotent_replay=True,
+        entry=dict(IPBAN_DATA['entry'], lifted_at=FIXED_TS + 600),
+    )
+    replay_shown = logic.format_ipban_result(
+        timed, logic.RunResult(ok=True, action=logic.IPBAN, data=replay_lifted), 'k',
+    )
+    assert '幂等重放：该 IP 封禁已生效（当前已解封）。' in replay_shown
+    replay_unlifted = dict(IPBAN_DATA, idempotent_replay=True)
+    assert '幂等重放：该 IP 封禁已生效（本次未重复执行）。' in logic.format_ipban_result(
+        timed, logic.RunResult(ok=True, action=logic.IPBAN, data=replay_unlifted), 'k',
+    )
+
+    unban_shown = logic.format_ipban_result(
+        unban_req,
+        logic.RunResult(ok=True, action=logic.IPUNBAN, data=IPUNBAN_DATA),
+        'qqbot-ipunban-1',
+    )
+    assert '已解封 IP：203.0.113.0/24（IPv4 CIDR，/24）' in unban_shown
+    assert '解封原因：误报' in unban_shown
+    assert '解封时间：' in unban_shown
+    assert '封禁 ID：ipban-uuid-2' in unban_shown and '操作 ID：op-ipunban-1' in unban_shown
+    assert '仅解封由 qqbot 创建的条目' in unban_shown
+
+    failed = logic.format_ipban_result(
+        timed, logic.RunResult(ok=False, action=logic.IPBAN, error='主机失败'), 'k1',
+    )
+    assert failed == '操作未完成：主机失败'
+    uncertain = logic.format_ipban_result(
+        timed,
+        logic.RunResult(
+            ok=False, action=logic.IPBAN, error='请求超时或结果未知', uncertain=True,
+        ),
+        'qqbot-ipban-x',
+    )
+    assert '操作未完成：请求超时或结果未知' in uncertain
+    assert '.ops ipban list 203.0.113.0/24' in uncertain
+    assert '600 秒内' in uncertain and '复用原操作键 qqbot-ipban-x' in uncertain
+    rejected = logic.format_ipban_result(
+        timed,
+        logic.RunResult(
+            ok=False, action=logic.IPBAN, error='该 IP/CIDR 已处于封禁中',
+            data={'outcome': 'rejected', 'error_code': 'IP_ALREADY_BANNED'},
+        ),
+        'qqbot-ipban-x',
+    )
+    assert rejected == '操作未完成：该 IP/CIDR 已处于封禁中'
+    assert '复用原操作键' not in rejected
+
+
+def test_ip_list_formatting_status_and_metadata():
+    text = logic.format_ipban_list_result(
+        logic.RunResult(ok=True, action=logic.IPBAN_LIST, data=IPBAN_LIST_DATA),
+        now=FIXED_TS + 1800,
+    )
+    assert 'IP 封禁记录（共 4 条，含已解封/已到期）：' in text
+    assert '1. 203.0.113.10（IPv4 单 IP，/32） · 永久封禁（生效中）' in text
+    assert '2. 203.0.113.0/24（IPv4 CIDR，/24） · 临时封禁（至 ' in text
+    assert '3. 2001:db8::/64（IPv6 CIDR，/64） · 已到期（' in text
+    assert '4. 2001:db8::1（IPv6 单 IP，/128） · 已解封（' in text
+    assert '原因：端口扫描' in text and '模式：临时' in text
+    assert '操作者 ssh/1001' in text
+    assert 'managed_by=qqbot' in text and 'source=qqbot' in text
+    assert 'requested_by=qq-123456' in text
+    assert 'source=host-manual' in text
+    assert '解封原因：申诉' in text
+    filtered = logic.format_ipban_list_result(
+        logic.RunResult(
+            ok=True, action=logic.IPBAN_LIST,
+            data=dict(
+                IPBAN_LIST_DATA, items=[IPBAN_LIST_DATA['items'][0]],
+                total=1, active_only=True,
+            ),
+        ),
+        target='203.0.113.10', now=FIXED_TS + 1800,
+    )
+    assert 'IP 封禁记录（目标 203.0.113.10，共 1 条，仅生效中）：' in filtered
+    empty = logic.format_ipban_list_result(
+        logic.RunResult(
+            ok=True, action=logic.IPBAN_LIST,
+            data=dict(IPBAN_LIST_DATA, items=[], total=0),
+        ),
+    )
+    assert '（无记录）' in empty and '共 0 条' in empty
+    failed = logic.format_ipban_list_result(
+        logic.RunResult(ok=False, action=logic.IPBAN_LIST, error='连接失败'),
+    )
+    assert failed == '查询失败：连接失败'
+    many = [
+        dict(
+            IPBAN_LIST_DATA['items'][0], ban_id=f'ban-{i}', target=f'203.0.113.{i}',
+            reason='原因' * 80,
+        )
+        for i in range(15)
+    ]
+    limited = logic.format_ipban_list_result(
+        logic.RunResult(
+            ok=True, action=logic.IPBAN_LIST,
+            data=dict(IPBAN_LIST_DATA, items=many, total=15),
+        ),
+        now=FIXED_TS,
+    )
+    assert '10. ' in limited and '11. ' not in limited
+    assert '仅显示前 10 条，其余 5 条' in limited
+    assert len(limited) < 4000
+
+
+def test_audit_record_ipban_and_list():
+    operator = logic.Operator(qq_id='999999', nickname='群友', card='群名片')
+    request = _ipban_request(days=None, hours=24)
+    intent = logic.audit_record(
+        operator, 123456789, logic.IPBAN, ok=None, request=request, key='qqbot-ipban-1', phase='intent',
+    )
+    assert intent['action'] == logic.IPBAN
+    assert intent['target'] == '203.0.113.0/24'
+    assert intent['scope'] == 'cidr' and intent['prefix'] == 24
+    assert intent['mode'] == 'temporary' and intent['duration'] == '24h'
+    assert intent['expires_at'] == FIXED_TS + 24 * 3600
+    assert intent['reason'] == '端口扫描'
+    assert intent['key'] == 'qqbot-ipban-1'
+    assert intent['permanent'] is False
+    result = logic.audit_record(
+        operator, 123456789, logic.IPBAN, ok=True, request=request,
+        key='qqbot-ipban-1',
+        result=logic.RunResult(ok=True, action=logic.IPBAN, data=IPBAN_DATA),
+    )
+    assert result['phase'] == 'result' and result['ok'] is True
+    assert result['ban_id'] == 'ipban-uuid-1'
+    assert result['result']['operation_id'] == 'op-ipban-1'
+    assert result['result']['ban_id'] == 'ipban-uuid-1'
+    assert result['result']['outcome'] == 'applied'
+    assert result['result']['idempotent_replay'] is False
+    assert result['result']['target'] == '203.0.113.0/24'
+    assert result['result']['mode'] == 'temporary'
+
+    permanent = logic.Request(
+        logic.IPBAN, reason='永久原因', permanent=True, mode='permanent',
+        target='203.0.113.10', scope='ip', prefix=32,
+    )
+    perm_intent = logic.audit_record(
+        operator, 123456789, logic.IPBAN, ok=None, request=permanent,
+        key='k2', phase='intent',
+    )
+    assert perm_intent['mode'] == 'permanent' and perm_intent['duration'] == 'permanent'
+    assert perm_intent['expires_at'] is None and perm_intent['permanent'] is True
+
+    unban_req = logic.Request(
+        logic.IPUNBAN, reason='误报', target='203.0.113.0/24',
+        scope='cidr', prefix=24,
+    )
+    unban_record = logic.audit_record(
+        operator, 123456789, logic.IPUNBAN, ok=True, request=unban_req, key='k3',
+        result=logic.RunResult(ok=True, action=logic.IPUNBAN, data=IPUNBAN_DATA),
+    )
+    assert unban_record['target'] == '203.0.113.0/24'
+    assert unban_record['scope'] == 'cidr' and unban_record['prefix'] == 24
+    assert unban_record['reason'] == '误报'
+    assert unban_record['ban_id'] == 'ipban-uuid-2'
+    assert unban_record['result']['operation_id'] == 'op-ipunban-1'
+    assert unban_record['mode'] is None and unban_record['duration'] is None
+
+    rejected = logic.audit_record(
+        operator, 123456789, logic.IPBAN, ok=False, request=request, key='k4',
+        result=logic.RunResult(
+            ok=False, action=logic.IPBAN, error='该 IP/CIDR 已处于封禁中',
+            data={
+                'ok': False, 'outcome': 'rejected',
+                'error_code': 'IP_ALREADY_BANNED',
+            },
+        ),
+        error='该 IP/CIDR 已处于封禁中',
+    )
+    assert rejected['result']['outcome'] == 'rejected'
+    assert rejected['result']['error_code'] == 'IP_ALREADY_BANNED'
+
+    list_req = logic.Request(
+        logic.IPBAN_LIST, target='203.0.113.10', scope='ip', prefix=32,
+    )
+    listed = logic.audit_record(
+        operator, 123456789, logic.IPBAN_LIST, ok=True, request=list_req,
+        result=logic.RunResult(ok=True, action=logic.IPBAN_LIST, data=IPBAN_LIST_DATA),
+    )
+    assert listed['target'] == '203.0.113.10'
+    assert listed['scope'] == 'ip' and listed['prefix'] == 32
+    assert listed['result'] == {'outcome': 'ok', 'total': 4, 'active_only': False}
+
+
+def test_run_runner_ip_argv_and_timeout(tmp_path):
+    body = '''import json, sys
+args = sys.argv[1:]
+assert args[0] == 'ipban' and args[1] == '203.0.113.0/24'
+assert args[3] == '端口扫描; $(id)'
+payload = dict(IPBAN_DATA)
+payload['operation_id'] = json.dumps(args, ensure_ascii=False)
+print(json.dumps(payload, ensure_ascii=False))
+'''.replace('IPBAN_DATA', repr(IPBAN_DATA))
+    runner = _script(tmp_path, 'ipban_runner.py', body)
+    request = _ipban_request(reason='端口扫描; $(id)')
+    result = logic.run_runner(str(runner), request, key='qqbot-ipban-1', python=sys.executable)
+    assert result.ok
+    argv = json.loads(result.data['operation_id'])
+    assert argv == [
+        'ipban', '203.0.113.0/24', logic.iso_utc(FIXED_TS + 24 * 3600),
+        '端口扫描; $(id)', 'qqbot-ipban-1',
+    ]
+    sleep_runner = _script(tmp_path, 'sleep_ip_runner.py', FAKE_SLEEP)
+    for request_obj, key, uncertain in (
+        (_ipban_request(), 'k', True),
+        (logic.Request(
+            logic.IPUNBAN, reason='误报', target='203.0.113.0/24',
+            scope='cidr', prefix=24,
+        ), 'k', True),
+        (logic.Request(logic.IPBAN_LIST), None, False),
+    ):
+        res = logic.run_runner(
+            str(sleep_runner), request_obj, key=key, python=sys.executable, timeout=0.2,
+        )
+        assert not res.ok and res.uncertain is uncertain
+        if request_obj.action == logic.IPBAN_LIST:
+            assert '超时' in res.error
+        else:
+            assert '超时或结果未知' in res.error and '.ops ipban list' in res.error

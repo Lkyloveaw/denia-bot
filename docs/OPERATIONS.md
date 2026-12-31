@@ -693,7 +693,7 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
 
 插件 `ybbubble_ops` 仅在 `QQBOT_OPS_ALLOWED_GROUP` 指定的单个群开放；配置与启用方式见 README「Ybbubble-Ops 运维插件」。仓库只保留占位/合成示例（如用户 ID `10000001`、昵称 `示例昵称`），真实群号与 runner 路径只在部署机本地 env。
 
-**权限**：`.ops dev` 与 `.ops ban` / `.ops unban` / `.ops ban list` / `.ops confirm` 均允许指定群内所有普通成员使用（无超级管理员限制）；非允许群/私聊保持静默；匿名消息与占位账号 `80000000` 一律拒绝；插件配置（允许群、runner 路径等）检查与 60 秒二次确认、幂等、审计保持不变。
+**权限**：`.ops dev` 与 `.ops ban` / `.ops unban` / `.ops ban list` 以及 `.ops ipban` / `.ops ipunban` / `.ops ipban list` / `.ops confirm` 均允许指定群内所有普通成员使用（无超级管理员限制）；非允许群/私聊保持静默；匿名消息与占位账号 `80000000` 一律拒绝；插件配置（允许群、runner 路径等）检查与 60 秒二次确认、幂等、审计保持不变。
 
 **输出与昵称显示**：
 
@@ -713,6 +713,14 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
 - 结果未知（runner 返回 `outcome=unknown` / `uncertain`、超时、非法输出）：待确认状态保留 600 秒，同一操作人再次 `.ops confirm` 会复用同一幂等键与原到期时间重试；明确拒绝（`outcome=rejected`，如账号不存在、已被封禁、无有效封禁、幂等键冲突）给出中文提示、不自动重试并清除 pending；成功后清除 pending。
 - 审计：昵称搜索以 `search` 记录查询关键字与原因，选中后预览不落审计，`.ops confirm` 时按目标用户 ID、昵称、原因、到期时间/永久、幂等键与封禁 ID 写入 intent/result。
 
+**CrowdSec IP 封禁命令（群成员可用，仅限允许群，不走昵称 lookup）**：
+
+- `.ops ipban <IP|CIDR> <原因> --hours <1-8760>` / `--days <1-3650>` / `--permanent`：时长显式三选一；原因必填去首尾空白 1–500 字符并拒绝控制字符；目标严格解析并规范化（合法 IPv4/IPv6/CIDR，拒绝 host bits、zone、空白/控制字符、本机/保留/组播/链路本地/未指定地址；IPv4 CIDR 最宽 `/24`，IPv6 CIDR 最宽 `/64`，更宽直接拒绝并回显用法限制）。预览显示规范化目标与 family/scope/prefix、原因、临时封禁时长/永久、到期时间（UTC+本地）及全端口生效提示；60 秒内同一操作人 `.ops confirm` 才执行，确认复用预览确定的 `expires_at` 与幂等键（`new_key('ipban')`）。
+- `.ops ipunban <IP|CIDR> <原因>`：预览目标、原因与“仅解封 qqbot 创建的条目，不影响主机/安全既有封禁”说明，经 `.ops confirm` 解封；主机拒绝非 qqbot 条目（`IP_NOT_QQBOT_MANAGED`）或被更宽条目覆盖（`IP_COVERED_BY_BROADER`）。
+- `.ops ipban list [IP|CIDR]`：只读直接执行，可按规范化目标过滤；展示生效中/永久/临时到期/已解封状态、原因、模式、创建/解封时间、操作者以及 `managed_by` / `source` / `requested_by` 等来源字段，最多显示前 10 条并提示用目标过滤。
+- 结果未知（`outcome=unknown`/`uncertain`、超时或异常输出）保留 pending 600 秒，同一操作人再次 `.ops confirm` 复用原幂等键与原 `expires_at` 重试；`rejected`（`IP_ALREADY_BANNED`、`IP_OVERLAPS_EXISTING`、`IP_COVERED_BY_BROADER`、`IP_BAN_NOT_FOUND`、`IP_NOT_QQBOT_MANAGED` 等）给出中文提示、不自动重试并清除 pending；成功后清除。
+- 审计：`intent`/`result` 除既有字段外记录 `target`、`scope`（`ip`/`cidr`）、`prefix`、`mode`（`temporary`/`permanent`）、`duration`（`Nh`/`Nd`/`permanent`）、`expires_at`、`reason`、`key`、`ban_id`、`operation_id`、`outcome`、`error_code`；列表查询可带过滤 `target` 与 `total`/`active_only` 摘要。
+
 **runner 契约扩展（向后兼容）**：
 
 - 旧 dev 动作：`list` 响应可选 `dev_tester_profiles`；`grant`/`revoke` 可选 `target_profile` 与 `dev_tester_profiles`；只读 `lookup <用户 ID>` 调用策略 CLI `dev-lookup --user-id=<id>`。旧 runner 只返回既有字段时全部 dev 功能仍可用。
@@ -721,9 +729,14 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
   - `unban <用户 ID> <原因> <幂等键>` → 策略 CLI `account-unban --user-id=<id> --reason=<原因> --apply --key=<key>`；
   - `ban-list [用户 ID]` → 策略 CLI `account-ban-list [--user-id=<id>] --all --limit=20`；
   - 新动作**不向策略 CLI 传 `--channel`**；runner 校验 `protocol/action/outcome`、`operation_id`、`idempotent_replay`、`ban` 关键字段、`items/total/active_only` 与 `target_profile`（展示可选），只透传白名单字段；`outcome=rejected` 标记 `uncertain=false`，`outcome=unknown`/超时/异常标记 `uncertain=true`（ban-list 只读不标记重试）。
-- **部署同步**：部署机 `/opt/qqbot/local/ybbubble_ops_runner.py` 必须替换为仓库 `local-sync/ybbubble_ops_runner.py` 的新版本，且 `/opt/qqbot/local/ybbubble_ops_policy/` 下的 `client-version-policy.py` 需由运维从平台仓库同步到支持 `account-ban` / `account-unban` / `account-ban-list` 的版本（后端侧先用 `YBB_ACCOUNT_BAN_OPERATOR_IDS` 配置允许的 operator）。替换前备份旧 runner；不新增 `QQBOT_OPS_*` 环境变量，沿用现有 `QQBOT_OPS_ALLOWED_GROUP` / `QQBOT_OPS_RUNNER` / `QQBOT_OPS_PYTHON` 与 `local/bot.env`。
+- IP 封禁动作（协议 `ybb-ip-ban-v1`，独立读取 `OPS_IPBAN_SCRIPT` / `OPS_IPBAN_SSH_HOST` / 可选 `OPS_IPBAN_IDENTITY`）：
+  - `ipban <IP|CIDR> <到期时间 UTC ISO|-> <原因> <幂等键>` → 策略 CLI `ip-ban --target=<目标> --reason=<原因> (--expires-at=<ISO>|--permanent) --apply --key=<key>`；
+  - `ipunban <IP|CIDR> <原因> <幂等键>` → 策略 CLI `ip-unban --target=<目标> --reason=<原因> --apply --key=<key>`；
+  - `ipban-list [IP|CIDR]` → 策略 CLI `ip-ban-list [--target=<目标>] --all --limit=20`；
+  - 新动作同样只接受 `--ssh <alias>` / 可选 `-i <identity>`，不传 `--channel`；runner 严格校验 `protocol/action/outcome`、`operation_id`、`idempotent_replay`、`entry`（ban_id、规范 target、family、scope、prefixlen、mode、reason、created_at/expires_at/lifted_at、created_by/lifted_by、managed_by/source/requested_by 等）与 `items/total/active_only`，按请求绑定目标、永久/临时 `expires_at` 与 lifted 状态（重放允许已解封；非重放 ipban 成功要求 lifted_at 为空，ipunban 成功要求 lifted_at 非空），只透传白名单字段；拒绝/未知/超时/脱敏语义与账号封禁一致。
+- **部署同步**：部署机 `/opt/qqbot/local/ybbubble_ops_runner.py` 必须替换为仓库 `local-sync/ybbubble_ops_runner.py` 的新版本；`/opt/qqbot/local/ybbubble_ops_policy/` 下的 `client-version-policy.py` 需由运维从平台仓库同步到支持 `account-ban` / `account-unban` / `account-ban-list` 的版本；新增 `/opt/qqbot/local/ybbubble_ops_policy/ip-ban-policy.py`（来自平台仓库 `scripts/release/ip-ban-policy.py`）。部署机 `local/ybbubble_ops_internal.env` 新增 `OPS_IPBAN_SCRIPT`（`ip-ban-policy.py` 绝对路径）、`OPS_IPBAN_SSH_HOST`（复用现有受限 SSH alias `ybb-policy-prod`）、可选 `OPS_IPBAN_IDENTITY`（现有 `id_ed25519` 私钥路径），不新增 `QQBOT_OPS_*` 环境变量；沿用现有 `QQBOT_OPS_ALLOWED_GROUP` / `QQBOT_OPS_RUNNER` / `QQBOT_OPS_PYTHON` 与 `local/bot.env`。主机侧需同步新增 `ybb-ip-ban-run`、扩展 `ybb-player-allow`、sshd forced-command 接受 `ybb-ip-ban-v1`、操作员白名单 `YBB_IP_BAN_OPERATOR_IDS=1001`，并先用只读 `.ops ipban list` 与 TEST-NET 地址做封禁/解封联调；仓库文档不含真实群号、密钥、主机地址或测试 IP。
 
-**审计**：封禁/解封在调用 runner 前写入 `intent`（写失败拒绝执行），随后写 `result`；除既有字段外记录 `expires_at` / `permanent`、`ban_id`，`result` 摘要含 `outcome`、`idempotent_replay`、`operation_id`、`ban_id`、`error_code`、`revoked_sessions`、`revoked_tickets`（封禁列表含 `total`/`active_only`）。日志与群回复不暴露 token 或 SSH 细节，runner 原始 stderr 经脱敏与截断后只进本地日志。错误映射统一如下：`.ops dev` 动作保留策略 CLI stderr 中 `操作未完成：<原因>` 的业务提示（脱敏 token/SSH/URL/IP/路径并截断）；`ban/unban/ban-list` 保持通用中文错误，仅使用平台结构化 `rejected` 业务错误或通用提示。配置异常统一为“运维配置异常，请联系管理员。”；超时用各动作中文超时提示（封禁/解封结果未知时提示先用 `.ops ban list` 核对）；其余 SSH/传输/解析错误统一为“运维命令执行失败，请稍后重试或联系管理员。”（`ban/unban` 结果未知时用“运维命令执行失败，结果未知，请先用 `.ops ban list` 核对封禁状态。”并保留原幂等键重试）。封禁成功响应需与请求绑定校验（永久 ⇔ `expires_at` 为空、临时必须等于预览确定的 `expires_at`、非重放 ban 成功 `lifted_at` 为空、幂等重放 ban 允许 `lifted_at` 为空或整数并在解封时提示“幂等重放：该封禁已生效（当前已解封）”、unban 成功 `lifted_at` 非空）。封禁记录操作者同时兼容嵌套 `created_by`/`lifted_by` 对象与扁平 `*_type`/`*_id`/`*_tier` 字段（嵌套优先展示）。平台响应若缺少 `action` 按 `protocol + outcome` 分类，`rejected`/`unknown` JSON（含 `error_code`/`error`）无论在 stdout 还是 stderr、退出码是否非零都会解析。
+**审计**：封禁/解封与 IP 封禁/解封在调用 runner 前写入 `intent`（写失败拒绝执行），随后写 `result`；除既有字段外记录 `expires_at` / `permanent`、`ban_id`，IP 动作额外记录 `target` / `scope` / `prefix` / `mode` / `duration`，并写入顶层 `operation_id` / `outcome` / `error_code`；`result` 摘要含 `outcome`、`idempotent_replay`、`operation_id`、`ban_id`、`error_code`、`revoked_sessions`、`revoked_tickets`（封禁列表含 `total`/`active_only`，IP 动作摘要另含 `target`/`mode`）。日志与群回复不暴露 token 或 SSH 细节，runner 原始 stderr 经脱敏与截断后只进本地日志。错误映射统一如下：`.ops dev` 动作保留策略 CLI stderr 中 `操作未完成：<原因>` 的业务提示（脱敏 token/SSH/URL/IP/路径并截断）；账号/IP 封禁类动作保持通用中文错误，仅使用平台结构化 `rejected` 业务错误或通用提示。配置异常统一为“运维配置异常，请联系管理员。”；超时用各动作中文超时提示（封禁/解封结果未知时提示先用 `.ops ban list` 或 `.ops ipban list` 核对）；其余 SSH/传输/解析错误统一为“运维命令执行失败，请稍后重试或联系管理员。”（账号/IP 封禁与解封结果未知时用对应通用未知提示并保留原幂等键重试）。封禁成功响应需与请求绑定校验（永久 ⇔ `expires_at` 为空、临时必须等于预览确定的 `expires_at`、非重放 ban 成功 `lifted_at` 为空、幂等重放 ban 允许 `lifted_at` 为空或整数并在解封时提示“幂等重放：该封禁已生效（当前已解封）”、unban 成功 `lifted_at` 非空）。封禁记录操作者同时兼容嵌套 `created_by`/`lifted_by` 对象与扁平 `*_type`/`*_id`/`*_tier` 字段（嵌套优先展示）。平台响应若缺少 `action` 按 `protocol + outcome` 分类，`rejected`/`unknown` JSON（含 `error_code`/`error`）无论在 stdout 还是 stderr、退出码是否非零都会解析。
 
 **本地测试**：
 
