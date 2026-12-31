@@ -1447,3 +1447,232 @@ def test_new_ban_search_replaces_selection_and_pending(env, monkeypatch):
     assert '已封禁账号：-vVv-三坑地产-二号（用户 ID=202）' in reply(bot)
     run(bot, allowed_event('.ops ban select 1'), 'ban select 1')
     assert '没有待选择' in reply(bot)
+
+
+def _unban_ack_for(uid, reason='申诉通过', nickname='-vVv-三坑地产-夜殇大宝贝'):
+    ban = dict(UNBAN_ACK['ban'])
+    ban.update({'eims_user_id': uid, 'lift_reason': reason})
+    return dict(
+        UNBAN_ACK,
+        operation_id=f'op-unban-{uid}',
+        ban=ban,
+        target_profile={
+            'eims_user_id': uid,
+            'voice_name': nickname,
+            'character_name': '夜殇',
+        },
+    )
+
+
+def test_unban_nickname_search_select_confirm_and_audit(env):
+    bot = AsyncMock()
+    search_result = logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA)
+    with patch.object(logic, 'run_runner', return_value=search_result) as search_call:
+        run(bot, allowed_event('.ops unban 三坑 申诉通过', user='999999'), 'unban 三坑 申诉通过')
+        search_call.assert_called_once_with(
+            str(env.runner),
+            logic.Request(logic.SEARCH, reason='申诉通过', query='三坑', kind=logic.UNBAN),
+            python=sys.executable,
+        )
+    text = reply(bot)
+    assert '1. -vVv-三坑地产-夜殇大宝贝（角色名：夜殇） · 用户 ID=201' in text
+    assert '2. -vVv-三坑地产-二号（角色名：二号） · 用户 ID=202' in text
+    assert '.ops unban select <序号>' in text and '60 秒' in text
+    assert '解封原因：申诉通过' in text
+    records = audit_lines(env.audit)
+    assert len(records) == 1
+    assert records[0]['action'] == 'search' and records[0]['query'] == '三坑'
+    assert records[0]['reason'] == '申诉通过' and records[0]['operator_qq'] == '999999'
+
+    # 其他操作人 / 其他群不能使用候选；无权限限制，普通成员即可。
+    run(bot, allowed_event('.ops unban select 1', user='123456'), 'unban select 1')
+    assert '没有待选择' in reply(bot)
+    other = allowed_event('.ops unban select 1', user='999999')
+    other.group_id += 1
+    before = bot.send.await_count
+    run(bot, other, 'unban select 1')
+    assert bot.send.await_count == before
+    with patch.object(logic, 'run_runner') as not_called:
+        run(bot, allowed_event('.ops unban select 9', user='999999'), 'unban select 9')
+        not_called.assert_not_called()
+    assert '序号无效' in reply(bot) and '.ops unban select <序号>' in reply(bot)
+    assert len(audit_lines(env.audit)) == 1
+
+    run(bot, allowed_event('.ops unban select 1', user='999999'), 'unban select 1')
+    preview = reply(bot)
+    assert '即将解封账号：用户 ID=201（昵称：-vVv-三坑地产-夜殇大宝贝）' in preview
+    assert '原因：申诉通过' in preview
+    assert '说明：解封不会恢复已吊销的旧会话与票据。' in preview
+    assert '.ops confirm' in preview and '60 秒' in preview
+    assert len(audit_lines(env.audit)) == 1
+    run(bot, allowed_event('.ops unban select 1', user='999999'), 'unban select 1')
+    assert '没有待选择' in reply(bot)
+
+    ack = _unban_ack_for(201)
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.UNBAN, data=ack
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm', user='999999'), 'confirm')
+        confirm.assert_called_once()
+        args, kwargs = confirm.call_args
+        assert args == (str(env.runner), logic.Request(logic.UNBAN, 201, '申诉通过'))
+        key = kwargs['key']
+        assert key.startswith('qqbot-unban-') and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', key)
+        assert kwargs['python'] == sys.executable
+    text = reply(bot)
+    assert '已解封账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=201）' in text
+    assert '解封原因：申诉通过' in text and '解封时间：' in text
+    assert '说明：解封不会恢复' in text
+    records = audit_lines(env.audit)
+    assert [r['action'] for r in records] == ['search', logic.UNBAN, logic.UNBAN]
+    intent, record = records[1], records[2]
+    assert intent['phase'] == 'intent' and intent['ok'] is None
+    assert intent['user_id'] == 201 and intent['reason'] == '申诉通过'
+    assert intent['nickname'] == '-vVv-三坑地产-夜殇大宝贝'
+    assert intent['key'] == key and intent['operator_qq'] == '999999'
+    assert record['phase'] == 'result' and record['ok'] is True
+    assert record['action'] == logic.UNBAN and record['user_id'] == 201
+    assert record['ban_id'] == 'ban-uuid-1'
+    assert record['result']['operation_id'] == 'op-unban-201'
+    with patch.object(logic, 'run_runner') as again:
+        run(bot, allowed_event('.ops confirm', user='999999'), 'confirm')
+        again.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+
+def test_unban_nickname_quoted_and_generic_select(env):
+    bot = AsyncMock()
+    search_result = logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA)
+    with patch.object(logic, 'run_runner', return_value=search_result) as search_call:
+        run(bot, allowed_event('.ops unban "昵称 带 空格" 申诉 通过'), 'unban "昵称 带 空格" 申诉 通过')
+        search_call.assert_called_once_with(
+            str(env.runner),
+            logic.Request(logic.SEARCH, reason='申诉 通过', query='昵称 带 空格', kind=logic.UNBAN),
+            python=sys.executable,
+        )
+    text = reply(bot)
+    assert '.ops unban select <序号>' in text and '解封原因：申诉 通过' in text
+    run(bot, allowed_event('.ops select 1'), 'select 1')
+    preview = reply(bot)
+    assert '即将解封账号：用户 ID=201（昵称：-vVv-三坑地产-夜殇大宝贝）' in preview
+    assert '原因：申诉 通过' in preview
+    ack = _unban_ack_for(201, reason='申诉 通过')
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.UNBAN, data=ack
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        args, kwargs = confirm.call_args
+        assert args == (str(env.runner), logic.Request(logic.UNBAN, 201, '申诉 通过'))
+        assert kwargs['key'].startswith('qqbot-unban-')
+    assert '已解封账号：-vVv-三坑地产-夜殇大宝贝（用户 ID=201）' in reply(bot)
+
+
+def test_unban_select_cross_action_mismatch_and_replacement(env):
+    bot = AsyncMock()
+    search_result = logic.RunResult(ok=True, action=logic.SEARCH, data=SEARCH_DATA)
+    with patch.object(logic, 'run_runner', return_value=search_result):
+        run(bot, allowed_event('.ops unban 三坑 申诉甲', user='555555'), 'unban 三坑 申诉甲')
+    for wrong in ('.ops ban select 1', '.ops dev select 1'):
+        run(bot, allowed_event(wrong, user='555555'), wrong[5:])
+        assert '没有待选择' in reply(bot)
+    run(bot, allowed_event('.ops select 1', user='555555'), 'select 1')
+    assert '即将解封账号：用户 ID=201' in reply(bot)
+
+    with patch.object(logic, 'run_runner', return_value=search_result):
+        run(bot, allowed_event('.ops ban 三坑 刷屏 --days 1', user='444444'), 'ban 三坑 刷屏 --days 1')
+    run(bot, allowed_event('.ops unban select 1', user='444444'), 'unban select 1')
+    assert '没有待选择' in reply(bot)
+    run(bot, allowed_event('.ops ban select 1', user='444444'), 'ban select 1')
+    assert '即将封禁账号：用户 ID=201' in reply(bot)
+
+    # 新搜索替换旧候选；选择预览替换该操作人的旧 pending。
+    direct = logic.RunResult(ok=False, action=logic.LOOKUP, error='degrade')
+    with patch.object(logic, 'run_runner', return_value=direct):
+        run(bot, allowed_event('.ops unban 123 旧申诉', user='333333'), 'unban 123 旧申诉')
+    assert '即将解封账号：用户 ID=123' in reply(bot)
+    second_data = dict(
+        SEARCH_DATA,
+        items=[dict(SEARCH_DATA['items'][1])],
+        total=1,
+        truncated=False,
+    )
+    with patch.object(logic, 'run_runner', return_value=search_result):
+        run(bot, allowed_event('.ops unban 三坑 第一次申诉', user='333333'), 'unban 三坑 第一次申诉')
+    with patch.object(logic, 'run_runner', return_value=search_result_for(second_data)):
+        run(bot, allowed_event('.ops unban 二号 第二次申诉', user='333333'), 'unban 二号 第二次申诉')
+    run(bot, allowed_event('.ops unban select 1', user='333333'), 'unban select 1')
+    preview = reply(bot)
+    assert '即将解封账号：用户 ID=202（昵称：-vVv-三坑地产-二号）' in preview
+    assert '原因：第二次申诉' in preview
+    ack = _unban_ack_for(202, reason='第二次申诉', nickname='-vVv-三坑地产-二号')
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.UNBAN, data=ack
+    )) as confirm:
+        run(bot, allowed_event('.ops confirm', user='333333'), 'confirm')
+        assert confirm.call_args.args[1] == logic.Request(logic.UNBAN, 202, '第二次申诉')
+    assert '已解封账号：-vVv-三坑地产-二号（用户 ID=202）' in reply(bot)
+    run(bot, allowed_event('.ops unban select 1', user='333333'), 'unban select 1')
+    assert '没有待选择' in reply(bot)
+
+
+def test_unban_search_failure_empty_expiry_invalid_and_anonymous(env, monkeypatch):
+    bot = AsyncMock()
+    with patch.object(logic, 'run_runner') as run_runner:
+        for text in (
+            '.ops unban 0 原因',
+            '.ops unban 2147483648 原因',
+            '.ops unban 三坑',
+            '.ops unban "unterminated 原因',
+            '.ops unban "a b"原因',
+            '.ops unban select',
+            '.ops unban select 0',
+            '.ops unban select 1 2',
+        ):
+            run(bot, allowed_event(text), text[5:])
+            assert reply(bot) == logic.USAGE, text
+        run_runner.assert_not_called()
+    assert not env.audit.exists()
+
+    failed = logic.RunResult(ok=False, action=logic.SEARCH, error='SSH 连接失败')
+    with patch.object(logic, 'run_runner', return_value=failed):
+        run(bot, allowed_event('.ops unban 三坑 申诉通过'), 'unban 三坑 申诉通过')
+    assert '查询失败：SSH 连接失败' in reply(bot)
+    assert audit_lines(env.audit)[-1]['action'] == 'search'
+    assert audit_lines(env.audit)[-1]['ok'] is False
+    with patch.object(logic, 'run_runner') as not_called:
+        run(bot, allowed_event('.ops unban select 1'), 'unban select 1')
+        not_called.assert_not_called()
+    assert '没有待选择' in reply(bot)
+
+    empty = logic.RunResult(
+        ok=True, action=logic.SEARCH,
+        data=dict(SEARCH_DATA, items=[], total=0, truncated=False),
+    )
+    with patch.object(logic, 'run_runner', return_value=empty):
+        run(bot, allowed_event('.ops unban 三坑 申诉通过'), 'unban 三坑 申诉通过')
+    assert '未找到昵称包含「三坑」' in reply(bot)
+    run(bot, allowed_event('.ops unban select 1'), 'unban select 1')
+    assert '没有待选择' in reply(bot)
+
+    now = [100.0]
+    monkeypatch.setattr(
+        plugin, '_SELECTIONS', logic.PendingSelections(ttl=60, clock=lambda: now[0]),
+    )
+    with patch.object(logic, 'run_runner', return_value=search_result_for(SEARCH_DATA)):
+        run(bot, allowed_event('.ops unban 三坑 申诉通过'), 'unban 三坑 申诉通过')
+    now[0] += 61
+    run(bot, allowed_event('.ops unban select 1'), 'unban select 1')
+    assert '没有待选择' in reply(bot)
+    with patch.object(logic, 'run_runner') as not_called:
+        run(bot, allowed_event('.ops confirm'), 'confirm')
+        not_called.assert_not_called()
+    assert '没有待确认的操作' in reply(bot)
+
+    from nonebot.adapters.onebot.v11.event import Anonymous
+    anon = allowed_event('.ops unban 三坑 申诉通过')
+    anon.anonymous = Anonymous(id=80000000, name='匿名', flag='anon')
+    with patch.object(logic, 'run_runner') as not_called:
+        run(bot, anon, 'unban 三坑 申诉通过')
+        run(bot, allowed_event('.ops unban select 1', user='80000000'), 'unban select 1')
+        not_called.assert_not_called()
+    assert '匿名消息' in reply(bot)
