@@ -141,6 +141,20 @@ async def _record(
             f'[ybbubble_ops] runner 原始错误输出（已脱敏/截断）：'
             f'{logic.sanitize_log_text(result.raw_stderr)}'
         )
+    if result is not None and not result.ok and isinstance(result.data, dict):
+        detail = result.data.get('error_detail')
+        if not (isinstance(detail, str) and detail.strip()):
+            raw_error = result.data.get('error')
+            if (
+                isinstance(raw_error, str) and raw_error.strip()
+                and raw_error.strip() != result.error
+            ):
+                detail = raw_error
+        if isinstance(detail, str) and detail.strip():
+            logger.warning(
+                f'[ybbubble_ops] runner 业务错误原文（已脱敏/截断）：'
+                f'{logic.sanitize_log_text(detail)}'
+            )
     extra = ''
     if request is not None:
         if request.user_id:
@@ -379,8 +393,13 @@ async def _confirm(bot: Bot, event: GroupMessageEvent, operator: logic.Operator)
             f'{subject} key={operation_key}'
             + (f' nickname={operation.nickname}' if operation.nickname else ''),
         )
+        run_kwargs = {'key': operation_key, 'python': _PYTHON}
+        if request.action in logic.IP_MUTATION_ACTIONS:
+            requested_by = f'qq-{operator.qq_id}'
+            if logic._REQUESTED_BY_RE.fullmatch(requested_by):
+                run_kwargs['requested_by'] = requested_by
         result = await asyncio.to_thread(
-            logic.run_runner, _RUNNER, request, key=operation_key, python=_PYTHON,
+            logic.run_runner, _RUNNER, request, **run_kwargs,
         )
         resolved_nickname = logic.target_nickname(
             result, request.user_id, fallback=operation.nickname,

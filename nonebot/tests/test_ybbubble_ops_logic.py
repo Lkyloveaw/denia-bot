@@ -1041,6 +1041,8 @@ def test_parse_ban_commands(raw, expected):
         'ban 123 刷屏\x00 --permanent',
         'ban 123 刷\n屏 --permanent',
         'ban 123 刷\t屏 --permanent',
+        'ban 123 刷\x80屏 --permanent',
+        'ban 123 刷\x9f屏 --permanent',
         'ban 123 ' + 'a' * 501 + ' --permanent',
         'ban list 0',
         'ban list 123 extra',
@@ -2087,6 +2089,8 @@ def test_parse_ip_commands(raw, expected):
         'ipban 203.0.113.10 --hours 1',
         'ipban 203.0.113.10 原因\x00 --hours 1',
         'ipban 203.0.113.10 刷\n屏 --hours 1',
+        'ipban 203.0.113.10 原\x80因 --hours 1',
+        'ipban 203.0.113.10 原\x9f因 --hours 1',
         'ipban 203.0.113.10 ' + 'a' * 501 + ' --hours 1',
         'ipban 999.1.1.1 原因 --hours 1',
         'ipban 203.0.113.1/24 原因 --hours 1',
@@ -2108,6 +2112,8 @@ def test_parse_ip_commands(raw, expected):
         'ipunban 203.0.113.1/24 原因',
         'ipunban 203.0.112.0/23 原因',
         'ipunban 203.0.113.10 a\x01b',
+        'ipunban 203.0.113.10 a\x80b',
+        'ipunban 203.0.113.10 a\x9fb',
         'ipunban 203.0.113.10 ' + 'x' * 501,
         'ipban list 0',
         'ipban list 203.0.112.0/23',
@@ -2150,6 +2156,21 @@ def test_parse_ip_target_normalization_and_limits():
         ('::1', '不允许'),
         ('224.0.0.1', '不允许'),
         ('0.0.0.0', '不允许'),
+        ('10.0.0.0/24', '不允许'),
+        ('172.16.0.0/24', '不允许'),
+        ('192.168.0.0/24', '不允许'),
+        ('100.64.0.0/24', '不允许'),
+        ('198.18.0.0/24', '不允许'),
+        ('192.88.99.0/24', '不允许'),
+        ('192.0.0.0/24', '不允许'),
+        ('fc00::/64', '不允许'),
+        ('64:ff9b::/96', '不允许'),
+        ('::/96', '不允许'),
+        ('2001::/64', '不允许'),
+        ('2001:2::/64', '不允许'),
+        ('2002::/64', '不允许'),
+        ('::ffff:203.0.113.10/128', '不允许'),
+        ('ff00::/64', '不允许'),
         (' 203.0.113.10', '格式'),
         ('203.0.113.10 ', '格式'),
         ('', '格式'),
@@ -2159,6 +2180,19 @@ def test_parse_ip_target_normalization_and_limits():
         parsed, error = logic.parse_ip_target(bad)
         assert parsed is None and keyword in error, (bad, error)
     assert logic.parse_ip_target(None)[0] is None
+    # 显式允许 TEST-NET/文档测试段（与 helper 对齐以便封禁演练）。
+    for allowed, expected in (
+        ('192.0.2.0/24', logic.IpTarget('192.0.2.0/24', 'ipv4', 'cidr', 24)),
+        ('198.51.100.0/24', logic.IpTarget('198.51.100.0/24', 'ipv4', 'cidr', 24)),
+        ('203.0.113.0/24', logic.IpTarget('203.0.113.0/24', 'ipv4', 'cidr', 24)),
+        ('2001:db8::/64', logic.IpTarget('2001:db8::/64', 'ipv6', 'cidr', 64)),
+        ('2001:db8::1', logic.IpTarget('2001:db8::1', 'ipv6', 'ip', 128)),
+    ):
+        parsed, error = logic.parse_ip_target(allowed)
+        assert parsed == expected and error == '', (allowed, error)
+    # C1 控制字符在搜索关键字/原因中同样拒绝。
+    assert logic.parse_command('dev add 三坑\x80 联调') is None
+    assert logic.parse_command('dev add 三坑\x9f 联调') is None
 
 
 def test_make_ipban_request_validation_and_durations():
@@ -2369,9 +2403,28 @@ def test_parse_runner_output_ipunban_and_list_validation():
     wrong_action = dict(IPUNBAN_DATA, action='ip-ban')
     assert not logic.parse_runner_output('ipunban', 0, json.dumps(wrong_action), '', request).ok
     wrong_target = logic.Request(
-        logic.IPUNBAN, reason='误报', target='203.0.113.10', scope='ip', prefix=32,
+        logic.IPUNBAN, reason='误报', target='198.51.100.10', scope='ip', prefix=32,
     )
     assert not logic.parse_runner_output('ipunban', 0, json.dumps(IPUNBAN_DATA), '', wrong_target).ok
+    # H2：更宽 CIDR 解封包含的 /32 条目时允许 entry 被请求目标包含。
+    contained = dict(
+        IPUNBAN_DATA,
+        entry=dict(
+            IPUNBAN_DATA['entry'], target='203.0.113.10', scope='ip', prefixlen=32,
+            family='ipv4',
+        ),
+    )
+    contained_req = logic.Request(
+        logic.IPUNBAN, reason='误报', target='203.0.113.0/24',
+        scope='cidr', prefix=24,
+    )
+    assert logic.parse_runner_output('ipunban', 0, json.dumps(contained), '', contained_req).ok
+    # 等价的旧 /32 scope=cidr 也表示也接受并可通过重叠关系。
+    legacy_contained = dict(
+        contained,
+        entry=dict(contained['entry'], target='203.0.113.10/32', scope='cidr'),
+    )
+    assert logic.parse_runner_output('ipunban', 0, json.dumps(legacy_contained), '', contained_req).ok
 
     listed = logic.parse_runner_output('ipban-list', 0, json.dumps(IPBAN_LIST_DATA), '')
     assert listed.ok and listed.action == logic.IPBAN_LIST and listed.uncertain is False
@@ -2388,9 +2441,18 @@ def test_parse_runner_output_ipunban_and_list_validation():
     assert logic.parse_runner_output(
         'ipban-list', 0, json.dumps(filtered_data), '', filtered_req,
     ).ok
-    assert not logic.parse_runner_output(
+    # H3：list 过滤按 overlap/contains 语义校验，而非字符串精确相等。
+    assert logic.parse_runner_output(
         'ipban-list', 0, json.dumps(filtered_data), '',
         logic.Request(logic.IPBAN_LIST, target='203.0.113.0/24', scope='cidr', prefix=24),
+    ).ok
+    covering_data = dict(IPBAN_LIST_DATA, items=[IPBAN_LIST_DATA['items'][1]], total=1)
+    assert logic.parse_runner_output(
+        'ipban-list', 0, json.dumps(covering_data), '', filtered_req,
+    ).ok
+    assert not logic.parse_runner_output(
+        'ipban-list', 0, json.dumps(filtered_data), '',
+        logic.Request(logic.IPBAN_LIST, target='198.51.100.0/24', scope='cidr', prefix=24),
     ).ok
     bad_payloads = [
         dict(IPBAN_LIST_DATA, protocol='other'),
@@ -2434,6 +2496,18 @@ def test_parse_runner_output_ip_failure_classification():
         '',
     )
     assert '更宽' in covered.error
+    english = logic.parse_runner_output(
+        'ipunban', 1,
+        json.dumps({
+            'ok': False, 'outcome': 'rejected',
+            'error_code': 'IP_NOT_QQBOT_MANAGED',
+            'error': 'entry is not managed by qqbot',
+        }),
+        '',
+    )
+    assert not english.ok and english.uncertain is False
+    assert english.error == '该封禁条目非 qqbot 创建，不能通过此处解封'
+    assert english.data['error'] == 'entry is not managed by qqbot'
     unknown = logic.parse_runner_output(
         'ipban', 1, json.dumps({'ok': False, 'outcome': 'unknown', 'error': '主机结果未知'}), '',
     )
@@ -2726,3 +2800,102 @@ print(json.dumps(payload, ensure_ascii=False))
             assert '超时' in res.error
         else:
             assert '超时或结果未知' in res.error and '.ops ipban list' in res.error
+
+
+def test_ip_list_legacy_host_manual_entries_and_empty_reason():
+    legacy_v4 = {
+        'ban_id': 'legacy-v4',
+        'target': '203.0.113.10/32',
+        'family': 'ipv4',
+        'scope': 'cidr',
+        'prefixlen': 32,
+        'mode': 'permanent',
+        'reason': '',
+        'created_at': FIXED_TS,
+        'expires_at': None,
+        'lifted_at': None,
+        'managed_by': 'host-manual',
+        'source': 'host-manual',
+        'created_by': {'type': 'host', 'id': 'security'},
+    }
+    legacy_v6 = {
+        'ban_id': 'legacy-v6',
+        'target': '2001:db8::1/128',
+        'family': 'ipv6',
+        'scope': 'cidr',
+        'prefixlen': 128,
+        'mode': 'permanent',
+        'reason': '',
+        'created_at': FIXED_TS,
+        'expires_at': None,
+        'lifted_at': None,
+        'managed_by': 'host-manual',
+        'created_by': {'type': 'host', 'id': '-'},
+    }
+    qqbot_entry = dict(IPBAN_LIST_DATA['items'][0])
+    legacy_data = {
+        'ok': True,
+        'protocol': 'ybb-ip-ban-v1',
+        'action': 'ip-ban-list',
+        'outcome': 'ok',
+        'items': [legacy_v4, legacy_v6, qqbot_entry],
+        'total': 3,
+        'active_only': False,
+    }
+    assert logic.valid_ip_entry(legacy_v4, allow_host_manual_empty_reason=True)
+    assert logic.valid_ip_entry(legacy_v6, allow_host_manual_empty_reason=True)
+    assert not logic.valid_ip_entry(legacy_v4)
+    parsed = logic.parse_runner_output('ipban-list', 0, json.dumps(legacy_data), '')
+    assert parsed.ok
+    shown = logic.format_ipban_list_result(parsed, now=FIXED_TS)
+    assert '203.0.113.10（IPv4 单 IP，/32） · 永久封禁（生效中）' in shown
+    assert '2001:db8::1（IPv6 单 IP，/128） · 永久封禁（生效中）' in shown
+    assert '原因：（空）' in shown
+    assert 'managed_by=host-manual' in shown and 'source=host-manual' in shown
+    # 非 host-manual 条目空原因仍拒绝。
+    qqbot_empty_reason = dict(
+        qqbot_entry, reason='',
+    )
+    bad_data = dict(legacy_data, items=[qqbot_empty_reason], total=1)
+    bad = logic.parse_runner_output('ipban-list', 0, json.dumps(bad_data), '')
+    assert not bad.ok and bad.uncertain is False
+    # host-manual 的非单 IP 旧 /24 空原因也兼容；qqbot 写响应空原因仍拒绝。
+    legacy_24 = dict(
+        legacy_v4, ban_id='legacy-24', target='203.0.113.0/24', scope='cidr', prefixlen=24,
+    )
+    assert logic.valid_ip_entry(legacy_24, allow_host_manual_empty_reason=True)
+    assert not logic.valid_ip_entry(
+        dict(legacy_24, managed_by='qqbot', source='qqbot', created_by={'type': 'ssh', 'id': '1001'}),
+        allow_host_manual_empty_reason=True,
+    )
+    ban_empty_reason = dict(
+        IPBAN_DATA,
+        entry=dict(IPBAN_DATA['entry'], reason='', managed_by='host-manual', source='host-manual'),
+    )
+    assert not logic.parse_runner_output(
+        'ipban', 0, json.dumps(ban_empty_reason), '', _ipban_request(),
+    ).ok
+
+
+def test_run_runner_passes_requested_by_env_for_ip_actions(tmp_path):
+    body = '''import json, os, sys
+payload = dict(IPBAN_DATA)
+payload['operation_id'] = os.environ.get('QQBOT_OPS_REQUESTED_BY', '') or 'missing'
+print(json.dumps(payload, ensure_ascii=False))
+'''.replace('IPBAN_DATA', repr(IPBAN_DATA))
+    runner = _script(tmp_path, 'env_ipban_runner.py', body)
+    request = _ipban_request()
+    result = logic.run_runner(
+        str(runner), request, key='qqbot-ipban-1', python=sys.executable,
+        requested_by='qq-123456',
+    )
+    assert result.ok and result.data['operation_id'] == 'qq-123456'
+    missing = logic.run_runner(
+        str(runner), request, key='qqbot-ipban-1', python=sys.executable,
+    )
+    assert missing.ok and missing.data['operation_id'] == 'missing'
+    bad = logic.run_runner(
+        str(runner), request, key='qqbot-ipban-1', python=sys.executable,
+        requested_by='bad value!',
+    )
+    assert not bad.ok and 'requested_by' in bad.error

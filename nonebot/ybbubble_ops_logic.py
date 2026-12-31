@@ -92,6 +92,36 @@ IPV4_MIN_PREFIX = 24
 IPV6_MIN_PREFIX = 64
 IPBAN_PROTOCOL = 'ybb-ip-ban-v1'
 IPBAN_TARGET_MAX_LEN = 64
+# 与 helper/CLI 对齐的保留/特殊用途段（显式排除 TEST-NET 文档段以便测试封禁演练）。
+IP_RESERVED_NETWORKS = tuple(
+    ipaddress.ip_network(value)
+    for value in (
+        '0.0.0.0/8',
+        '10.0.0.0/8',
+        '100.64.0.0/10',
+        '127.0.0.0/8',
+        '169.254.0.0/16',
+        '172.16.0.0/12',
+        '192.0.0.0/24',
+        '192.88.99.0/24',
+        '192.168.0.0/16',
+        '198.18.0.0/15',
+        '224.0.0.0/4',
+        '240.0.0.0/4',
+        '::/128',
+        '::1/128',
+        '::/96',
+        '::ffff:0:0/96',
+        '64:ff9b::/96',
+        '100::/64',
+        '2001::/32',
+        '2001:2::/48',
+        '2002::/16',
+        'fc00::/7',
+        'fe80::/10',
+        'ff00::/8',
+    )
+)
 MAX_BAN_LIST_DISPLAY = 10
 MAX_LIST_REASON_DISPLAY = 80
 MAX_SEARCH_QUERY = 64
@@ -175,7 +205,7 @@ SELECTION_EXPIRED_TEXT = (
 
 _KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
 # 控制字符与 Unicode 行分隔符：拒绝进入 reason，展示字段替换为空格，避免伪造行/污染 JSONL。
-_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f\x85\u2028\u2029]')
+_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 _REDACTIONS = (
     (re.compile(r'(?i)(token|password|passwd|secret|authorization|api[_-]?key)\s*[=:]\s*\S+'), r'\1=[redacted]'),
     (re.compile(r'(?i)(bearer|basic)\s+\S+'), r'\1 [redacted]'),
@@ -637,8 +667,12 @@ def parse_ip_target(value: object) -> tuple[IpTarget | None, str]:
     if (
         network.is_unspecified or network.is_loopback or network.is_multicast
         or network.is_link_local or network.is_reserved
+        or any(
+            reserved.version == network.version and reserved.overlaps(network)
+            for reserved in IP_RESERVED_NETWORKS
+        )
     ):
-        return None, '不允许操作本机/保留/组播/链路本地地址'
+        return None, '不允许操作本机/私网/保留/组播/链路本地地址'
     if network.prefixlen == network.max_prefixlen:
         canonical = str(network.network_address)
         scope = 'ip'
@@ -1350,8 +1384,33 @@ def _valid_ip_meta_string(value: object, limit: int = 32, pattern=None) -> bool:
     return pattern.fullmatch(value) is not None if pattern is not None else True
 
 
-def valid_ip_entry(item: object, *, expected_target: str | None = None) -> bool:
-    """校验 ybb-ip-ban-v1 entry：目标规范化、family/scope/prefix/mode 与时间字段严格一致。"""
+def _is_host_manual_entry(item: dict) -> bool:
+    if item.get('managed_by') == 'host-manual' or item.get('source') == 'host-manual':
+        return True
+    created_by = item.get('created_by')
+    return isinstance(created_by, dict) and created_by.get('type') == 'host'
+
+
+def _ip_network_of_target(target_value: object):
+    parsed, _ = parse_ip_target(target_value)
+    if parsed is None:
+        return None
+    return ipaddress.ip_network(parsed.target, strict=True)
+
+
+def _ip_targets_overlap(left: object, right: object) -> bool:
+    left_net = _ip_network_of_target(left)
+    right_net = _ip_network_of_target(right)
+    if left_net is None or right_net is None or left_net.version != right_net.version:
+        return False
+    return left_net.overlaps(right_net)
+
+
+def valid_ip_entry(
+    item: object, *, expected_target: str | None = None,
+    allow_host_manual_empty_reason: bool = False,
+) -> bool:
+    """校验 ybb-ip-ban-v1 entry：等价规范表示兼容旧 /32、/128 与 host-manual 空原因。"""
     if not isinstance(item, dict):
         return False
     ban_id = item.get('ban_id')
@@ -1373,9 +1432,6 @@ def valid_ip_entry(item: object, *, expected_target: str | None = None) -> bool:
         and 0 < len(target_value) <= IPBAN_TARGET_MAX_LEN
         and (expected_target is None or target_value == expected_target)
         and isinstance(reason, str)
-        and 1 <= len(reason) <= MAX_BAN_REASON_LENGTH
-        and bool(reason.strip())
-        and not _CONTROL_RE.search(reason)
         and type(created_at) is int and 0 <= created_at <= MAX_TIMESTAMP
         and (
             expires_at is None
@@ -1393,9 +1449,9 @@ def valid_ip_entry(item: object, *, expected_target: str | None = None) -> bool:
         return False
     parsed, _ = parse_ip_target(target_value)
     if (
-        parsed is None or parsed.target != target_value
-        or parsed.family != family or parsed.scope != scope
-        or parsed.prefix != prefixlen
+        parsed is None or parsed.family != family or parsed.prefix != prefixlen
+        or (parsed.scope == 'ip' and scope not in ('ip', 'cidr'))
+        or (parsed.scope == 'cidr' and scope != 'cidr')
     ):
         return False
     if mode == 'permanent':
@@ -1419,6 +1475,15 @@ def valid_ip_entry(item: object, *, expected_target: str | None = None) -> bool:
         isinstance(lift_reason, str)
         and len(lift_reason) <= MAX_BAN_REASON_LENGTH
         and not _CONTROL_RE.search(lift_reason)
+    ):
+        return False
+    if reason == '':
+        if not (allow_host_manual_empty_reason and _is_host_manual_entry(item)):
+            return False
+    elif not (
+        1 <= len(reason) <= MAX_BAN_REASON_LENGTH
+        and bool(reason.strip())
+        and not _CONTROL_RE.search(reason)
     ):
         return False
     return True
@@ -1450,11 +1515,12 @@ def valid_ipban_result(data: object, request: Request | None = None) -> bool:
         return False
     replay = data.get('idempotent_replay') is True
     if request is not None:
-        if entry['target'] != request.target:
-            return False
-        if request.scope and entry['scope'] != request.scope:
-            return False
-        if request.prefix is not None and entry['prefixlen'] != request.prefix:
+        request_target, _ = parse_ip_target(request.target)
+        entry_target, _ = parse_ip_target(entry['target'])
+        if (
+            request_target is None or entry_target is None
+            or request_target.target != entry_target.target
+        ):
             return False
         if request.permanent:
             if entry['mode'] != 'permanent' or entry['expires_at'] is not None:
@@ -1478,11 +1544,7 @@ def valid_ipunban_result(data: object, request: Request | None = None) -> bool:
     if not valid_ip_entry(entry):
         return False
     if request is not None:
-        if entry['target'] != request.target:
-            return False
-        if request.scope and entry['scope'] != request.scope:
-            return False
-        if request.prefix is not None and entry['prefixlen'] != request.prefix:
+        if not _ip_targets_overlap(request.target, entry['target']):
             return False
     if entry['lifted_at'] is None:
         return False
@@ -1512,16 +1574,17 @@ def valid_ipban_list_result(data: object, request: Request | None = None) -> boo
         and type(active_only) is bool
     ):
         return False
-    expected = request.target if request is not None and request.target else None
+    filter_target = request.target if request is not None and request.target else None
     seen: set[str] = set()
     for item in items:
-        if not valid_ip_entry(item, expected_target=expected):
+        if not valid_ip_entry(item, allow_host_manual_empty_reason=True):
+            return False
+        if filter_target is not None and not _ip_targets_overlap(filter_target, item['target']):
             return False
         if item['ban_id'] in seen:
             return False
         seen.add(item['ban_id'])
     return True
-
 
 def parse_runner_output(
     action: str,
@@ -1551,11 +1614,13 @@ def parse_runner_output(
         if type(data) is dict and data.get('ok') is False:
             error = data.get('error')
             code = data.get('error_code')
-            if not (isinstance(error, str) and error.strip()):
+            outcome = data.get('outcome')
+            if outcome == 'rejected' and isinstance(code, str) and code in ERROR_CODE_MESSAGES:
+                error = ERROR_CODE_MESSAGES[code]
+            elif not (isinstance(error, str) and error.strip()):
                 error = ERROR_CODE_MESSAGES.get(code, '') if isinstance(code, str) else ''
             error = error.strip() if isinstance(error, str) and error.strip() else '运维命令执行失败'
             error = sanitize_log_text(error, 500) or '运维命令执行失败'
-            outcome = data.get('outcome')
             if outcome == 'rejected':
                 uncertain = False
             elif outcome == 'unknown':
@@ -1582,11 +1647,13 @@ def parse_runner_output(
         if type(data) is dict and data.get('ok') is False:
             error = data.get('error')
             code = data.get('error_code')
-            if not (isinstance(error, str) and error.strip()):
+            outcome = data.get('outcome')
+            if outcome == 'rejected' and isinstance(code, str) and code in ERROR_CODE_MESSAGES:
+                error = ERROR_CODE_MESSAGES[code]
+            elif not (isinstance(error, str) and error.strip()):
                 error = ERROR_CODE_MESSAGES.get(code, '') if isinstance(code, str) else ''
             error = error.strip() if isinstance(error, str) and error.strip() else '运维命令执行失败'
             error = sanitize_log_text(error, 500) or '运维命令执行失败'
-            outcome = data.get('outcome')
             if outcome == 'rejected':
                 uncertain = False
             elif outcome == 'unknown':
@@ -1636,6 +1703,7 @@ def run_runner(
     key: str | None = None,
     python: str | None = None,
     timeout: int = DEFAULT_TIMEOUT,
+    requested_by: str | None = None,
 ) -> RunResult:
     problem = runner_error(runner)
     if problem:
@@ -1644,6 +1712,12 @@ def run_runner(
         argv = build_runner_argv(python or sys.executable, runner, request, key=key)
     except ValueError as exc:
         return RunResult(ok=False, action=request.action, error=f'参数无效：{exc}')
+    proc_env = None
+    if requested_by is not None:
+        if not isinstance(requested_by, str) or not _REQUESTED_BY_RE.fullmatch(requested_by):
+            return RunResult(ok=False, action=request.action, error='参数无效：invalid requested_by')
+        proc_env = os.environ.copy()
+        proc_env['QQBOT_OPS_REQUESTED_BY'] = requested_by
     try:
         proc = subprocess.run(
             argv,
@@ -1653,6 +1727,7 @@ def run_runner(
             errors='replace',
             timeout=timeout,
             check=False,
+            env=proc_env,
         )
     except subprocess.TimeoutExpired:
         if request.action in ACCOUNT_MUTATION_ACTIONS:

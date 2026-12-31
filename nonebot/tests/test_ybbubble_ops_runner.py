@@ -111,6 +111,7 @@ def policy(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv('OPS_IPBAN_SCRIPT', str(script))
     monkeypatch.setenv('OPS_IPBAN_SSH_HOST', 'ipban-alias')
     monkeypatch.delenv('OPS_IPBAN_IDENTITY', raising=False)
+    monkeypatch.delenv('QQBOT_OPS_REQUESTED_BY', raising=False)
     monkeypatch.setenv('FAKE_RECORD', str(record))
     monkeypatch.delenv('FAKE_RESPONSE', raising=False)
     monkeypatch.delenv('FAKE_RESPONSE_STDERR', raising=False)
@@ -870,7 +871,9 @@ def test_runner_ip_rejected_unknown_contract_and_binding(policy):
         response=secret_rejected, rc=1,
     )
     assert out['outcome'] == 'rejected' and out['uncertain'] is False
+    assert out['error'] == '无权执行该封禁操作'
     assert 'SECRET123' not in out['error'] and 'ipban-alias' not in out['error']
+    assert out['error_detail'] == 'ssh [redacted] token=[redacted] 失败'
 
     # 请求绑定负例：永久/临时 expires_at 不匹配、非重放 lifted_at 非空。
     out = policy.call(
@@ -946,7 +949,16 @@ def test_runner_ip_rejected_unknown_contract_and_binding(policy):
         out = policy.call(['ipban-list'], response=bad)
         assert out['ok'] is False and out['uncertain'] is False
         assert out['error'] == '内部策略响应格式无效'
+    # H3：list 过滤按 overlap/contains 关系校验。
     out = policy.call(['ipban-list', '203.0.113.10'], response=dict(
+        IP_LIST_OK, items=[IP_LIST_OK['items'][1]], total=1,
+    ))
+    assert out['ok'] is True and out['items'][0]['target'] == '203.0.113.0/24'
+    out = policy.call(['ipban-list', '203.0.113.0/24'], response=dict(
+        IP_LIST_OK, items=[IP_LIST_OK['items'][0]], total=1,
+    ))
+    assert out['ok'] is True and out['items'][0]['target'] == '203.0.113.10'
+    out = policy.call(['ipban-list', '198.51.100.10'], response=dict(
         IP_LIST_OK, items=[IP_LIST_OK['items'][1]], total=1,
     ))
     assert out['ok'] is False and out['uncertain'] is False
@@ -1001,8 +1013,20 @@ def test_runner_ip_transport_timeout_and_config(policy, monkeypatch):
         ['ipban', '203.0.112.0/23', IP_EXPIRES_ISO, '原因', 'k'],
         ['ipban', '203.0.113.1/24', IP_EXPIRES_ISO, '原因', 'k'],
         ['ipban', '127.0.0.1', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '10.0.0.0/24', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '100.64.0.0/24', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '172.16.0.0/24', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '192.168.0.0/24', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '198.18.0.0/24', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '192.88.99.0/24', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '64:ff9b::/96', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '::/96', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '2002::/64', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', 'fc00::/64', IP_EXPIRES_ISO, '原因', 'k'],
         ['ipban', '2001:db8::/56', IP_EXPIRES_ISO, '原因', 'k'],
         ['ipban', 'fe80::1%eth0', IP_EXPIRES_ISO, '原因', 'k'],
+        ['ipban', '203.0.113.0/24', IP_EXPIRES_ISO, '原\x80因', 'k'],
+        ['ipban', '203.0.113.0/24', IP_EXPIRES_ISO, '原\x9f因', 'k'],
         ['ipban', '203.0.113.0/24', '2027-01-01 00:00:00', '原因', 'k'],
         ['ipban', '203.0.113.0/24', '2027-02-30T00:00:00Z', '原因', 'k'],
         ['ipban', '203.0.113.0/24', IP_EXPIRES_ISO, '', 'k'],
@@ -1025,3 +1049,150 @@ def test_runner_rejects_invalid_ip_arguments_without_calling_cli(policy, args):
     out = policy.call(args, response=IPBAN_OK)
     assert out['ok'] is False and out['uncertain'] is False
     assert policy.calls() == []
+
+
+def test_runner_ip_legacy_host_manual_list_and_empty_reason(policy):
+    legacy_v4 = {
+        'ban_id': 'legacy-v4',
+        'target': '203.0.113.10/32',
+        'family': 'ipv4',
+        'scope': 'cidr',
+        'prefixlen': 32,
+        'mode': 'permanent',
+        'reason': '',
+        'created_at': TS,
+        'expires_at': None,
+        'lifted_at': None,
+        'managed_by': 'host-manual',
+        'source': 'host-manual',
+        'created_by': {'type': 'host', 'id': 'security'},
+    }
+    legacy_v6 = {
+        'ban_id': 'legacy-v6',
+        'target': '2001:db8::1/128',
+        'family': 'ipv6',
+        'scope': 'cidr',
+        'prefixlen': 128,
+        'mode': 'permanent',
+        'reason': '',
+        'created_at': TS,
+        'expires_at': None,
+        'lifted_at': None,
+        'managed_by': 'host-manual',
+        'created_by': {'type': 'host', 'id': '-'},
+    }
+    qqbot_entry = dict(IPBAN_OK['entry'])
+    payload = {
+        'protocol': 'ybb-ip-ban-v1',
+        'action': 'ip-ban-list',
+        'outcome': 'ok',
+        'items': [legacy_v4, legacy_v6, qqbot_entry],
+        'total': 3,
+        'active_only': False,
+    }
+    out = policy.call(['ipban-list'], response=payload)
+    assert out['ok'] is True and out['total'] == 3
+    normalized_v4, normalized_v6 = out['items'][0], out['items'][1]
+    assert normalized_v4['target'] == '203.0.113.10'
+    assert normalized_v4['scope'] == 'ip' and normalized_v4['prefixlen'] == 32
+    assert normalized_v4['reason'] == '' and normalized_v4['managed_by'] == 'host-manual'
+    assert normalized_v6['target'] == '2001:db8::1'
+    assert normalized_v6['scope'] == 'ip' and normalized_v6['prefixlen'] == 128
+    # H3 + H1：单 IP 过滤返回覆盖它的旧 /24 等条目。
+    out = policy.call(['ipban-list', '203.0.113.10'], response=dict(
+        payload, items=[legacy_v4], total=1,
+    ))
+    assert out['ok'] is True
+    # qqbot 条目空 reason 仍拒绝；非 qqbot 空 reason 在写响应中拒绝。
+    qqbot_empty = dict(qqbot_entry, reason='')
+    out = policy.call(['ipban-list'], response=dict(
+        payload, items=[qqbot_empty], total=1,
+    ))
+    assert out['ok'] is False and out['uncertain'] is False
+    ban_with_empty = dict(
+        IPBAN_OK,
+        entry=dict(IPBAN_OK['entry'], reason='', managed_by='host-manual', source='host-manual'),
+    )
+    out = policy.call(
+        ['ipban', '203.0.113.0/24', IP_EXPIRES_ISO, '端口扫描', 'k1'],
+        response=ban_with_empty,
+    )
+    assert out['ok'] is False and out['uncertain'] is True
+
+
+def test_runner_ipunban_contained_entry_and_requested_by(policy, monkeypatch):
+    contained = {
+        **IPUNBAN_OK,
+        'entry': {
+            **IPUNBAN_OK['entry'],
+            'target': '203.0.113.10',
+            'scope': 'ip',
+            'prefixlen': 32,
+        },
+    }
+    out = policy.call(['ipunban', '203.0.113.0/24', '误报', 'k1'], response=contained)
+    assert out['ok'] is True and out['entry']['target'] == '203.0.113.10'
+    # 旧 /32 scope=cidr 等价形式也允许。
+    legacy_contained = {
+        **contained,
+        'entry': {**contained['entry'], 'target': '203.0.113.10/32', 'scope': 'cidr'},
+    }
+    out = policy.call(['ipunban', '203.0.113.0/24', '误报', 'k1'], response=legacy_contained)
+    assert out['ok'] is True and out['entry']['target'] == '203.0.113.10'
+    assert out['entry']['scope'] == 'ip'
+    not_overlap = {
+        **IPUNBAN_OK,
+        'entry': {
+            **IPUNBAN_OK['entry'], 'target': '198.51.100.10',
+            'scope': 'ip', 'prefixlen': 32,
+        },
+    }
+    out = policy.call(['ipunban', '203.0.113.0/24', '误报', 'k1'], response=not_overlap)
+    assert out['ok'] is False and out['uncertain'] is True
+
+    monkeypatch.setenv('QQBOT_OPS_REQUESTED_BY', 'qq-123456')
+    out = policy.call(
+        ['ipban', '203.0.113.0/24', IP_EXPIRES_ISO, '端口扫描', 'k2'],
+        response=IPBAN_OK,
+    )
+    assert out['ok'] is True
+    assert '--requested-by=qq-123456' in policy.calls()[-1]
+    out = policy.call(['ipunban', '203.0.113.0/24', '误报', 'k2'], response=IPUNBAN_OK)
+    assert out['ok'] is True
+    assert '--requested-by=qq-123456' in policy.calls()[-1]
+    assert '--requested-by' not in json.dumps(policy.call(
+        ['ipban-list'], response=IP_LIST_OK,
+    ))
+    # 非法 requested-by 环境值被忽略，不影响请求。
+    monkeypatch.setenv('QQBOT_OPS_REQUESTED_BY', 'bad value!')
+    out = policy.call(['ipban-list'], response=IP_LIST_OK)
+    assert out['ok'] is True
+    assert '--requested-by' not in policy.calls()[-1]
+
+
+def test_runner_ip_rejected_error_code_maps_chinese(policy):
+    payload = {
+        'protocol': 'ybb-ip-ban-v1',
+        'outcome': 'rejected',
+        'error_code': 'IP_NOT_QQBOT_MANAGED',
+        'error': 'entry is not managed by qqbot',
+    }
+    out = policy.call(
+        ['ipunban', '203.0.113.0/24', '误报', 'k1'], response=payload, rc=1,
+    )
+    assert out['ok'] is False and out['outcome'] == 'rejected'
+    assert out['error'] == '该封禁条目非 qqbot 创建，不能通过此处解封'
+    assert out['error_code'] == 'IP_NOT_QQBOT_MANAGED'
+    assert out['error_detail'] == 'entry is not managed by qqbot'
+    payload2 = {
+        'protocol': 'ybb-ip-ban-v1',
+        'outcome': 'rejected',
+        'error_code': 'IP_ALREADY_BANNED',
+        'error': 'IP already banned',
+    }
+    out = policy.call(
+        ['ipban', '203.0.113.0/24', IP_EXPIRES_ISO, '端口扫描', 'k2'],
+        response=payload2, rc=1,
+    )
+    assert out['error'] == '该 IP/CIDR 已处于封禁中'
+    assert out['error_detail'] == 'IP already banned'

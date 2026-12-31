@@ -1785,6 +1785,7 @@ def test_ipban_preview_confirm_and_audit_regular_member(env, monkeypatch):
         key = kwargs['key']
         assert key.startswith('qqbot-ipban-') and re.fullmatch(r'[A-Za-z0-9._:-]{1,128}', key)
         assert kwargs['python'] == sys.executable
+        assert kwargs['requested_by'] == 'qq-999999'
     text = reply(bot)
     assert '已封禁 IP：203.0.113.0/24（IPv4 CIDR，/24）' in text
     assert '封禁原因：端口扫描' in text and '封禁模式：临时封禁（24 小时）' in text
@@ -1832,6 +1833,7 @@ def test_ipban_preview_confirm_and_audit_regular_member(env, monkeypatch):
             ),
         )
         assert kwargs['key'].startswith('qqbot-ipunban-')
+        assert kwargs['requested_by'] == 'qq-999999'
     text = reply(bot)
     assert '已解封 IP：203.0.113.0/24（IPv4 CIDR，/24）' in text
     assert '解封原因：误报' in text and '解封时间：' in text
@@ -2031,3 +2033,61 @@ def test_ip_commands_invalid_permissions_and_group(env):
         assert '匿名消息' in reply(bot)
         run_runner.assert_not_called()
     assert not env.audit.exists()
+
+
+def test_ip_list_legacy_host_manual_and_rejected_error_logging(env):
+    bot = AsyncMock()
+    legacy_v4 = {
+        'ban_id': 'legacy-v4',
+        'target': '203.0.113.10/32',
+        'family': 'ipv4',
+        'scope': 'cidr',
+        'prefixlen': 32,
+        'mode': 'permanent',
+        'reason': '',
+        'created_at': IP_TS,
+        'expires_at': None,
+        'lifted_at': None,
+        'managed_by': 'host-manual',
+        'source': 'host-manual',
+        'created_by': {'type': 'host', 'id': 'security'},
+    }
+    legacy_list = {
+        'ok': True,
+        'protocol': 'ybb-ip-ban-v1',
+        'action': 'ip-ban-list',
+        'outcome': 'ok',
+        'items': [legacy_v4],
+        'total': 1,
+        'active_only': False,
+    }
+    with patch.object(logic, 'run_runner', return_value=logic.RunResult(
+        ok=True, action=logic.IPBAN_LIST, data=legacy_list
+    )):
+        run(bot, allowed_event('.ops ipban list', user='888888'), 'ipban list')
+    text = reply(bot)
+    assert '203.0.113.10（IPv4 单 IP，/32） · 永久封禁（生效中）' in text
+    assert '原因：（空）' in text and 'managed_by=host-manual' in text
+    assert audit_lines(env.audit)[-1]['ok'] is True
+
+    # helper 英文 rejected 文案经 error_code 映射中文展示，原文只进脱敏本地日志。
+    run(bot, allowed_event('.ops ipunban 203.0.113.0/24 误报', user='888888'), 'ipunban 203.0.113.0/24 误报')
+    rejected = logic.RunResult(
+        ok=False, action=logic.IPUNBAN,
+        error='该封禁条目非 qqbot 创建，不能通过此处解封',
+        data={
+            'ok': False, 'outcome': 'rejected',
+            'error_code': 'IP_NOT_QQBOT_MANAGED',
+            'error': 'entry is not managed by qqbot',
+        },
+        uncertain=False,
+    )
+    with patch.object(plugin, 'logger') as mock_logger,             patch.object(logic, 'run_runner', return_value=rejected):
+        run(bot, allowed_event('.ops confirm', user='888888'), 'confirm')
+    text = reply(bot)
+    assert text.startswith('操作未完成：该封禁条目非 qqbot 创建，不能通过此处解封')
+    assert 'entry is not managed' not in text
+    logged = '\n'.join(str(call) for call in mock_logger.warning.call_args_list)
+    assert '业务错误原文' in logged and 'entry is not managed by qqbot' in logged
+    assert audit_lines(env.audit)[-1]['result']['error_code'] == 'IP_NOT_QQBOT_MANAGED'
+    assert audit_lines(env.audit)[-1]['error_code'] == 'IP_NOT_QQBOT_MANAGED'
