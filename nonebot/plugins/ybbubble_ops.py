@@ -54,12 +54,7 @@ except ImportError:  # 不是从 nonebot 目录启动的，把工程根补进 sy
 __plugin_meta__ = PluginMetadata(
     name='Ybbubble-Ops',
     description='YBBubble 运维：测试人员名单与账号封禁（仅限指定群，封禁仅超管）',
-    usage=(
-        '.ops dev list | .ops dev add <用户 ID|昵称> <原因> | '
-        '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm | '
-        '.ops ban <用户 ID> <原因> --days N|--permanent | .ops unban <用户 ID> <原因> | '
-        '.ops ban list [用户 ID] | .ops confirm'
-    ),
+    usage=logic.USAGE,
 )
 
 _ALLOWED_GROUP = get_private('QQBOT_OPS_ALLOWED_GROUP')

@@ -101,11 +101,22 @@ ERROR_CODE_MESSAGES = {
 AUDIT_PATH = Path(__file__).resolve().parent / 'data' / 'ybbubble_ops_audit.jsonl'
 
 USAGE = (
-    '用法：.ops dev list | .ops dev add <用户 ID|昵称> <原因> | '
-    '.ops dev select <序号> | .ops dev remove <用户 ID> <原因> | .ops dev confirm | '
-    '.ops ban <用户 ID> <原因> --days <1-3650> | .ops ban <用户 ID> <原因> --permanent | '
-    '.ops unban <用户 ID> <原因> | .ops ban list [用户 ID] | .ops confirm'
-    '（仅限指定群；封禁/解封仅超管；添加/移除/封禁/解封需二次确认）'
+    'Ybbubble 运维命令（仅限指定群）\n'
+    '测试名单（群成员可用）：\n'
+    '  .ops dev list — 查看测试人员名单\n'
+    '  .ops dev add <用户 ID|昵称> <原因> — 添加测试人员\n'
+    '  .ops dev select <序号> — 选择昵称搜索候选\n'
+    '  .ops dev remove <用户 ID> <原因> — 移除测试人员\n'
+    '账号封禁（仅超级管理员）：\n'
+    '  .ops ban <用户 ID> <原因> --days <1-3650>\n'
+    '  .ops ban <用户 ID> <原因> --permanent\n'
+    '  .ops unban <用户 ID> <原因>\n'
+    '  .ops ban list [用户 ID]\n'
+    '确认：\n'
+    '  .ops confirm — 确认待处理操作（60 秒内，仅本人）\n'
+    '  .ops dev confirm — 同上（兼容旧写法）\n'
+    '添加/移除/封禁/解封需预览后二次确认；'
+    '结果未知时封禁/解封可在 600 秒内用 .ops confirm 重试。'
 )
 BUSY_TEXT = '已有 Ybbubble-Ops 操作正在执行，请稍后再试。'
 CONFIRM_EXPIRED_TEXT = (
