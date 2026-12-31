@@ -21,6 +21,8 @@
 - `.ops ban <昵称> <原因> --days N|--permanent`：按昵称搜索候选，同一操作人
   60 秒内发送 `.ops ban select <序号>`（或 `.ops select <序号>`）选择后预览封禁；
 - `.ops unban <用户 ID> <原因>`：查询昵称后预览解封；
+- `.ops unban <昵称> <原因>`：按昵称搜索候选，同一操作人 60 秒内发送
+  `.ops unban select <序号>`（或 `.ops select <序号>`）选择后预览解封；
 - `.ops ban list [用户 ID]`：只读查询封禁记录。
 
 提交结果未知时待确认状态保留 600 秒，可再次 `confirm` 复用原幂等键重试。
@@ -74,9 +76,10 @@ gate_logic.register_help_rows([
     ('ops dev confirm', '确认并提交待处理的添加/移除操作（仅指定群）'),
     ('ops ban <用户 ID|昵称> <原因> --days N|--permanent', '按 ID 预览封禁，或按昵称搜索候选（群成员可用、仅指定群）'),
     ('ops ban select <序号>', '60 秒内选择封禁昵称搜索候选，随后发送 .ops confirm 提交（仅指定群）'),
-    ('ops unban <用户 ID> <原因>', '预览解封账号，60 秒内发送 .ops confirm 提交（群成员可用、仅指定群）'),
+    ('ops unban <用户 ID|昵称> <原因>', '按 ID 预览解封，或按昵称搜索候选（群成员可用、仅指定群）'),
+    ('ops unban select <序号>', '60 秒内选择解封昵称搜索候选，随后发送 .ops confirm 提交（仅指定群）'),
     ('ops ban list [用户 ID]', '查看封禁记录（群成员可用、仅指定群）'),
-    ('ops select <序号>', '60 秒内选择最近的昵称搜索候选（dev 或封禁，仅指定群）'),
+    ('ops select <序号>', '60 秒内选择最近的昵称搜索候选（dev/封禁/解封，仅指定群）'),
     ('ops confirm', '确认并提交待处理的添加/移除/封禁/解封操作（仅指定群）'),
 ])
 
@@ -184,14 +187,17 @@ async def _search_add(
         if result.ok and isinstance(result.data, dict):
             items = result.data.get('items')
             if isinstance(items, list) and items:
-                is_ban = request.kind == logic.BAN
+                if request.kind in (logic.BAN, logic.UNBAN):
+                    action = request.kind
+                else:
+                    action = logic.GRANT
                 _SELECTIONS.put(
                     key,
                     logic.SearchSelection(
                         request.query,
                         request.reason,
                         tuple(items),
-                        action=logic.BAN if is_ban else logic.GRANT,
+                        action=action,
                         days=request.days,
                         permanent=request.permanent,
                     ),
@@ -203,6 +209,12 @@ async def _search_add(
                 select_command='.ops ban select',
                 reason_label='封禁原因',
                 extra_hint=extra,
+            )
+        elif request.kind == logic.UNBAN:
+            reply = logic.format_search_result(
+                result, request.query, request.reason,
+                select_command='.ops unban select',
+                reason_label='解封原因',
             )
         else:
             reply = logic.format_search_result(result, request.query, request.reason)
@@ -217,16 +229,18 @@ async def _select(
     if selection is None:
         await bot.send(event, logic.SELECTION_EXPIRED_TEXT)
         return
-    if request.kind == logic.BAN and selection.action != logic.BAN:
-        _SELECTIONS.restore(key, selection)
-        await bot.send(event, logic.SELECTION_EXPIRED_TEXT)
-        return
-    if request.kind == '' and selection.action != logic.GRANT:
+    expected_action = request.kind or logic.GRANT
+    if request.kind != logic.KIND_ANY and selection.action != expected_action:
         _SELECTIONS.restore(key, selection)
         await bot.send(event, logic.SELECTION_EXPIRED_TEXT)
         return
     index = request.index
-    select_command = '.ops ban select' if selection.action == logic.BAN else '.ops dev select'
+    if selection.action == logic.BAN:
+        select_command = '.ops ban select'
+    elif selection.action == logic.UNBAN:
+        select_command = '.ops unban select'
+    else:
+        select_command = '.ops dev select'
     if index is None or not 1 <= index <= len(selection.candidates):
         _SELECTIONS.restore(key, selection)
         await bot.send(
@@ -245,6 +259,8 @@ async def _select(
             _SELECTIONS.restore(key, selection)
             await bot.send(event, '封禁参数无效，请重新搜索并发起封禁。')
             return
+    elif selection.action == logic.UNBAN:
+        pending = logic.Request(logic.UNBAN, candidate['user_id'], selection.reason)
     else:
         pending = logic.Request(logic.GRANT, candidate['user_id'], selection.reason)
     nickname = (

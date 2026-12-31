@@ -111,7 +111,8 @@ USAGE = (
     '  .ops ban <用户 ID|昵称> <原因> --days <1-3650>\n'
     '  .ops ban <用户 ID|昵称> <原因> --permanent\n'
     '  .ops ban select <序号> — 选择封禁昵称搜索候选（.ops select <序号> 亦可）\n'
-    '  .ops unban <用户 ID> <原因>\n'
+    '  .ops unban <用户 ID|昵称> <原因>\n'
+    '  .ops unban select <序号> — 选择解封昵称搜索候选（.ops select <序号> 亦可）\n'
     '  .ops ban list [用户 ID]\n'
     '确认：\n'
     '  .ops confirm — 确认待处理操作（60 秒内，仅本人）\n'
@@ -126,8 +127,8 @@ CONFIRM_EXPIRED_TEXT = (
 )
 SELECTION_EXPIRED_TEXT = (
     '没有待选择的搜索结果，或选择已超时（60 秒）。'
-    '请重新发送 .ops dev add <昵称> <原因> 或 '
-    '.ops ban <昵称> <原因> --days/--permanent 搜索。'
+    '请重新发送 .ops dev add <昵称> <原因>、'
+    '.ops ban <昵称> <原因> --days/--permanent 或 .ops unban <昵称> <原因> 搜索。'
 )
 
 _KEY_RE = re.compile(r'[A-Za-z0-9._:-]{1,128}')
@@ -517,19 +518,23 @@ def _parse_ban_request(rest: str, now: datetime | float | int | None) -> Request
 
 
 def _parse_unban_request(rest: str) -> Request | None:
-    text = (rest or '').strip()
-    if not text:
+    """解析 `<用户 ID|昵称> <原因>`；纯数字按 ID 解析，否则返回 kind=unban 昵称搜索。"""
+    split = _split_ban_target_rest(rest)
+    if split is None:
         return None
-    head = text.split(None, 1)
-    if len(head) != 2:
-        return None
-    user_id = parse_user_id(head[0])
-    if user_id is None:
-        return None
-    reason = normalize_ban_reason(head[1])
+    target, remainder, quoted = split
+    reason = normalize_ban_reason(remainder)
     if reason is None:
         return None
-    return Request(UNBAN, user_id, reason)
+    if not quoted and re.fullmatch(r'[+-]?[0-9]+', target):
+        user_id = parse_user_id(target)
+        if user_id is None:
+            return None
+        return Request(UNBAN, user_id, reason)
+    query = normalize_search_query(target)
+    if query is None:
+        return None
+    return Request(SEARCH, reason=reason, query=query, kind=UNBAN)
 
 
 def _parse_ban_list_request(rest: str) -> Request | None:
@@ -555,7 +560,16 @@ def parse_command(
     if first == 'confirm':
         return Request(CONFIRM) if not remainder else None
     if first == 'unban':
-        return _parse_unban_request(remainder) if remainder else None
+        tokens = remainder.split(None, 1)
+        if not tokens:
+            return None
+        if _word(tokens[0]) == 'select':
+            tail = remainder.split(None, 2)
+            if len(tail) != 2:
+                return None
+            index = parse_selection_index(tail[1])
+            return Request(SELECT, index=index, kind=UNBAN) if index is not None else None
+        return _parse_unban_request(remainder)
     if first == 'ban':
         tokens = remainder.split(None, 1)
         if not tokens:

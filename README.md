@@ -157,6 +157,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 - `.ops ban <用户 ID> <原因> --permanent`：永久封禁，预览显示 `到期时间：永久`。
 - `.ops ban <昵称> <原因> --days <1-3650>` / `--permanent`：按昵称模糊搜索（含空格昵称可用引号，如 `.ops ban "昵称 带空格" 刷屏 --days 7`）；纯数字目标按用户 ID 解析，非法纯数字直接拒绝而不会当作昵称搜索。搜索返回编号候选（昵称/角色名/用户 ID），同一操作人在 60 秒内发送 `.ops ban select <序号>`（兼容 `.ops select <序号>`）选择目标，随后预览昵称/ID、原因与到期时间（选择时按当前时间+天数计算 `expires_at`）或永久，再 `.ops confirm` 提交；搜索的时长与原因完整保留到选择与确认。
 - `.ops unban <用户 ID> <原因>`：预览目标昵称/ID 与原因，经 `.ops confirm` 确认后解封；不会恢复已吊销的旧会话与票据。
+- `.ops unban <昵称> <原因>`：按昵称模糊搜索候选（含空格昵称可用引号，纯数字目标按用户 ID 解析、非法纯数字直接拒绝），同一操作人 60 秒内发送 `.ops unban select <序号>`（兼容 `.ops select <序号>`）选择目标后预览昵称/ID、原因与解封说明，再 `.ops confirm` 提交；候选按操作人与群隔离，过期需重新搜索。
 - `.ops ban list [用户 ID]`：只读直接执行（仅限允许群），可按用户 ID 过滤；显示生效中/永久/到期/已解封状态、原因、操作者与时间（操作者兼容平台嵌套 `lifted_by` 对象与扁平 `lifted_by_type`/`lifted_by_id` 字段），最多显示前 10 条并提示可用用户 ID 过滤。
 - 幂等重放：同一幂等键重试封禁成功时若 `idempotent_replay=true` 且原封禁已被解封/归档（`ban.lifted_at` 非空），仍按成功处理并提示“幂等重放：该封禁已生效（当前已解封）”；非重放的封禁成功必须 `lifted_at` 为空，解封成功必须 `lifted_at` 非空。
 - 封禁类操作若结果未知（runner 返回 `outcome=unknown` / `uncertain`、超时或异常输出），待确认状态保留 600 秒，同一操作人再次发送 `.ops confirm` 会复用**原幂等键与原到期时间**重试；明确拒绝（`outcome=rejected`，如目标不存在/已封禁/无有效封禁）给出中文提示、不自动重试并清除待确认状态；成功后清除。

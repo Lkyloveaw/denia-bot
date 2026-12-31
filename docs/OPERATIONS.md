@@ -707,6 +707,8 @@ python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plug
 - `.ops ban <用户 ID> <原因> --days <1-3650>` 或 `.ops ban <用户 ID> <原因> --permanent`：`--days` 与 `--permanent` 必须显式二选一；原因必填，去首尾空白后 1–500 字符并拒绝控制字符。预览通过只读 `lookup` 显示目标昵称/ID（失败回退 ID）、原因、到期时间（同时标注 UTC 与本地时区）或永久；60 秒内由同一操作人发送 `.ops confirm` 确认后才执行，确认时复用预览确定的 `expires_at` 与同一幂等键（`new_key`）。
 - `.ops ban <昵称> <原因> --days <1-3650>` / `--permanent`：按昵称模糊搜索（含空格昵称可用引号）；纯数字目标按用户 ID 解析，非法纯数字直接拒绝而不当昵称搜索。复用 runner `search <昵称>`（最多 20 个候选），回复编号候选列表（昵称/角色名/用户 ID）并提示 60 秒内由同一操作人发送 `.ops ban select <序号>`（兼容 `.ops select <序号>`）选择；候选按操作人与群隔离，过期需重新搜索，新的搜索会替换/清除旧候选。选择后构造 BAN Request：永久或按选择时当前时间 + 天数计算 `expires_at`，完整保留搜索时的原因与时长，预览昵称/ID、原因与到期时间（UTC+本地）或永久后再 `.ops confirm` 提交。
 - `.ops unban <用户 ID> <原因>`：同样预览 + `.ops confirm`；解封不会恢复已吊销的旧会话与票据。
+- `.ops unban <昵称> <原因>`：按昵称模糊搜索（含空格昵称可用引号；纯数字目标按用户 ID 解析，非法纯数字直接拒绝而不当昵称搜索），复用 runner `search <昵称>`（最多 20 个候选）并提示 60 秒内由同一操作人发送 `.ops unban select <序号>`（兼容 `.ops select <序号>`）选择；候选按操作人与群隔离，过期需重新搜索，新搜索替换旧候选。选择后构造 UNBAN Request（目标 user_id + 完整保留的原因），预览昵称/ID、原因与“解封不会恢复已吊销的旧会话与票据”说明，再 `.ops confirm` 提交；候选目标动作与选择命令不匹配时拒绝并保留候选。
+- 通用 `.ops select <序号>` 按当前待选择候选的目标动作（dev 添加 / 封禁 / 解封）构造对应 Request；`.ops dev select` / `.ops ban select` / `.ops unban select` 仅匹配各自动作的候选。
 - `.ops ban list [用户 ID]`：只读直接执行，可按用户 ID 过滤；展示生效中/永久/到期/已解封状态、原因、操作者与时间，最多显示前 10 条并提示用用户 ID 过滤以控制输出长度。
 - 结果未知（runner 返回 `outcome=unknown` / `uncertain`、超时、非法输出）：待确认状态保留 600 秒，同一操作人再次 `.ops confirm` 会复用同一幂等键与原到期时间重试；明确拒绝（`outcome=rejected`，如账号不存在、已被封禁、无有效封禁、幂等键冲突）给出中文提示、不自动重试并清除 pending；成功后清除 pending。
 - 审计：昵称搜索以 `search` 记录查询关键字与原因，选中后预览不落审计，`.ops confirm` 时按目标用户 ID、昵称、原因、到期时间/永久、幂等键与封禁 ID 写入 intent/result。

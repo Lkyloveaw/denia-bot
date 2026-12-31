@@ -974,6 +974,17 @@ def test_ban_limits():
         ('unban 123 申诉通过', logic.Request(logic.UNBAN, 123, '申诉通过')),
         ('UNBAN 123 原因 带空格', logic.Request(logic.UNBAN, 123, '原因 带空格')),
         ('unban 123 ' + 'b' * 500, logic.Request(logic.UNBAN, 123, 'b' * 500)),
+        ('unban 三坑 申诉通过', logic.Request(
+            logic.SEARCH, reason='申诉通过', query='三坑', kind=logic.UNBAN,
+        )),
+        ('unban "昵称 带 空格" 申诉 通过', logic.Request(
+            logic.SEARCH, reason='申诉 通过', query='昵称 带 空格', kind=logic.UNBAN,
+        )),
+        ('unban "12345" 申诉', logic.Request(
+            logic.SEARCH, reason='申诉', query='12345', kind=logic.UNBAN,
+        )),
+        ('unban select 1', logic.Request(logic.SELECT, index=1, kind=logic.UNBAN)),
+        ('UNBAN SELECT 2', logic.Request(logic.SELECT, index=2, kind=logic.UNBAN)),
         ('ban list', logic.Request(logic.BAN_LIST)),
         ('ban LIST', logic.Request(logic.BAN_LIST)),
         ('ban list 123', logic.Request(logic.BAN_LIST, 123)),
@@ -1057,8 +1068,21 @@ def test_parse_ban_commands(raw, expected):
         'unban 123',
         'unban 123  ',
         'unban 0 原因',
+        'unban 01 原因',
+        'unban 2147483648 原因',
+        'unban -1 原因',
         'unban 123 a\x01b',
         'unban 123 ' + 'b' * 501,
+        'unban 三坑',
+        'unban 三坑  ',
+        'unban "unterminated 申诉',
+        'unban "a b"申诉',
+        'unban "' + 'x' * 65 + '" 申诉',
+        'unban select',
+        'unban select 0',
+        'unban select 01',
+        'unban select abc',
+        'unban select 1 2',
         'confirm now',
         'confirm 123',
         'dev confirm now',
@@ -1766,7 +1790,8 @@ def test_usage_text_is_grouped_multiline_plain_text():
         '.ops ban <用户 ID|昵称> <原因> --days <1-3650>',
         '.ops ban <用户 ID|昵称> <原因> --permanent',
         '.ops ban select <序号>',
-        '.ops unban <用户 ID> <原因>',
+        '.ops unban <用户 ID|昵称> <原因>',
+        '.ops unban select <序号>',
         '.ops ban list [用户 ID]',
         '.ops confirm',
     ):
@@ -1785,7 +1810,8 @@ def test_usage_text_is_grouped_multiline_plain_text():
         '  .ops ban <用户 ID|昵称> <原因> --days <1-3650>',
         '  .ops ban <用户 ID|昵称> <原因> --permanent',
         '  .ops ban select <序号> — 选择封禁昵称搜索候选（.ops select <序号> 亦可）',
-        '  .ops unban <用户 ID> <原因>',
+        '  .ops unban <用户 ID|昵称> <原因>',
+        '  .ops unban select <序号> — 选择解封昵称搜索候选（.ops select <序号> 亦可）',
         '  .ops ban list [用户 ID]',
         '  .ops confirm — 确认待处理操作（60 秒内，仅本人）',
         '  .ops dev confirm — 同上（兼容旧写法）',
@@ -1838,4 +1864,9 @@ def test_make_ban_request_and_ban_search_formatting():
         '三坑', '刷屏', (SEARCH_DATA['items'][0],), action=logic.BAN, days=7,
     )
     assert ban_selection.action == logic.BAN and ban_selection.days == 7
+    unban_selection = logic.SearchSelection(
+        '三坑', '申诉通过', (SEARCH_DATA['items'][0],), action=logic.UNBAN,
+    )
+    assert unban_selection.action == logic.UNBAN
     assert 'ops ban' in logic.SELECTION_EXPIRED_TEXT
+    assert 'ops unban' in logic.SELECTION_EXPIRED_TEXT
