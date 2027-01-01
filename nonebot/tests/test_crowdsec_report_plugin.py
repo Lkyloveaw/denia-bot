@@ -142,7 +142,7 @@ def many_items_report(report_id='2027-01-01', count=24):
             item(index, 'crowdsec' if index % 2 == 0 else 'cscli', report_id=report_id)
             for index in range(count)
         ],
-        capi={'count': 2, 'by_scenario': [{'scenario': 'a', 'count': 2}]},
+        capi={'count': 0, 'by_scenario': []},
     )
 
 
@@ -487,6 +487,14 @@ def test_multipage_send_persists_each_page_and_acks_after_all(tmp_path, monkeypa
     assert record['acked_at'] == T0_ISO
     assert record['updated_at'] == T0_ISO
     assert record['message_ids'] == [500 + i for i in range(len(pages))]
+    sent_text = '\n'.join(
+        segment['data'].get('text', '')
+        for _action, params in bot.calls
+        for segment in params['message'][-1:]
+    )
+    assert '摘要：本机检测 12 条｜手动 12 条' in sent_text
+    assert 'CAPI' not in sent_text
+    assert '三、CAPI' not in sent_text
     assert stat.S_IMODE(config.state_path.stat().st_mode) == 0o600
     assert not [p for p in config.state_path.parent.iterdir()
                 if p.name.startswith(plugin.STATE_FILE_PREFIX)]

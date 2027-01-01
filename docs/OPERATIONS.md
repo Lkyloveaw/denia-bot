@@ -763,9 +763,9 @@ python -m pytest tests/test_ybbubble_ops_logic.py tests/test_ybbubble_ops_plugin
 
 **消息格式与分页**：
 
-- 头部固定为 `【CrowdSec 每日封禁日报】{report_id}（CST）`（`backfilled=true` 追加 `（补发）`）、`统计窗口：{window_start} ~ {window_end}`、`摘要：本机检测 {n1} 条｜手动 {n2} 条｜CAPI {capi.count} 条`；时间全部由 UTC 转 `CST`（UTC+8）格式 `YYYY-MM-DD HH:MM:SS CST`。
+- 头部固定为 `【CrowdSec 每日封禁日报】{report_id}（CST）`（`backfilled=true` 追加 `（补发）`）、`统计窗口：{window_start} ~ {window_end}`、`摘要：本机检测 {n1} 条｜手动 {n2} 条`；时间全部由 UTC 转 `CST`（UTC+8）格式 `YYYY-MM-DD HH:MM:SS CST`。
 - `一、本机检测（origin=crowdsec，{n1} 条）` 与 `二、手动封禁（origin=cscli，{n2} 条）` 每条两行：`{idx}. {target_display}｜scope={scope}｜{scenario}｜来源 {origin}` + `   创建 ...｜封禁 {时长}｜已封 {时长}｜到期 {到期}`；`Range` 显示 `网段 {target}`，`Ip` 显示 `{target}`；无条目显示 `（无）`；编号跨两组全局连续从 1 开始；`expires_at=null` 表示永久。
-- `三、CAPI 汇总（仅汇总，不逐条列出）` 显示 `CAPI 新增封禁：{count} 条` 及按 scenario 的 `- {scenario}：{count} 条`（count 为 0 时不列行）。
+- 不再展示「三、CAPI 汇总」章节及逐条/汇总行；`capi` 字段仍保留在报告 JSON 中并按下方严格 schema 校验（server 固定输出 `{"count":0,"by_scenario":[]}`）。
 - 分页按块贪心装箱，预留 24 字符页脚；每页字符数（Python `len`）不超过 1200；多页每页尾加 `\n（第 {i}/{n} 页）`，单页不加页脚；单个长块超预算时按字符切片不丢失内容。
 - 消息用 OneBot v11 消息段列表发送：首页按 `CROWDSEC_REPORT_AT_QQS` 依次放 `at` 段与空格 `text` 段，再附整页文本段；非首页仅一个文本段。
 

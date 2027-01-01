@@ -437,7 +437,7 @@ def test_render_pages_exact_single_page_layout():
     lines = page.splitlines()
     assert lines[0] == '【CrowdSec 每日封禁日报】2026-01-01（CST）'
     assert lines[1] == '统计窗口：2025-12-31 08:00:00 CST ~ 2026-01-01 08:00:00 CST'
-    assert lines[2] == '摘要：本机检测 1 条｜手动 1 条｜CAPI 3 条'
+    assert lines[2] == '摘要：本机检测 1 条｜手动 1 条'
     assert lines[3] == '一、本机检测（origin=crowdsec，1 条）'
     assert lines[4] == '1. 203.0.113.10｜scope=Ip｜crowdsecurity/ssh-bf｜来源 crowdsec'
     assert lines[5] == (
@@ -449,28 +449,25 @@ def test_render_pages_exact_single_page_layout():
     assert lines[8] == (
         '   创建 2025-12-31 11:00:00 CST｜封禁 永久｜已封 21小时｜到期 永久'
     )
-    assert lines[9] == '三、CAPI 汇总（仅汇总，不逐条列出）'
-    assert lines[10] == 'CAPI 新增封禁：3 条'
-    assert lines[11] == '- crowdsecurity/http-probing：2 条'
-    assert lines[12] == '- crowdsecurity/ssh-bf：1 条'
+    assert len(lines) == 9
+    assert 'CAPI' not in page
+    assert '三、' not in page
 
 
 def test_render_pages_empty_sections_backfill_and_zero_capi():
     report = make_report(backfilled=True, capi={'count': 0, 'by_scenario': []})
     page = logic.render_pages(report)[0]
     assert page.splitlines()[0] == '【CrowdSec 每日封禁日报】2026-01-01（CST）（补发）'
-    assert '摘要：本机检测 0 条｜手动 0 条｜CAPI 0 条' in page
+    assert '摘要：本机检测 0 条｜手动 0 条' in page
     assert page.count('（无）') == 2
-    assert 'CAPI 新增封禁：0 条' in page
+    assert 'CAPI' not in page
     assert '\n- ' not in page
+    assert page.splitlines()[2] == '摘要：本机检测 0 条｜手动 0 条'
 
 
 def test_render_pages_many_items_paginates_without_loss():
     items = [valid_item(index) for index in range(60)]
-    report = make_report(items=items, capi={
-        'count': 60,
-        'by_scenario': [{'scenario': f's{i}', 'count': 6} for i in range(10)],
-    })
+    report = make_report(items=items, capi={'count': 0, 'by_scenario': []})
     pages = logic.render_pages(report)
     assert len(pages) > 1
     total = len(pages)
@@ -485,6 +482,35 @@ def test_render_pages_many_items_paginates_without_loss():
     # 两组编号跨组连续：最后一条手动组编号 = 30 本机 + 30 手动 = 60。
     assert '\n60. 203.0.113.60' in rebuilt
     assert '\n1. 203.0.113.1' in rebuilt
+    assert 'CAPI' not in rebuilt
+    assert '三、' not in rebuilt
+
+
+def test_render_pages_local_and_manual_pagination_boundaries_without_capi():
+    items = [valid_item(index) for index in range(30)]
+    report = make_report(items=items, capi={'count': 0, 'by_scenario': []})
+    pages = logic.render_pages(report)
+    assert len(pages) >= 2
+    total = len(pages)
+    for number, page in enumerate(pages, start=1):
+        assert len(page) <= 1200
+        assert page.endswith(f'\n（第 {number}/{total} 页）')
+        assert 'CAPI' not in page and '三、' not in page
+        assert '摘要：本机检测' not in page or number == 1
+    contents = [
+        page[: -(len(f'\n（第 {number}/{total} 页）'))]
+        for number, page in enumerate(pages, start=1)
+    ]
+    rebuilt = '\n'.join(contents)
+    assert '摘要：本机检测 15 条｜手动 15 条' in rebuilt
+    assert '一、本机检测（origin=crowdsec，15 条）' in rebuilt
+    assert '二、手动封禁（origin=cscli，15 条）' in rebuilt
+    for index in range(30):
+        assert f'203.0.113.{index + 1}' in rebuilt
+        assert f'scenario-{index:02d}' in rebuilt
+    # 分页重算后仍不超 1200 / 不截断（抽检首尾页）。
+    for page in (pages[0], pages[-1]):
+        assert len(page) <= 1200
 
 
 def test_render_pages_can_exceed_200_pages_marker():
@@ -513,7 +539,8 @@ def test_render_pages_custom_max_chars_and_overlong_block_slicing():
     joined = ''.join(contents)
     assert 's' * 128 in joined
     assert '203.0.113.10' in joined
-    assert 'CAPI 新增封禁：0 条' in joined
+    assert 'CAPI' not in joined
+    assert '三、' not in joined
 
 
 def test_build_message_parts_at_only_first_page():
