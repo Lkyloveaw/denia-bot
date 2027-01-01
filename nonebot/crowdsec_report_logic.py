@@ -519,10 +519,7 @@ def _report_blocks(report: dict[str, Any]) -> list[str]:
     blocks = [
         header,
         f"统计窗口：{format_cst(report['window_start'])} ~ {format_cst(report['window_end'])}",
-        (
-            f"摘要：本机检测 {len(crowdsec)} 条｜手动 {len(manual)} 条｜"
-            f"CAPI {report['capi']['count']} 条"
-        ),
+        f"摘要：本机检测 {len(crowdsec)} 条｜手动 {len(manual)} 条",
         f'一、本机检测（origin=crowdsec，{len(crowdsec)} 条）',
     ]
     if crowdsec:
@@ -538,12 +535,6 @@ def _report_blocks(report: dict[str, Any]) -> list[str]:
             blocks.append(_item_block(index, item))
     else:
         blocks.append('（无）')
-    blocks.append('三、CAPI 汇总（仅汇总，不逐条列出）')
-    blocks.append(f"CAPI 新增封禁：{report['capi']['count']} 条")
-    if report['capi']['count'] > 0:
-        for row in report['capi']['by_scenario']:
-            if row['count'] > 0:
-                blocks.append(f"- {row['scenario']}：{row['count']} 条")
     return blocks
 
 
