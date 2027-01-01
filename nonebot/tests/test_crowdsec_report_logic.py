@@ -329,6 +329,62 @@ def test_validate_report_rejects_bad_items(item_mutate):
         logic.validate_report(report)
 
 
+@pytest.mark.parametrize('scenario', [
+    'crowdsecurity/ssh-bf',
+    '场景-测试',
+    'a b',              # 中间 ASCII 空格可打印
+    's' * 128,
+    '😀',
+    '~!@#$%^&*()_+',
+])
+def test_validate_report_accepts_printable_scenarios(scenario):
+    normalized = logic.validate_report(make_report(items=[make_item(scenario=scenario)]))
+    assert normalized['items'][0]['scenario'] == scenario
+
+
+@pytest.mark.parametrize('scenario', [
+    'a\u00a0b',   # NBSP
+    'a\u200bb',   # 零宽空格
+    'a\u200db',   # ZWJ
+    'a\u3000b',   # 全角空格
+    'a\u200eb',   # LRM
+    'a\ufeffb',   # BOM / ZWNBSP
+    'a\u2028b',   # 行分隔符
+    ' leading',
+    'trailing ',
+    'a\nb',
+    'a\x1bb',
+    's' * 129,
+    '',
+])
+def test_validate_report_rejects_nonprintable_or_bad_scenarios(scenario):
+    with pytest.raises(logic.ReportValidationError):
+        logic.validate_report(make_report(items=[make_item(scenario=scenario)]))
+    with pytest.raises(logic.ReportValidationError):
+        logic.validate_report(make_report(capi={
+            'count': 1,
+            'by_scenario': [{'scenario': scenario, 'count': 1}],
+        }))
+
+
+def test_validate_report_scenario_matrix_matches_printable_rule():
+    # 与 server CLI 完全一致：strip 不变 + isprintable + 无控制符 + 1..128。
+    samples = [
+        'ok', 'a b', '场景', '😀', 'x' * 128,
+        'a\u00a0b', 'a\u200bb', 'a\u200db', 'a\u3000b',
+        ' lead', 'trail ', 'a\tb', 'a\nb', '', 'x' * 129,
+    ]
+    for scenario in samples:
+        expected = (
+            isinstance(scenario, str)
+            and 1 <= len(scenario) <= 128
+            and scenario == scenario.strip()
+            and scenario.isprintable()
+            and logic._has_control(scenario) is False
+        )
+        assert logic._valid_scenario(scenario) is expected, repr(scenario)
+
+
 def test_validate_report_rejects_non_dict_and_item_not_object():
     with pytest.raises(logic.ReportValidationError):
         logic.validate_report([])

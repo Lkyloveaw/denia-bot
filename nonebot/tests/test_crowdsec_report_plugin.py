@@ -1370,6 +1370,30 @@ def test_invalid_state_path_config_safe_no_start(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_plugin_rejects_nonprintable_scenario_before_sending(tmp_path, monkeypatch):
+    recorder = RecordingLogger()
+    monkeypatch.setattr(plugin, 'logger', recorder)
+    config = make_config(tmp_path)
+    report = make_report(items=[dict(item(0), scenario='bad\u00a0scenario')])
+    bot = FakeBot()
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+    delays, sleep = collect_sleeps()
+    pending_calls = []
+
+    def handler(argv, _n):
+        pending_calls.append(1)
+        return pending_payload([report] if len(pending_calls) == 1 else [])
+
+    asyncio.run(plugin.run_worker(
+        config, runner_call=RunnerRecorder(handler), sleep=sleep, max_cycles=2,
+        now_fn=lambda: T0,
+    ))
+    assert delays == [60]
+    assert bot.calls == []
+    assert not config.state_path.exists()
+    assert 'error=invalid_report' in recorder.text
+
+
 # ---------------------------------------------------------------------------
 # 插件目录
 # ---------------------------------------------------------------------------

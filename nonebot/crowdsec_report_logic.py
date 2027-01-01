@@ -298,6 +298,7 @@ def _valid_scenario(value: Any) -> bool:
         isinstance(value, str)
         and 1 <= len(value) <= MAX_SCENARIO_LENGTH
         and value == value.strip()
+        and value.isprintable()
         and _has_control(value) is False
     )
 

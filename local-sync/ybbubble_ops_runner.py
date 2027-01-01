@@ -1082,6 +1082,7 @@ def _valid_report_scenario(value: object) -> bool:
         isinstance(value, str)
         and 1 <= len(value) <= MAX_REPORT_CHARS
         and value == value.strip()
+        and value.isprintable()
         and not _report_has_control(value)
     )
 

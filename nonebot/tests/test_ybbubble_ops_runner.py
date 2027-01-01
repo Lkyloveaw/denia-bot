@@ -1439,22 +1439,46 @@ def test_runner_report_pending_accepts_canonical_server_targets(policy):
     ]
 
 
-def test_runner_report_pending_scenario_boundary(policy):
-    report_ok = json.loads(json.dumps(REPORT_PENDING_OK))
-    report_ok['items'][0]['scenario'] = 's' * 128
-    out = policy.call(['report-pending'], response=report_pending_response([report_ok]))
+@pytest.mark.parametrize('scenario', [
+    'crowdsecurity/ssh-bf',
+    '场景-测试',
+    'a b',
+    's' * 128,
+    '😀',
+])
+def test_runner_report_pending_accepts_printable_scenarios(policy, scenario):
+    report = json.loads(json.dumps(REPORT_PENDING_OK))
+    report['items'][0]['scenario'] = scenario
+    out = policy.call(['report-pending'], response=report_pending_response([report]))
     assert out['ok'] is True
-    for bad_scenario in ('s' * 129, ' leading', 'trailing ', 'a\nb', 'bad\x1b[31m'):
-        report = json.loads(json.dumps(REPORT_PENDING_OK))
-        report['items'][0]['scenario'] = bad_scenario
-        out = policy.call(['report-pending'], response=report_pending_response([report]))
-        assert out == {
-            'ok': False,
-            'outcome': 'unknown',
-            'error': '内部策略响应格式无效',
-            'uncertain': False,
-            'error_code': 'HOST_OPERATION_FAILED',
-        }, repr(bad_scenario)
+    assert out['reports'][0]['items'][0]['scenario'] == scenario
+
+
+@pytest.mark.parametrize('bad_scenario', [
+    'a\u00a0b',   # NBSP
+    'a\u200bb',   # 零宽空格
+    'a\u200db',   # ZWJ
+    'a\u3000b',   # 全角空格
+    'a\u200eb',   # LRM
+    'a\ufeffb',   # BOM / ZWNBSP
+    ' leading',
+    'trailing ',
+    'a\nb',
+    'bad\x1b[31m',
+    's' * 129,
+    '',
+])
+def test_runner_report_pending_rejects_nonprintable_scenarios(policy, bad_scenario):
+    report = json.loads(json.dumps(REPORT_PENDING_OK))
+    report['items'][0]['scenario'] = bad_scenario
+    out = policy.call(['report-pending'], response=report_pending_response([report]))
+    assert out == {
+        'ok': False,
+        'outcome': 'unknown',
+        'error': '内部策略响应格式无效',
+        'uncertain': False,
+        'error_code': 'HOST_OPERATION_FAILED',
+    }, repr(bad_scenario)
 
 
 def test_runner_report_pending_five_field_failures_and_strict_envelope(policy):
@@ -1937,11 +1961,29 @@ def test_optional_cross_repo_server_cli_report_protocol(tmp_path):
     out = run_runner(['report-pending'], report_pending_response([REPORT_PENDING_OK]), 0)
     assert out == {'ok': True, 'reports': [REPORT_PENDING_OK]}
 
-    report_128 = json.loads(json.dumps(REPORT_PENDING_OK))
-    report_128['items'][0]['scenario'] = 's' * 128
-    out = run_runner(['report-pending'], report_pending_response([report_128]), 0)
-    assert out['ok'] is True
-    assert out['reports'][0]['items'][0]['scenario'] == 's' * 128
+    for valid_scenario in (
+        'crowdsecurity/ssh-bf', '场景-测试', 'a b', 's' * 128, '😀',
+    ):
+        report_valid = json.loads(json.dumps(REPORT_PENDING_OK))
+        report_valid['items'][0]['scenario'] = valid_scenario
+        out = run_runner(['report-pending'], report_pending_response([report_valid]), 0)
+        assert out['ok'] is True, repr(valid_scenario)
+        assert out['reports'][0]['items'][0]['scenario'] == valid_scenario
+
+    # server CLI 先拒绝非可打印/控制符/首尾空白 scenario（unknown INTERNAL_ERROR），
+    # 若 server 接受而 runner 拒绝则 error_code 会是 HOST_OPERATION_FAILED，可据此确认两端一致。
+    for invalid_scenario in (
+        'a\u00a0b', 'a\u200bb', 'a\u200db', 'a\u3000b', 'a\u200eb',
+        'a\ufeffb', ' leading', 'trailing ', 'a\nb', 'a\x1bb', 'b' * 129, '',
+    ):
+        report_invalid = json.loads(json.dumps(REPORT_PENDING_OK))
+        report_invalid['items'][0]['scenario'] = invalid_scenario
+        out = run_runner(
+            ['report-pending'], report_pending_response([report_invalid]), 0,
+        )
+        assert out['ok'] is False, repr(invalid_scenario)
+        assert out['outcome'] == 'unknown', repr(invalid_scenario)
+        assert out['error_code'] == 'INTERNAL_ERROR', repr(invalid_scenario)
 
     out = run_runner(
         ['report-ack', '2026-01-01', '11,22'],
