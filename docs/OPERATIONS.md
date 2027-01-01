@@ -745,6 +745,64 @@ cd nonebot
 python -m pytest tests/test_ybbubble_ops_logic.py tests/test_ybbubble_ops_plugin.py tests/test_ybbubble_ops_runner.py -q
 ```
 
+## 8.15 CrowdSec 每日封禁日报（QQ 群推送）
+
+插件 `crowdsec_report` 在机器人进程内后台轮询本地受信任 runner 的待发 CrowdSec 每日新增封禁日报，逐页发送到指定 QQ 群，全部页成功后通过 runner 幂等 ack。它复用 Ybbubble-Ops 的本地 runner 与主机策略通道配置，不直接访问 CrowdSec 数据库、不提供公网回调。方案为拉模式：启动后立即执行一轮，之后按 `CROWDSEC_REPORT_POLL_SECONDS` 轮询。
+
+**配置**（全部可放 `local/bot.env` 或 `nonebot/.env`，前者优先；改完重启机器人；仓库示例只用占位/合成值，真实值只在部署机本地文件）：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `CROWDSEC_REPORT_ENABLED` | `false` | 仅 `1`/`true`/`yes`/`on`/`是`/`开` 视为启用；未启用安全 no-op |
+| `CROWDSEC_REPORT_GROUP_ID` | 空（启用时必填纯数字） | 目标 QQ 群号；留空时回退 `QQBOT_OPS_ALLOWED_GROUP`；显式配置非法值或两者都非法时不启动并 warning；示例 `10000001` |
+| `CROWDSEC_REPORT_AT_QQS` | 空（不 @） | 仅首页开头 @ 的 QQ 号，逗号/空格分隔纯数字并去重；非法项忽略；示例 `10000001,10000002` |
+| `CROWDSEC_REPORT_POLL_SECONDS` | `300` | 轮询间隔（秒），最小 `30`；非数值/NaN/inf/≤0 回退默认 300，正数小于 30 钳制为 30 |
+| `CROWDSEC_REPORT_STATE_FILE` | `nonebot/data/crowdsec_report_state.json` | 本地状态文件；绝对路径原样，相对路径相对仓库根；权限强制 `0600`，同目录临时文件 + fsync + `os.replace` 原子写，父目录自动创建 |
+| `QQBOT_OPS_RUNNER` | 空（启用时需要） | 复用 Ybbubble-Ops 的受信任本地 runner 绝对 `.py` 路径；未配置或路径无效时启动安全 no-op 并 warning |
+| `QQBOT_OPS_PYTHON` | 当前解释器 | 运行 runner 的 Python 路径，可选 |
+
+**消息格式与分页**：
+
+- 头部固定为 `【CrowdSec 每日封禁日报】{report_id}（CST）`（`backfilled=true` 追加 `（补发）`）、`统计窗口：{window_start} ~ {window_end}`、`摘要：本机检测 {n1} 条｜手动 {n2} 条｜CAPI {capi.count} 条`；时间全部由 UTC 转 `CST`（UTC+8）格式 `YYYY-MM-DD HH:MM:SS CST`。
+- `一、本机检测（origin=crowdsec，{n1} 条）` 与 `二、手动封禁（origin=cscli，{n2} 条）` 每条两行：`{idx}. {target_display}｜scope={scope}｜{scenario}｜来源 {origin}` + `   创建 ...｜封禁 {时长}｜已封 {时长}｜到期 {到期}`；`Range` 显示 `网段 {target}`，`Ip` 显示 `{target}`；无条目显示 `（无）`；编号跨两组全局连续从 1 开始；`expires_at=null` 表示永久。
+- `三、CAPI 汇总（仅汇总，不逐条列出）` 显示 `CAPI 新增封禁：{count} 条` 及按 scenario 的 `- {scenario}：{count} 条`（count 为 0 时不列行）。
+- 分页按块贪心装箱，预留 24 字符页脚；每页字符数（Python `len`）不超过 1200；多页每页尾加 `\n（第 {i}/{n} 页）`，单页不加页脚；单个长块超预算时按字符切片不丢失内容。
+- 消息用 OneBot v11 消息段列表发送：首页按 `CROWDSEC_REPORT_AT_QQS` 依次放 `at` 段与空格 `text` 段，再附整页文本段；非首页仅一个文本段。
+
+**服务端 report schema v1 校验**：
+
+- 顶层字段集合严格等 `{"schema_version","report_id","generated_at","window_start","window_end","backfilled","items","capi"}`；`schema_version=1`、`report_id` 合法 `YYYY-MM-DD`、三个顶层时间为合法 ISO `Z`、`backfilled` 为布尔、`items` 为数组。
+- 每项字段集合严格等 `{"target","scope","scenario","origin","created_at","expires_at","duration_seconds","elapsed_seconds"}`；`target` 为合法 IP/CIDR（规范 CIDR），`scope ∈ {Ip,Range}` 且与 target 是否带前缀一致，`origin ∈ {crowdsec,cscli}`，`scenario` 1–128 可见字符且无控制字符，`created_at`/`expires_at` 为合法带时区 ISO（`expires_at` 可为 null），`duration_seconds`/`elapsed_seconds` 为 null 或非负整数（非布尔），且 `expires_at=null` 时 `duration_seconds` 必须为 null。
+- `capi` 字段集合严格等 `{"count","by_scenario"}`，`count` 为非负整数；`by_scenario` 每项字段严格等 `{"scenario","count"}`。非法响应按拉取失败处理并退避，不会发送半成品。
+
+**发送、ack、重试与去重**：
+
+- 本地状态文件结构：`{"schema_version":1,"reports":{report_id:{"status":"sending|sent_unacked|acked|conflict","total_pages":int,"message_ids":[int...],"updated_at":"...Z","acked_at":null|"...Z"}}}`；损坏/非法条目读取时安全丢弃，`acked` 记录保留 30 天后清理。
+- 每轮通过 `asyncio.to_thread` 调本地 runner `report-pending`（subprocess 超时 60 秒，外层 75 秒）；服务端返回的 `reports` 必须按 `report_id` 严格升序且无重复，按返回顺序逐份处理。拉取失败退避，不推进状态。
+- 单份日报：首次处理先持久化 `sending` 意图再从第 0 页发送；每页通过 `send_group_msg` 发送并等待 20 秒，只有响应为 dict 且 `message_id` 为 int（非 bool、非 0）才算成功，成功后立即追加 `message_ids` 原子落盘；异常/超时/非法响应不记 ID、不 ack，本轮停止并退避，下轮从 `len(message_ids)` 续发。全部页成功后置 `sent_unacked` 并落盘，再用 `report-ack <report_id> <message_ids_csv>`（无空格逗号分隔 1–50 个非零整数）确认。
+- ack 成功且返回的 `report_id`/`message_ids` 与本地完全一致才置 `acked` 并记录 `acked_at`；超时或 `outcome=unknown` 只保持状态并在下轮重试 ack，不重发已有页；`REPORT_NOT_FOUND`/`REPORT_NOT_PENDING` 明确拒绝时本地标记 `acked` 并继续下一份；`ACK_CONFLICT` 标记 `conflict` 并跳过（后续轮次仅 warning，不再发送或 ack）；`VALIDATION_ERROR`/`FORBIDDEN` 等其他拒绝停止本轮退避且保留 `message_ids`。本地已是 `acked` 而服务端仍返回 pending 时，仅用本地 `message_ids` 幂等重试 ack。
+- 任一发送/ack 暂时失败立即停止处理后续日期；退避 `backoff(n)=min(1800, 60*2^(n-1))`；`report-pending` 成功后失败计数重置；pending 为空或全部处理完按 `CROWDSEC_REPORT_POLL_SECONDS` 休眠。后台循环异常隔离，不拖垮主进程。
+
+**runner 契约（向后兼容）**：
+
+- `local-sync/ybbubble_ops_runner.py` 新增 `report-pending`（argc 1）与 `report-ack <report_id> <message_ids_csv>`（argc 3），复用 `OPS_IPBAN_SCRIPT` / `OPS_IPBAN_SSH_HOST` / 可选 `OPS_IPBAN_IDENTITY`，不改变既有动作与输出。
+- `report-pending` 调用 `[... , 'report-pending']`，严格校验响应 schema、report schema v1 与 `reports` 严格升序无重复；成功 stdout `{"ok":true,"reports":[...]}`，失败 `{"ok":false,"error":"...","uncertain":false,"error_code":...}`（只读，`uncertain` 恒为 false）。
+- `report-ack` 调用 `[... , 'report-ack', '--report-id=<YYYY-MM-DD>', '--message-ids=<csv>', '--apply']`；成功 stdout `{"ok":true,"report_id":...,"message_ids":[...],"idempotent_replay":bool,"delivered_at":"..."}`；`rejected` 输出 `{"ok":false,"outcome":"rejected","error":"...","uncertain":false,"error_code":...}`；`unknown`/超时/连接失败/非法输出输出 `{"ok":false,"outcome":"unknown","error":"...","uncertain":true,"error_code":"HOST_OPERATION_FAILED"}`。所有错误文案脱敏并截断，不打印原始 stdout/stderr。
+- 部署同步：启用前需将部署机 runner 同步为本仓库 `local-sync/ybbubble_ops_runner.py` 版本，并确认部署机 `OPS_IPBAN_SCRIPT` 指向的本地策略 CLI 支持 `report-pending` / `report-ack` 子命令；`OPS_IPBAN_SSH_HOST` 与可选 `OPS_IPBAN_IDENTITY` 沿用现有 IP 封禁配置，不新增 `CROWDSEC_REPORT_*` 之外的敏感配置。仓库文档与示例不含真实群号、QQ、主机、密钥或测试 IP。旧 runner/CLI 不支持新动作时插件按拉取失败退避，不会误发或误 ack。
+
+**回滚**：
+
+- 将 `CROWDSEC_REPORT_ENABLED=false`（或在管理面板关闭「CrowdSec 每日封禁日报」插件）并重启机器人即可停止推送；不修改 Grafana 告警与 `.ops` 现有行为。
+- 如需清理本地状态：先备份 `CROWDSEC_REPORT_STATE_FILE`（默认 `nonebot/data/crowdsec_report_state.json`）再删除；未 ack 的服务端日报会保持 pending，重新启用后会从第 0 页重发（已发送但未落盘的极端情况可能产生重复消息）。回滚 runner 时替换回旧版本即可，旧版本不认识 `report-pending`/`report-ack`。
+- 日志排障只看 `[crowdsec_report]` 前缀，核对 `report_id`、`page=`、`message_ids=`、`status=` 与 `error=` 类别；不要打印或提交 `local/bot.env`、runner 路径或原始 stdout/stderr。
+
+**本地测试**：
+
+```bash
+cd nonebot
+python -m pytest tests/test_crowdsec_report_logic.py tests/test_crowdsec_report_plugin.py tests/test_ybbubble_ops_runner.py -q
+```
+
 ## 9. 上线前检查
 
 - [ ] 5099 / 6081 / 8080 全都只绑内网或 `127.0.0.1`，**不要对公网开**

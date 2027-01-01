@@ -1236,3 +1236,379 @@ def test_runner_ip_rejected_error_code_maps_chinese(policy):
     )
     assert out['error'] == '该 IP/CIDR 已处于封禁中'
     assert out['error_detail'] == 'IP already banned'
+
+
+# ---------------------------------------------------------------------------
+# CrowdSec 每日封禁日报：report-pending / report-ack
+# ---------------------------------------------------------------------------
+
+REPORT_PROTOCOL = 'ybb-crowdsec-report-v1'
+REPORT_PENDING_OK = {
+    'schema_version': 1,
+    'report_id': '2027-01-01',
+    'generated_at': '2027-01-02T00:05:00Z',
+    'window_start': '2027-01-01T00:00:00Z',
+    'window_end': '2027-01-02T00:00:00Z',
+    'backfilled': False,
+    'items': [
+        {
+            'target': '203.0.113.10',
+            'scope': 'Ip',
+            'scenario': 'crowdsecurity/ssh-bf',
+            'origin': 'crowdsec',
+            'created_at': '2027-01-01T01:02:03Z',
+            'expires_at': '2027-01-01T02:02:03Z',
+            'duration_seconds': 3600,
+            'elapsed_seconds': 1800,
+        },
+        {
+            'target': '198.51.100.0/24',
+            'scope': 'Range',
+            'scenario': 'manual/traversal',
+            'origin': 'cscli',
+            'created_at': '2027-01-01T03:00:00Z',
+            'expires_at': None,
+            'duration_seconds': None,
+            'elapsed_seconds': 86400,
+        },
+    ],
+    'capi': {
+        'count': 2,
+        'by_scenario': [{'scenario': 'crowdsecurity/http-probing', 'count': 2}],
+    },
+}
+REPORT_PENDING_OK_2 = dict(REPORT_PENDING_OK, report_id='2027-01-02', backfilled=True)
+
+
+def report_pending_payload(reports):
+    return {
+        'protocol': REPORT_PROTOCOL,
+        'action': 'report-pending',
+        'outcome': 'ok',
+        'reports': reports,
+    }
+
+
+def report_ack_payload(report_id='2027-01-01', message_ids=(101, 202), replay=False):
+    return {
+        'protocol': REPORT_PROTOCOL,
+        'action': 'report-ack',
+        'outcome': 'applied',
+        'report_id': report_id,
+        'message_ids': list(message_ids),
+        'idempotent_replay': replay,
+        'delivered_at': '2027-01-02T00:00:05Z',
+    }
+
+
+def test_runner_report_pending_success_argv_and_schema(policy, monkeypatch):
+    out = policy.call(
+        ['report-pending'],
+        response=report_pending_payload([REPORT_PENDING_OK, REPORT_PENDING_OK_2]),
+    )
+    assert out == {
+        'ok': True,
+        'reports': [REPORT_PENDING_OK, REPORT_PENDING_OK_2],
+    }
+    assert policy.calls()[-1] == ['--ssh', 'ipban-alias', 'report-pending']
+    assert '--channel' not in policy.calls()[-1]
+
+    out = policy.call(['report-pending'], response=report_pending_payload([]))
+    assert out == {'ok': True, 'reports': []}
+
+    monkeypatch.setenv('OPS_IPBAN_IDENTITY', '/tmp/test-key')
+    out = policy.call(
+        ['report-pending'], response=report_pending_payload([REPORT_PENDING_OK]),
+    )
+    assert out['ok'] is True
+    assert policy.calls()[-1] == [
+        '--ssh', 'ipban-alias', '-i', '/tmp/test-key', 'report-pending',
+    ]
+
+
+@pytest.mark.parametrize('reports, label', [
+    ([REPORT_PENDING_OK_2, REPORT_PENDING_OK], 'descending'),
+    ([REPORT_PENDING_OK, REPORT_PENDING_OK], 'duplicate'),
+    ([dict(REPORT_PENDING_OK, extra=1)], 'extra_top_field'),
+    ([dict(REPORT_PENDING_OK, schema_version=2)], 'schema_version'),
+    ([dict(REPORT_PENDING_OK, report_id='2027-02-30')], 'bad_report_id'),
+    ([dict(REPORT_PENDING_OK, backfilled=1)], 'backfilled_type'),
+    ([dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][0], scope='Range')])], 'scope_mismatch'),
+    ([dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][0], duration_seconds=None, expires_at=None, target='198.51.100.0/24', scope='Range')])], 'null_rule_ok'),
+    ([dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][1], duration_seconds=10)])], 'null_expires_nonnull_duration'),
+    ([dict(REPORT_PENDING_OK, capi={'count': -1, 'by_scenario': []})], 'capi_negative'),
+    ([dict(REPORT_PENDING_OK, capi={'count': 1, 'by_scenario': [{'scenario': 'a\nb', 'count': 1}]})], 'capi_control'),
+])
+def test_runner_report_pending_validates_reports(policy, reports, label):
+    out = policy.call(
+        ['report-pending'], response=report_pending_payload(reports),
+    )
+    if label == 'null_rule_ok':
+        # target 换成 Range 且 expires_at/duration 都为 null 是合法的。
+        assert out['ok'] is True
+        assert out['reports'][0]['items'][0]['scope'] == 'Range'
+        return
+    assert out['ok'] is False
+    assert out['uncertain'] is False
+    assert out['error'] == '内部策略响应格式无效'
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+
+
+def test_runner_report_pending_rejected_unknown_and_malformed(policy, monkeypatch):
+    out = policy.call(
+        ['report-pending'],
+        response={
+            'protocol': REPORT_PROTOCOL,
+            'action': 'report-pending',
+            'outcome': 'rejected',
+            'error_code': 'VALIDATION_ERROR',
+            'error': 'token=SECRET-XYZ should not leak',
+        },
+        rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error_code'] == 'VALIDATION_ERROR'
+    assert out['error'] == '请求参数无效'
+    assert 'SECRET-XYZ' not in json.dumps(out, ensure_ascii=False)
+
+    out = policy.call(
+        ['report-pending'],
+        response={
+            'protocol': REPORT_PROTOCOL,
+            'action': 'report-pending',
+            'outcome': 'unknown',
+            'error_code': 'HOST_OPERATION_FAILED',
+            'error': 'SSH 连接失败 --ssh ipban-alias token=SECRET-XYZ',
+        },
+        rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+    for secret in ('SECRET-XYZ', 'ipban-alias', 'token='):
+        assert secret not in out['error']
+
+    out = policy.call(
+        ['report-pending'],
+        response={
+            'protocol': REPORT_PROTOCOL,
+            'action': 'report-pending',
+            'outcome': 'rejected',
+            'error_code': 'CUSTOM_REPORT_ERROR',
+            'error': 'token=SECRET-XYZ ' + 'x' * 1000,
+        },
+        rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error_code'] == 'CUSTOM_REPORT_ERROR'
+    assert 'SECRET-XYZ' not in out['error']
+    assert len(out['error']) <= 500
+
+    out = policy.call(
+        ['report-pending'], response='SECRET-RAW-STDOUT', rc=1,
+    )
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+    assert out['error'] == '内部策略响应格式无效'
+    assert 'SECRET-RAW-STDOUT' not in json.dumps(out, ensure_ascii=False)
+
+
+def test_runner_report_ack_success_and_argv(policy):
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101,202'],
+        response=report_ack_payload(),
+    )
+    assert out == {
+        'ok': True,
+        'report_id': '2027-01-01',
+        'message_ids': [101, 202],
+        'idempotent_replay': False,
+        'delivered_at': '2027-01-02T00:00:05Z',
+    }
+    assert policy.calls()[-1] == [
+        '--ssh', 'ipban-alias',
+        'report-ack',
+        '--report-id=2027-01-01',
+        '--message-ids=101,202',
+        '--apply',
+    ]
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101'],
+        response=report_ack_payload(message_ids=[101], replay=True),
+    )
+    assert out['ok'] is True and out['idempotent_replay'] is True
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda d: d.update(report_id='2027-01-02'),
+    lambda d: d.update(message_ids=[202, 101]),
+    lambda d: d.update(message_ids=[101]),
+    lambda d: d.update(message_ids=[101, True]),
+    lambda d: d.update(idempotent_replay=1),
+    lambda d: d.update(idempotent_replay=None),
+    lambda d: d.update(delivered_at='bad'),
+    lambda d: d.pop('delivered_at'),
+    lambda d: d.pop('report_id'),
+    lambda d: d.update(protocol='wrong'),
+    lambda d: d.update(action='report-pending'),
+    lambda d: d.update(outcome='ok'),
+])
+def test_runner_report_ack_malformed_success_is_unknown(policy, mutate):
+    payload = report_ack_payload()
+    mutate(payload)
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101,202'], response=payload,
+    )
+    assert out['ok'] is False
+    assert out['outcome'] == 'unknown'
+    assert out['uncertain'] is True
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+    assert out['error'] == '内部策略响应格式无效'
+
+
+def test_runner_report_ack_rejected_codes_and_redaction(policy):
+    for code, expected in (
+        ('REPORT_NOT_FOUND', '日报不存在或已清理'),
+        ('REPORT_NOT_PENDING', '日报已确认或不再待确认'),
+        ('ACK_CONFLICT', '日报确认冲突：消息 ID 与已记录不一致'),
+        ('VALIDATION_ERROR', '请求参数无效'),
+    ):
+        out = policy.call(
+            ['report-ack', '2027-01-01', '101,202'],
+            response={
+                'protocol': REPORT_PROTOCOL,
+                'action': 'report-ack',
+                'outcome': 'rejected',
+                'error_code': code,
+                'error': 'raw detail',
+            },
+            rc=1,
+        )
+        assert out == {
+            'ok': False,
+            'outcome': 'rejected',
+            'error': expected,
+            'uncertain': False,
+            'error_code': code,
+        }
+
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101,202'],
+        response={
+            'protocol': REPORT_PROTOCOL,
+            'action': 'report-ack',
+            'outcome': 'rejected',
+            'error_code': 'CUSTOM_CODE',
+            'error': 'password=SECRET-XYZ ' + 'y' * 1000,
+        },
+        rc=1,
+    )
+    assert out['outcome'] == 'rejected' and out['uncertain'] is False
+    assert out['error_code'] == 'CUSTOM_CODE'
+    assert 'SECRET-XYZ' not in out['error']
+    assert len(out['error']) <= 500
+
+
+def test_runner_report_ack_unknown_timeout_connection_and_invalid_output(policy, monkeypatch):
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101,202'],
+        response={
+            'protocol': REPORT_PROTOCOL,
+            'action': 'report-ack',
+            'outcome': 'unknown',
+            'error_code': 'INTERNAL_ERROR',
+            'error': 'token=SECRET-XYZ raw stdout',
+        },
+        rc=1,
+    )
+    assert out['ok'] is False and out['outcome'] == 'unknown'
+    assert out['uncertain'] is True
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+    assert 'SECRET-XYZ' not in out['error']
+
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101,202'],
+        response='SECRET-RAW-STDOUT', rc=1,
+    )
+    assert out['outcome'] == 'unknown' and out['uncertain'] is True
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+    assert 'SECRET-RAW-STDOUT' not in json.dumps(out, ensure_ascii=False)
+
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101,202'],
+        response=report_ack_payload(), rc=2,
+    )
+    assert out['outcome'] == 'unknown' and out['uncertain'] is True
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+
+    def _timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=['policy'], timeout=50)
+
+    monkeypatch.setattr(runner.subprocess, 'run', _timeout)
+    out = policy.call(['report-ack', '2027-01-01', '101,202'])
+    assert out['ok'] is False and out['outcome'] == 'unknown'
+    assert out['uncertain'] is True
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+    assert '超时' in out['error']
+
+    out = policy.call(['report-pending'])
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+
+    def _oserror(*args, **kwargs):
+        raise OSError('boom --ssh ipban-alias')
+
+    monkeypatch.setattr(runner.subprocess, 'run', _oserror)
+    out = policy.call(['report-ack', '2027-01-01', '101,202'])
+    assert out['outcome'] == 'unknown' and out['uncertain'] is True
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+    assert 'ipban-alias' not in json.dumps(out, ensure_ascii=False)
+    out = policy.call(['report-pending'])
+    assert out['ok'] is False and out['uncertain'] is False
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
+
+
+@pytest.mark.parametrize('args', [
+    ['report-pending', 'extra'],
+    ['report-ack'],
+    ['report-ack', '2027-01-01'],
+    ['report-ack', '2027-01-01', '101', 'extra'],
+    ['report-ack', '2027-02-30', '101'],
+    ['report-ack', '2027-1-1', '101'],
+    ['report-ack', '2027-01-01', ''],
+    ['report-ack', '2027-01-01', '0'],
+    ['report-ack', '2027-01-01', '-1'],
+    ['report-ack', '2027-01-01', '01'],
+    ['report-ack', '2027-01-01', '1,1'],
+    ['report-ack', '2027-01-01', '1, 2'],
+    ['report-ack', '2027-01-01', '1,a'],
+    ['report-ack', '2027-01-01', ','.join(str(i) for i in range(1, 52))],
+])
+def test_runner_report_rejects_invalid_args_without_calling_cli(policy, args):
+    out = policy.call(args, response=report_ack_payload())
+    assert out['ok'] is False and out['uncertain'] is False
+    if args[0] == 'report-ack':
+        assert out['outcome'] == 'rejected'
+        assert out['error_code'] == 'VALIDATION_ERROR'
+    assert policy.calls() == []
+
+
+def test_runner_report_config_errors(policy, monkeypatch):
+    monkeypatch.delenv('OPS_IPBAN_SCRIPT', raising=False)
+    out = policy.call(['report-pending'], response=report_pending_payload([]))
+    assert out == {
+        'ok': False,
+        'error': '运维配置异常，请联系管理员。',
+        'uncertain': False,
+        'error_code': 'HOST_OPERATION_FAILED',
+    }
+    out = policy.call(
+        ['report-ack', '2027-01-01', '101'], response=report_ack_payload([101]),
+    )
+    assert out == {
+        'ok': False,
+        'outcome': 'rejected',
+        'error': '运维配置异常，请联系管理员。',
+        'uncertain': False,
+        'error_code': 'HOST_OPERATION_FAILED',
+    }
+    assert policy.calls() == []

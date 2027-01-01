@@ -100,6 +100,7 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 | `bilibili` | B站动态订阅：按会话订阅 UP 主动态并推送卡片（仅主人增删）、关键词搜索；逻辑在 `nonebot/bilibili/`，面板展示订阅与投递状态并可增删接收目标。详见 `docs/OPERATIONS.md` §8.10 |
 | `ybbubble_ops` | `Ybbubble-Ops`：仅部署机配置的指定群可用的测试人员名单、账号封禁/解封/封禁列表与昵称搜索选择，以及 CrowdSec IP/CIDR 封禁/解封/列表查询（群成员可用，二次确认，展示 YBB 昵称并回退用户 ID，本地审计记录操作人 QQ id 与昵称） |
 | `grafana_alert` | Grafana 告警轮询：后台轮询 Grafana Alertmanager 当前告警，推送到配置的 QQ 群，支持 4 小时重复提醒与恢复通知（详见 `docs/OPERATIONS.md` §8.13） |
+| `crowdsec_report` | CrowdSec 每日新增封禁日报：后台拉取待发日报、分页推送到配置的 QQ 群，发送成功后幂等 ack，支持断点续发与去重（详见 `docs/OPERATIONS.md` §8.15） |
 
 管理面板：`nonebot/dashboard.py`（FastAPI + 单页 HTML），提供群话题、天气推送、主人设置、B站动态接收目标等管理接口。
 侧栏优先显示 Bot 基本设置、表情包、用户记忆、群聊话题和服务器状态。在「Bot 基本设置」内切换基本信息、人格模板、模型设置、主人识别、超级管理员和 Token 消耗；`/#persona` 等原有链接仍可直达，前进、后退不重新加载页面。首次启动完成管理员密码设置后，面板会自动进入「Bot 基本设置」并显示分步引导（第 1/5 步至第 5/5 步），用「上一步 / 下一步」依次完成 Bot 名称、人格模板、模型设置、主人识别和超级管理员。
@@ -191,6 +192,16 @@ IP 封禁（CrowdSec；群成员可用，同样仅限该群，不走昵称 looku
 - 轮询间隔默认 30 秒、重复间隔默认 14400 秒，均最小 1 秒；非数值、NaN、inf 或 ≤0 会回退默认值。非回环地址的 Grafana 必须使用 `https://`（`http://` 仅允许本机回环地址）；`GRAFANA_ALERT_CA_FILE` 仅用于自签/私有 CA，证书校验始终开启，不要关闭。
 - Grafana 侧建议创建只读 **Service Account**（Viewer 角色）的 Token 填入 `GRAFANA_ALERT_TOKEN`；用 `curl -H "Authorization: Bearer $GRAFANA_ALERT_TOKEN" ...` 先确认只读 Token 能访问告警接口。完整变量表见 `nonebot/.env.example` 与 `docs/OPERATIONS.md` §8.13。
 - 本地/CI 验证：`cd nonebot && python -m pytest tests/test_grafana_alert_logic.py tests/test_grafana_alert_plugin.py -q`。端到端验证时用一个临时状态文件与测试群/测试 Grafana 地址，在管理面板启用「Grafana 告警通知」插件后重启机器人，观察 `[grafana_alert]` 日志与群消息；不要在生产群反复触发测试告警。仓库不包含任何真实 token、IP、群号或 QQ 号。
+
+## CrowdSec 每日封禁日报
+
+自研插件 `crowdsec_report` 在机器人进程内后台拉取 CrowdSec 每日新增封禁日报，按固定格式分页（每页 ≤1200 字）通过 OneBot `send_group_msg` 以纯文本发送到指定 QQ 群（仅首页按配置生成 OneBot `at` 段），全部页发送成功后调用本地 runner 的 `report-ack` 幂等确认。方案为拉模式：机器人只读取本地 runner 提供的待发日报，不需要公网回调。
+
+- 启用需在部署机 `local/bot.env`（优先）或 `nonebot/.env` 配置 `CROWDSEC_REPORT_ENABLED=true`、目标群 `CROWDSEC_REPORT_GROUP_ID`（纯数字；留空时回退 `QQBOT_OPS_ALLOWED_GROUP`；两者都非法时不启动并 warning）。可选 `CROWDSEC_REPORT_AT_QQS`、`CROWDSEC_REPORT_POLL_SECONDS`（默认 300，最小 30）、`CROWDSEC_REPORT_STATE_FILE`（默认 `nonebot/data/crowdsec_report_state.json`）。runner 复用 `QQBOT_OPS_RUNNER` 与 `QQBOT_OPS_PYTHON`（默认当前解释器）。
+- 日报按「本机检测（origin=crowdsec）」「手动封禁（origin=cscli）」「CAPI 汇总（仅汇总）」三段展示，时间统一转 `CST`（UTC+8）；`Range` 目标标注为 `网段 x.x.x.x/nn`；分页仅多页时带 `（第 i/n 页）` 页脚，单页无页脚且不截断内容。
+- 发送采用逐页确认与本地断点：只有拿到合法非零整数 `message_id` 才记录并立即原子落盘（状态文件 0600），全部页完成后置 `sent_unacked` 再 ack；发送失败不记 ID、不 ack，下轮只续发未完成页。ack 临时失败（超时/结果未知）只重试 ack，不重发已有页；`REPORT_NOT_FOUND`/`REPORT_NOT_PENDING` 标记已结束并继续下一份，`ACK_CONFLICT` 标记冲突并跳过，`VALIDATION_ERROR`/`FORBIDDEN` 停止本轮退避。`acked` 记录保留 30 天后清理。
+- 连续失败退避 60→120→…→1800 秒，pending 拉取成功后重置；轮询失败/发送失败/异常均隔离并只记录 `[crowdsec_report]` 前缀日志（report_id、页数、message_ids、状态与错误类别，不打印配置值、原始 stdout/stderr 或异常明文）。仓库不包含真实群号、QQ 号、主机或密钥。
+- 完整变量表、runner 协议、部署同步与回滚步骤见 `docs/OPERATIONS.md` §8.15。本地/CI 验证：`cd nonebot && python -m pytest tests/test_crowdsec_report_logic.py tests/test_crowdsec_report_plugin.py tests/test_ybbubble_ops_runner.py -q`。
 
 ## 外部插件：gsuid_core
 

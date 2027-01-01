@@ -29,11 +29,13 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 PROTOCOL = 'ybb-policy-v1'
 IPBAN_PROTOCOL = 'ybb-ip-ban-v1'
+REPORT_PROTOCOL = 'ybb-crowdsec-report-v1'
 MAX_USER_ID = 2_147_483_647
 MAX_TIMESTAMP = 253402300799
 IPBAN_TARGET_MAX_LEN = 64
@@ -79,9 +81,36 @@ _ISO_UTC_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 RETRY_HINT = '如需重试，请复用原幂等键'
 BAN_LIST_ACTIONS = ('ban', 'unban', 'ban-list')
 IPBAN_ACTIONS = ('ipban', 'ipunban', 'ipban-list')
+REPORT_ACTIONS = ('report-pending', 'report-ack')
+REPORT_CLI_TIMEOUT = 50
+MAX_REPORT_CHARS = 128
+MAX_ACK_MESSAGE_IDS = 50
 GENERIC_OPERATION_ERROR = '运维命令执行失败，请稍后重试或联系管理员。'
 GENERIC_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ban list 核对封禁状态。'
 GENERIC_IP_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ipban list 核对封禁状态。'
+GENERIC_REPORT_UNKNOWN_ERROR = '日报确认结果未知，请稍后重试或联系管理员。'
+REPORT_ID_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
+REPORT_ISO_RE = re.compile(
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+    r'(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})'
+)
+REPORT_ISO_Z_RE = re.compile(
+    r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}'
+    r'(?:\.[0-9]{1,6})?Z'
+)
+_REPORT_KEYS = frozenset({
+    'schema_version', 'report_id', 'generated_at', 'window_start', 'window_end',
+    'backfilled', 'items', 'capi',
+})
+_REPORT_ITEM_KEYS = frozenset({
+    'target', 'scope', 'scenario', 'origin', 'created_at', 'expires_at',
+    'duration_seconds', 'elapsed_seconds',
+})
+_REPORT_CAPI_KEYS = frozenset({'count', 'by_scenario'})
+_REPORT_CAPI_ITEM_KEYS = frozenset({'scenario', 'count'})
+_REPORT_ORIGINS = frozenset({'crowdsec', 'cscli'})
+_REPORT_SCOPES = frozenset({'Ip', 'Range'})
+_REPORT_SAFE_IP_RE = re.compile(r'[0-9A-Fa-f:./]+')
 _REDACTIONS = (
     (re.compile(r'(?i)(token|password|passwd|secret|authorization|api[_-]?key)\s*[=:]\s*\S+'), r'\1=[redacted]'),
     (re.compile(r'(?i)(bearer|basic)\s+\S+'), r'\1 [redacted]'),
@@ -108,6 +137,9 @@ ERROR_CODE_MESSAGES = {
     'IP_NOT_QQBOT_MANAGED': '该封禁条目非 qqbot 创建，不能通过此处解封',
     'HOST_OPERATION_FAILED': '主机封禁操作失败',
     'INTERNAL_ERROR': '主机内部错误',
+    'REPORT_NOT_FOUND': '日报不存在或已清理',
+    'REPORT_NOT_PENDING': '日报已确认或不再待确认',
+    'ACK_CONFLICT': '日报确认冲突：消息 ID 与已记录不一致',
 }
 
 
@@ -989,9 +1021,368 @@ def _handle_ip_result(
     }
 
 
-def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *, query: str = '', expires_at: str = '', target: str = '') -> dict:
+def _report_has_control(text: str) -> bool:
+    return any(
+        char in '\u2028\u2029' or unicodedata.category(char)[0] == 'C'
+        for char in text
+    )
+
+
+def _report_iso(value: object, *, require_z: bool = False) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    pattern = REPORT_ISO_Z_RE if require_z else REPORT_ISO_RE
+    if not pattern.fullmatch(value):
+        return None
+    # 以 REPORT_ISO_RE 捕获年月日与时间；Z 结尾的毫秒时区统一按 UTC 解析。
+    main = re.fullmatch(
+        r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})'
+        r'(?:\.([0-9]{1,6}))?(Z|[+-][0-9]{2}:[0-9]{2})',
+        value,
+    )
+    if not main:
+        return None
+    year, month, day, hour, minute, second = (int(main.group(i)) for i in range(1, 7))
+    fraction = main.group(7) or ''
+    microsecond = int((fraction + '000000')[:6]) if fraction else 0
+    zone = main.group(8)
+    if zone == 'Z':
+        tz = timezone.utc
+    else:
+        sign = 1 if zone[0] == '+' else -1
+        hours, minutes = int(zone[1:3]), int(zone[4:6])
+        if hours > 23 or minutes > 59:
+            return None
+        tz = timezone(sign * timedelta(hours=hours, minutes=minutes))
+    try:
+        return datetime(year, month, day, hour, minute, second, microsecond, tzinfo=tz)
+    except ValueError:
+        return None
+
+
+def _valid_report_id(value: object) -> bool:
+    if not isinstance(value, str) or not REPORT_ID_RE.fullmatch(value):
+        return False
+    try:
+        year, month, day = (int(part) for part in value.split('-'))
+        datetime(year, month, day)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_report_scenario(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= MAX_REPORT_CHARS
+        and bool(value.strip())
+        and value == value.strip()
+        and not _report_has_control(value)
+    )
+
+
+def _valid_report_target(value: object, scope: object) -> bool:
+    if (
+        not isinstance(value, str) or not value or value != value.strip()
+        or len(value) > MAX_REPORT_CHARS
+        or _report_has_control(value)
+        or any(ch.isspace() for ch in value)
+        or '%' in value
+        or not _REPORT_SAFE_IP_RE.fullmatch(value)
+    ):
+        return False
+    has_prefix = '/' in value
+    if scope not in _REPORT_SCOPES:
+        return False
+    if has_prefix:
+        if scope != 'Range' or value.count('/') != 1:
+            return False
+        if value.startswith('/') or value.endswith('/'):
+            return False
+    elif scope != 'Ip':
+        return False
+    try:
+        if has_prefix:
+            ipaddress.ip_network(value, strict=True)
+        else:
+            ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_report_item(item: object) -> dict | None:
+    if not isinstance(item, dict) or set(item) != _REPORT_ITEM_KEYS:
+        return None
+    target = item.get('target')
+    scope = item.get('scope')
+    scenario = item.get('scenario')
+    origin = item.get('origin')
+    created_at = item.get('created_at')
+    expires_at = item.get('expires_at')
+    duration = item.get('duration_seconds')
+    elapsed = item.get('elapsed_seconds')
+    if not (
+        _valid_report_target(target, scope)
+        and _valid_report_scenario(scenario)
+        and origin in _REPORT_ORIGINS
+        and _report_iso(created_at) is not None
+        and (expires_at is None or _report_iso(expires_at) is not None)
+        and (duration is None or (type(duration) is int and duration >= 0))
+        and (elapsed is None or (type(elapsed) is int and elapsed >= 0))
+        and not (expires_at is None and duration is not None)
+    ):
+        return None
+    return {
+        'target': target,
+        'scope': scope,
+        'scenario': scenario,
+        'origin': origin,
+        'created_at': created_at,
+        'expires_at': expires_at,
+        'duration_seconds': duration,
+        'elapsed_seconds': elapsed,
+    }
+
+
+def _valid_report_capi(capi: object) -> dict | None:
+    if not isinstance(capi, dict) or set(capi) != _REPORT_CAPI_KEYS:
+        return None
+    count = capi.get('count')
+    raw_rows = capi.get('by_scenario')
+    if type(count) is not int or count < 0 or not isinstance(raw_rows, list):
+        return None
+    rows = []
+    for row in raw_rows:
+        if not isinstance(row, dict) or set(row) != _REPORT_CAPI_ITEM_KEYS:
+            return None
+        scenario = row.get('scenario')
+        row_count = row.get('count')
+        if (
+            not _valid_report_scenario(scenario)
+            or type(row_count) is not int or row_count < 0
+        ):
+            return None
+        rows.append({'scenario': scenario, 'count': row_count})
+    return {'count': count, 'by_scenario': rows}
+
+
+def _valid_report(obj: object) -> dict | None:
+    if not isinstance(obj, dict) or set(obj) != _REPORT_KEYS:
+        return None
+    version = obj.get('schema_version')
+    report_id = obj.get('report_id')
+    backfilled = obj.get('backfilled')
+    raw_items = obj.get('items')
+    if (
+        type(version) is not int or version != 1
+        or not _valid_report_id(report_id)
+        or _report_iso(obj.get('generated_at'), require_z=True) is None
+        or _report_iso(obj.get('window_start'), require_z=True) is None
+        or _report_iso(obj.get('window_end'), require_z=True) is None
+        or type(backfilled) is not bool
+        or not isinstance(raw_items, list)
+    ):
+        return None
+    items = []
+    for raw_item in raw_items:
+        item = _valid_report_item(raw_item)
+        if item is None:
+            return None
+        items.append(item)
+    capi = _valid_report_capi(obj.get('capi'))
+    if capi is None:
+        return None
+    return {
+        'schema_version': 1,
+        'report_id': report_id,
+        'generated_at': obj['generated_at'],
+        'window_start': obj['window_start'],
+        'window_end': obj['window_end'],
+        'backfilled': backfilled,
+        'items': items,
+        'capi': capi,
+    }
+
+
+def _valid_report_list(value: object) -> list[dict] | None:
+    if not isinstance(value, list):
+        return None
+    reports = []
+    previous = None
+    for raw in value:
+        report = _valid_report(raw)
+        if report is None:
+            return None
+        report_id = report['report_id']
+        if previous is not None and report_id <= previous:
+            return None
+        previous = report_id
+        reports.append(report)
+    return reports
+
+
+def _report_code(value: object) -> str:
+    if isinstance(value, str) and re.fullmatch(r'[A-Z_]{1,64}', value):
+        return value
+    return ''
+
+
+def _report_error_text(data: object, default: str) -> str:
+    raw = data.get('error') if isinstance(data, dict) else None
+    if isinstance(raw, str):
+        cleaned = _redact_sensitive(raw).strip()[:500]
+        if cleaned:
+            return cleaned
+    return default
+
+
+def _report_fail(
+    error: str,
+    *,
+    error_code: str = '',
+    outcome: str = '',
+    uncertain: bool = False,
+) -> dict:
+    result = {'ok': False, 'error': error[:500]}
+    if outcome:
+        result['outcome'] = outcome
+    result['uncertain'] = uncertain
+    if error_code:
+        result['error_code'] = error_code
+    return result
+
+
+def _report_mapped_error(data: object, code: str, default: str) -> str:
+    mapped = ERROR_CODE_MESSAGES.get(code) if code else None
+    if mapped:
+        return mapped
+    return _report_error_text(data, default)
+
+
+def _handle_report_pending_result(data: object, returncode: int) -> dict:
+    if (
+        isinstance(data, dict)
+        and data.get('protocol') == REPORT_PROTOCOL
+        and data.get('action') in (None, 'report-pending')
+    ):
+        outcome = data.get('outcome')
+        code = _report_code(data.get('error_code'))
+        if outcome == 'rejected':
+            return _report_fail(
+                _report_mapped_error(data, code, '日报查询被拒绝'),
+                error_code=code or 'VALIDATION_ERROR',
+                uncertain=False,
+            )
+        if outcome == 'unknown':
+            code = code or 'HOST_OPERATION_FAILED'
+            return _report_fail(
+                _report_mapped_error(data, code, '查询待发日报失败，请稍后重试。'),
+                error_code=code,
+                uncertain=False,
+            )
+        if outcome == 'ok' and returncode == 0:
+            reports = _valid_report_list(data.get('reports'))
+            if reports is not None:
+                return {'ok': True, 'reports': reports}
+    return _report_fail(
+        '内部策略响应格式无效',
+        error_code='HOST_OPERATION_FAILED',
+        uncertain=False,
+    )
+
+
+def _handle_report_ack_result(
+    report_id: str, message_ids: list[int], data: object, returncode: int
+) -> dict:
+    if (
+        isinstance(data, dict)
+        and data.get('protocol') == REPORT_PROTOCOL
+        and data.get('action') in (None, 'report-ack')
+    ):
+        outcome = data.get('outcome')
+        code = _report_code(data.get('error_code'))
+        if outcome == 'rejected':
+            return _report_fail(
+                _report_mapped_error(data, code, '日报确认被拒绝'),
+                error_code=code or 'VALIDATION_ERROR',
+                outcome='rejected',
+                uncertain=False,
+            )
+        if outcome == 'unknown':
+            return _report_fail(
+                _report_mapped_error(
+                    data, code, GENERIC_REPORT_UNKNOWN_ERROR
+                ),
+                error_code='HOST_OPERATION_FAILED',
+                outcome='unknown',
+                uncertain=True,
+            )
+        if outcome == 'applied' and returncode == 0:
+            rid = data.get('report_id')
+            ids = data.get('message_ids')
+            replay = data.get('idempotent_replay')
+            delivered_at = data.get('delivered_at')
+            if (
+                rid == report_id
+                and isinstance(ids, list)
+                and all(type(value) is int for value in ids)
+                and ids == message_ids
+                and type(replay) is bool
+                and _report_iso(delivered_at) is not None
+            ):
+                return {
+                    'ok': True,
+                    'report_id': report_id,
+                    'message_ids': list(message_ids),
+                    'idempotent_replay': replay,
+                    'delivered_at': delivered_at,
+                }
+    return _report_fail(
+        '内部策略响应格式无效',
+        error_code='HOST_OPERATION_FAILED',
+        outcome='unknown',
+        uncertain=True,
+    )
+
+
+def _parse_message_ids_csv(value: str) -> list[int] | None:
+    if not isinstance(value, str) or not value:
+        return None
+    parts = value.split(',')
+    if not 1 <= len(parts) <= MAX_ACK_MESSAGE_IDS:
+        return None
+    ids: list[int] = []
+    seen = set()
+    for part in parts:
+        if not re.fullmatch(r'[1-9][0-9]{0,18}', part):
+            return None
+        number = int(part)
+        if number <= 0 or number in seen:
+            return None
+        seen.add(number)
+        ids.append(number)
+    return ids
+
+
+def _report_config_failure(action: str) -> dict:
+    if action == 'report-ack':
+        return _report_fail(
+            '运维配置异常，请联系管理员。',
+            error_code='HOST_OPERATION_FAILED',
+            outcome='rejected',
+            uncertain=False,
+        )
+    return _report_fail(
+        '运维配置异常，请联系管理员。',
+        error_code='HOST_OPERATION_FAILED',
+        uncertain=False,
+    )
+
+
+def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *, query: str = '', expires_at: str = '', target: str = '', report_id: str = '', message_ids: list[int] | None = None) -> dict:
     python = _setting('OPS_PYTHON') or sys.executable
-    if action in IPBAN_ACTIONS:
+    if action in IPBAN_ACTIONS or action in REPORT_ACTIONS:
         script = _setting('OPS_IPBAN_SCRIPT')
         ssh_host = _setting('OPS_IPBAN_SSH_HOST')
         identity = _setting('OPS_IPBAN_IDENTITY')
@@ -1000,10 +1391,28 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
         ssh_host = _setting('OPS_SSH_HOST')
         identity = _setting('OPS_SSH_IDENTITY')
     if not script or not Path(script).is_absolute() or not Path(script).is_file():
+        if action in REPORT_ACTIONS:
+            return _report_config_failure(action)
         return {'ok': False, 'error': '运维配置异常，请联系管理员。', 'uncertain': False}
     if not re.fullmatch(r'(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*', ssh_host):
+        if action in REPORT_ACTIONS:
+            return _report_config_failure(action)
         return {'ok': False, 'error': '运维配置异常，请联系管理员。', 'uncertain': False}
-    if action in IPBAN_ACTIONS:
+    if action in REPORT_ACTIONS:
+        argv = [python, '-I', script, '--ssh', ssh_host]
+        if identity:
+            argv.extend(('-i', identity))
+        if action == 'report-pending':
+            argv.append('report-pending')
+        else:
+            ids_csv = ','.join(str(value) for value in (message_ids or []))
+            argv.extend((
+                'report-ack',
+                f'--report-id={report_id}',
+                f'--message-ids={ids_csv}',
+                '--apply',
+            ))
+    elif action in IPBAN_ACTIONS:
         argv = [python, '-I', script, '--ssh', ssh_host]
         if identity:
             argv.extend(('-i', identity))
@@ -1079,6 +1488,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
                 '--apply',
                 f'--key={key}',
             ))
+    cli_timeout = REPORT_CLI_TIMEOUT if action in REPORT_ACTIONS else 120
     try:
         proc = subprocess.run(
             argv,
@@ -1086,10 +1496,23 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             capture_output=True,
             encoding='utf-8',
             errors='replace',
-            timeout=120,
+            timeout=cli_timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
+        if action in REPORT_ACTIONS:
+            if action == 'report-pending':
+                return _report_fail(
+                    '查询待发日报超时，请稍后重试。',
+                    error_code='HOST_OPERATION_FAILED',
+                    uncertain=False,
+                )
+            return _report_fail(
+                '日报确认请求超时或结果未知，请稍后重试。',
+                error_code='HOST_OPERATION_FAILED',
+                outcome='unknown',
+                uncertain=True,
+            )
         if action == 'lookup':
             return {'ok': False, 'error': '查询测试账号昵称超时', 'uncertain': False}
         if action in ('ipban', 'ipunban'):
@@ -1116,7 +1539,27 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             'uncertain': action != 'list',
         }
     except OSError:
+        if action in REPORT_ACTIONS:
+            if action == 'report-pending':
+                return _report_fail(
+                    GENERIC_OPERATION_ERROR,
+                    error_code='HOST_OPERATION_FAILED',
+                    uncertain=False,
+                )
+            return _report_fail(
+                '日报确认请求结果未知，请稍后重试。',
+                error_code='HOST_OPERATION_FAILED',
+                outcome='unknown',
+                uncertain=True,
+            )
         return {'ok': False, 'error': GENERIC_OPERATION_ERROR, 'uncertain': False}
+    if action in REPORT_ACTIONS:
+        data = _extract_json_object(proc.stdout or '', proc.stderr or '')
+        if action == 'report-pending':
+            return _handle_report_pending_result(data, proc.returncode)
+        return _handle_report_ack_result(
+            report_id, list(message_ids or []), data, proc.returncode
+        )
     if action in IPBAN_ACTIONS:
         data = _extract_json_object(proc.stdout or '', proc.stderr or '')
         return _handle_ip_result(action, target, expires_at, data, proc.returncode)
@@ -1227,7 +1670,7 @@ def _valid_expires_at(value: str) -> bool:
 def main(argv: list[str]) -> int:
     if len(argv) < 1 or argv[0] not in (
         'list', 'search', 'lookup', 'grant', 'revoke', 'ban', 'unban', 'ban-list',
-        'ipban', 'ipunban', 'ipban-list',
+        'ipban', 'ipunban', 'ipban-list', 'report-pending', 'report-ack',
     ):
         _fail('runner 参数无效')
         return 0
@@ -1318,6 +1761,48 @@ def main(argv: list[str]) -> int:
                 return 0
             target = target_info['target']
         _emit(_call_cli('ipban-list', None, '', None, target=target))
+        return 0
+    if action == 'report-pending':
+        if len(argv) != 1:
+            _emit(_report_fail(
+                'runner 参数无效',
+                error_code='VALIDATION_ERROR',
+                uncertain=False,
+            ))
+            return 0
+        _emit(_call_cli('report-pending', None, '', None))
+        return 0
+    if action == 'report-ack':
+        if len(argv) != 3:
+            _emit(_report_fail(
+                'runner 参数无效',
+                error_code='VALIDATION_ERROR',
+                outcome='rejected',
+                uncertain=False,
+            ))
+            return 0
+        report_id = argv[1]
+        if not _valid_report_id(report_id):
+            _emit(_report_fail(
+                '日报 ID 无效',
+                error_code='VALIDATION_ERROR',
+                outcome='rejected',
+                uncertain=False,
+            ))
+            return 0
+        message_ids = _parse_message_ids_csv(argv[2])
+        if message_ids is None:
+            _emit(_report_fail(
+                '消息 ID 列表无效',
+                error_code='VALIDATION_ERROR',
+                outcome='rejected',
+                uncertain=False,
+            ))
+            return 0
+        _emit(_call_cli(
+            'report-ack', None, '', None,
+            report_id=report_id, message_ids=message_ids,
+        ))
         return 0
     if action == 'ban-list':
         if len(argv) not in (1, 2):
