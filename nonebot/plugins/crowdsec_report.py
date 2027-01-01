@@ -16,7 +16,7 @@ NoneBot 接线、本地 runner 调用、状态文件读写与 OneBot 发送。
 - ``QQBOT_OPS_RUNNER`` / ``QQBOT_OPS_PYTHON``：复用 Ybbubble-Ops 的受信任本地
   runner 与解释器配置（解释器默认当前 ``sys.executable``）。
 
-投递语义：每页发送成功拿到 1..64 位正整数 ``message_id`` 后才追加并立即原子落盘
+投递语义：每页发送成功拿到非零有符号整数 ``message_id``（十进制最多 64 位，支持负数）后才追加并立即原子落盘
 （状态文件权限 0600），全部页发完置 ``sent_unacked``，随后调用 runner
 ``report-ack <report_id> <message_ids_csv>``（最多 200 个消息 ID）；ack 结果未知/
 超时只重试 ack，不重发已有页。单份日报超过 200 页或本地已有 >200 个 message_id
@@ -320,7 +320,7 @@ def message_id_from_response(response: Any) -> int | None:
     if not isinstance(response, dict):
         return None
     value = response.get('message_id')
-    if type(value) is int and 0 < value <= logic.MAX_MESSAGE_ID:
+    if type(value) is int and value != 0 and abs(value) <= logic.MAX_MESSAGE_ID:
         return value
     return None
 

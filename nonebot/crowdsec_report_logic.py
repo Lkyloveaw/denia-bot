@@ -47,7 +47,7 @@ MAX_ACK_MESSAGE_IDS = 200
 MAX_MESSAGE_ID_DIGITS = 64
 MAX_MESSAGE_ID = 10 ** MAX_MESSAGE_ID_DIGITS - 1
 MAX_SCENARIO_LENGTH = 128
-MAX_ACK_CSV_CHARS = MAX_ACK_MESSAGE_IDS * (MAX_MESSAGE_ID_DIGITS + 1) - 1
+MAX_ACK_CSV_CHARS = MAX_ACK_MESSAGE_IDS * (MAX_MESSAGE_ID_DIGITS + 2) - 1
 STATE_VERSION = 1
 STATE_STATUSES = ('sending', 'sent_unacked', 'acked', 'conflict')
 ACKED_RETENTION_SECONDS = 30 * 24 * 60 * 60
@@ -652,7 +652,7 @@ def _normalize_record(raw: Any) -> dict[str, Any] | None:
     seen: set[int] = set()
     for value in message_ids:
         if (
-            type(value) is not int or value <= 0 or value > MAX_MESSAGE_ID
+            type(value) is not int or value == 0 or abs(value) > MAX_MESSAGE_ID
             or value in seen
         ):
             return None
@@ -745,8 +745,8 @@ def validate_message_ids(values: Any) -> list[int]:
     result: list[int] = []
     seen: set[int] = set()
     for value in values:
-        if type(value) is not int or value <= 0 or value > MAX_MESSAGE_ID:
-            raise ValueError('消息 ID 必须为 1..64 位正整数')
+        if type(value) is not int or value == 0 or abs(value) > MAX_MESSAGE_ID:
+            raise ValueError('消息 ID 必须为 1..64 位非零有符号整数')
         if value in seen:
             raise ValueError('消息 ID 不能重复')
         seen.add(value)
@@ -842,9 +842,14 @@ def parse_ack_response(
         if payload.get('report_id') != report_id:
             raise RunnerProtocolError('ack_mismatch')
         raw_ids = payload.get('message_ids')
-        if not isinstance(raw_ids, list):
-            raise RunnerProtocolError('ack_mismatch')
-        if any(type(value) is not int for value in raw_ids):
+        if (
+            not isinstance(raw_ids, list)
+            or not 1 <= len(raw_ids) <= MAX_ACK_MESSAGE_IDS
+            or any(
+                type(value) is not int or value == 0 or abs(value) > MAX_MESSAGE_ID
+                for value in raw_ids
+            )
+        ):
             raise RunnerProtocolError('ack_mismatch')
         if raw_ids != list(message_ids):
             raise RunnerProtocolError('ack_mismatch')
@@ -852,7 +857,7 @@ def parse_ack_response(
         if type(replay) is not bool:
             raise RunnerProtocolError('invalid_response')
         delivered_at = payload.get('delivered_at')
-        if _parse_iso_tz(delivered_at) is None:
+        if _parse_iso_z(delivered_at) is None:
             raise RunnerProtocolError('invalid_response')
         return AckResult(
             outcome='acked',

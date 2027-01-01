@@ -1575,10 +1575,29 @@ def test_runner_report_ack_success_and_argv(policy):
     )
     assert out['ok'] is True and out['message_ids'] == [11, 11]
     assert policy.calls()[-1][-3:] == ['--report-id=2026-01-01', '--message-ids=11,11', '--apply']
+    # 负数与正负混合（SnowLuma/QQ NT 可能返回负 message_id）。
+    signed_ids = [282238862, -930645990, -1906043843]
+    out = policy.call(
+        ['report-ack', '2026-01-01', '282238862,-930645990,-1906043843'],
+        response=report_ack_response(message_ids=signed_ids),
+    )
+    assert out['ok'] is True and out['message_ids'] == signed_ids
+    assert policy.calls()[-1][-3:] == [
+        '--report-id=2026-01-01',
+        '--message-ids=282238862,-930645990,-1906043843',
+        '--apply',
+    ]
+    # 响应中的符号/顺序必须与请求精确一致。
+    out = policy.call(
+        ['report-ack', '2026-01-01', '-930645990,282238862'],
+        response=report_ack_response(message_ids=[282238862, -930645990]),
+    )
+    assert out['ok'] is False and out['outcome'] == 'unknown'
+    assert out['error_code'] == 'HOST_OPERATION_FAILED'
 
 
-def test_runner_report_ack_200_ids_boundary_and_64_digit_limit(policy):
-    ids_200 = list(range(1, 201))
+def test_runner_report_ack_200_signed_ids_boundary_and_64_digit_limit(policy):
+    ids_200 = [index if index % 2 else -index for index in range(1, 201)]
     csv_200 = ','.join(str(value) for value in ids_200)
     out = policy.call(
         ['report-ack', '2026-01-01', csv_200],
@@ -1604,17 +1623,34 @@ def test_runner_report_ack_200_ids_boundary_and_64_digit_limit(policy):
     assert len(policy.calls()) == 1
 
     max64 = '9' * 64
-    out = policy.call(
-        ['report-ack', '2026-01-01', max64],
-        response=report_ack_response(message_ids=[int(max64)]),
-    )
-    assert out['ok'] is True
-    out = policy.call(
-        ['report-ack', '2026-01-01', '9' * 65],
-        response=report_ack_response(message_ids=[int('9' * 64)]),
-    )
-    assert out['ok'] is False and out['outcome'] == 'rejected'
-    assert out['error_code'] == 'VALIDATION_ERROR'
+    max64_value = int(max64)
+    for positive, negative in ((max64, str(max64_value)), ('-' + max64, str(-max64_value))):
+        out = policy.call(
+            ['report-ack', '2026-01-01', positive],
+            response=report_ack_response(message_ids=[int(negative)]),
+        )
+        assert out['ok'] is True and out['message_ids'] == [int(negative)]
+
+    for too_long in ('9' * 65, '-' + '9' * 65):
+        call_count = len(policy.calls())
+        out = policy.call(
+            ['report-ack', '2026-01-01', too_long],
+            response=report_ack_response(message_ids=[1]),
+        )
+        assert out['ok'] is False and out['outcome'] == 'rejected'
+        assert out['error_code'] == 'VALIDATION_ERROR'
+        assert len(policy.calls()) == call_count
+
+    # 非法字面量：0/-0/00/前导 +/双负号/孤立负号。
+    for bad_csv in ('0', '-0', '00', '+123', '--1', '-', '1,-0', '1,+2'):
+        call_count = len(policy.calls())
+        out = policy.call(
+            ['report-ack', '2026-01-01', bad_csv],
+            response=report_ack_response(message_ids=[1]),
+        )
+        assert out['ok'] is False and out['outcome'] == 'rejected', bad_csv
+        assert out['error_code'] == 'VALIDATION_ERROR'
+        assert len(policy.calls()) == call_count
 
 
 @pytest.mark.parametrize('mutate', [
@@ -1623,6 +1659,8 @@ def test_runner_report_ack_200_ids_boundary_and_64_digit_limit(policy):
     lambda d: d.update(message_ids=[11]),
     lambda d: d.update(message_ids=[11, True]),
     lambda d: d.update(message_ids=[11, 0]),
+    lambda d: d.update(message_ids=[-11, -22]),
+    lambda d: d.update(message_ids=[-11, 22]),
     lambda d: d.update(message_ids=[11, '22']),
     lambda d: d.update(idempotent_replay=1),
     lambda d: d.update(idempotent_replay='no'),
@@ -1863,12 +1901,14 @@ def test_runner_report_strict_stdout_parse_rejects_noise_and_stderr_only(policy)
     ['report-ack', '2026-1-1', '11'],
     ['report-ack', '2026-01-01', ''],
     ['report-ack', '2026-01-01', '0'],
-    ['report-ack', '2026-01-01', '-1'],
+    ['report-ack', '2026-01-01', '-0'],
+    ['report-ack', '2026-01-01', '+1'],
     ['report-ack', '2026-01-01', '11,0'],
     ['report-ack', '2026-01-01', '11,abc'],
     ['report-ack', '2026-01-01', '11, 22'],
     ['report-ack', '2026-01-01', ','.join(str(i) for i in range(1, 202))],
     ['report-ack', '2026-01-01', '9' * 65],
+    ['report-ack', '2026-01-01', '-' + '9' * 65],
 ])
 def test_runner_report_rejects_invalid_args_without_calling_cli(policy, args):
     out = policy.call(args, response=report_ack_response())
@@ -1998,7 +2038,15 @@ def test_optional_cross_repo_server_cli_report_protocol(tmp_path):
         'delivered_at': '2026-01-01T00:05:00Z',
     }
 
-    ids_200 = list(range(1, 201))
+    signed_ids = [282238862, -930645990, -1906043843]
+    out = run_runner(
+        ['report-ack', '2026-01-01', ','.join(str(v) for v in signed_ids)],
+        report_ack_response(report_id='2026-01-01', message_ids=signed_ids),
+        0,
+    )
+    assert out['ok'] is True and out['message_ids'] == signed_ids
+
+    ids_200 = [index if index % 2 else -index for index in range(1, 201)]
     out = run_runner(
         ['report-ack', '2026-01-01', ','.join(str(value) for value in ids_200)],
         report_ack_response(report_id='2026-01-01', message_ids=ids_200),

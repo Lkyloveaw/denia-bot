@@ -575,10 +575,18 @@ def test_normalize_state_keeps_valid_and_drops_bad_entries():
             '2027-01-08': make_state_record(updated_at='bad'),
             '2027-01-09': make_state_record(acked_at='bad'),
             '2027-01-10': make_state_record(message_ids=[10 ** 64], total_pages=2),
+            '2027-01-11': make_state_record(message_ids=[-(10 ** 64)], total_pages=2),
+            '2027-01-12': make_state_record(message_ids=[-930645990], total_pages=2),
+            '2027-01-13': make_state_record(message_ids=[-1, 2], total_pages=2),
+            '2027-01-14': make_state_record(message_ids=[-1, -1], total_pages=2),
         },
     }
     state = logic.normalize_state(raw)
-    assert set(state['reports']) == {'2027-01-01', '2027-01-02'}
+    assert set(state['reports']) == {
+        '2027-01-01', '2027-01-02', '2027-01-12', '2027-01-13',
+    }
+    assert state['reports']['2027-01-12']['message_ids'] == [-930645990]
+    assert state['reports']['2027-01-13']['message_ids'] == [-1, 2]
     assert set(state['reports']['2027-01-02']) == {
         'status', 'total_pages', 'message_ids', 'updated_at', 'acked_at',
     }
@@ -641,8 +649,10 @@ def test_runner_argv_builders_and_validation():
         with pytest.raises(ValueError):
             logic.build_ack_argv('py', '/r.py', bad_id, [1])
     for bad_ids in (
-        [], [0], [-1], [True], [1, 1], list(range(1, 202)), ['1'], '1',
+        [], [0], [True], [1, 1], [-1, -1], list(range(1, 202)), ['1'], '1',
         [10 ** 64], [logic.MAX_MESSAGE_ID + 1],
+        [-(10 ** 64)], [-(logic.MAX_MESSAGE_ID + 1)],
+        [1.5], ['-1'], 123,
     ):
         with pytest.raises(ValueError):
             logic.build_ack_argv('py', '/r.py', '2027-01-01', bad_ids)
@@ -650,9 +660,17 @@ def test_runner_argv_builders_and_validation():
     argv = logic.build_ack_argv('py', '/r.py', '2027-01-01', ids_200)
     assert argv[-1] == ','.join(str(i) for i in ids_200)
     assert len(argv[-1].split(',')) == 200
-    # 64 位 message_id 边界可接受。
+    # 支持负数与正负混合；64 位绝对值边界可接受。
     max_id = logic.MAX_MESSAGE_ID
-    assert logic.validate_message_ids([max_id]) == [max_id]
+    signed = [282238862, -930645990, max_id, -max_id]
+    assert logic.validate_message_ids(signed) == signed
+    argv = logic.build_ack_argv('py', '/r.py', '2027-01-01', signed)
+    assert argv[-1] == '282238862,-930645990,' + str(max_id) + ',' + str(-max_id)
+    mixed_200 = [index if index % 2 else -index for index in range(1, 201)]
+    argv = logic.build_ack_argv('py', '/r.py', '2027-01-01', mixed_200)
+    parts = argv[-1].split(',')
+    assert len(parts) == 200 and parts[0] == '1' and parts[1] == '-2'
+    assert len(argv[-1]) <= logic.MAX_ACK_CSV_CHARS
 
 
 def test_parse_runner_stdout_and_pending_response():
@@ -709,6 +727,10 @@ def test_parse_ack_response_branches():
         dict(ok, message_ids=[101, True]),
         dict(ok, idempotent_replay=1),
         dict(ok, delivered_at='bad'),
+        dict(ok, delivered_at='2027-01-02T00:00:05+00:00'),
+        dict(ok, delivered_at='2027-01-02T00:00:05.123Z'),
+        dict(ok, message_ids=[0]),
+        dict(ok, message_ids=[10 ** 64]),
         {'ok': True},
     ):
         with pytest.raises(logic.RunnerProtocolError):
@@ -753,3 +775,35 @@ def test_parse_ack_response_branches():
         'error_code': 'INTERNAL_ERROR',
     })
     assert internal.outcome == 'unknown' and internal.error_code == 'INTERNAL_ERROR'
+
+
+def test_parse_ack_response_signed_message_ids():
+    ok = {
+        'ok': True,
+        'report_id': '2027-01-01',
+        'message_ids': [282238862, -930645990, -1906043843],
+        'idempotent_replay': False,
+        'delivered_at': '2027-01-02T00:00:05Z',
+    }
+    result = logic.parse_ack_response(
+        ok, '2027-01-01', [282238862, -930645990, -1906043843],
+    )
+    assert result.outcome == 'acked'
+    # 精确值与顺序比较：符号翻转、重排、缺项、0、bool、超 64 位均拒绝。
+    expected = [282238862, -930645990, -1906043843]
+    for bad_ids in (
+        [-282238862, -930645990, -1906043843],
+        [-1906043843, -930645990, 282238862],
+        [282238862, -930645990],
+        [282238862, 0, -1906043843],
+        [282238862, True, -1906043843],
+        [282238862, -930645990, -(10 ** 64)],
+    ):
+        with pytest.raises(logic.RunnerProtocolError):
+            logic.parse_ack_response(
+                dict(ok, message_ids=bad_ids), '2027-01-01', expected,
+            )
+    assert logic.parse_ack_response(
+        dict(ok, message_ids=[-logic.MAX_MESSAGE_ID]),
+        '2027-01-01', [-logic.MAX_MESSAGE_ID],
+    ).outcome == 'acked'
