@@ -604,6 +604,13 @@ def test_no_bot_is_temporary_send_failure(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('ack_failure', [
     ('payload', ack_rejected('HOST_OPERATION_FAILED', outcome='unknown')),
+    ('payload', {
+        'ok': False,
+        'outcome': 'unknown',
+        'error': 'secret-internal-error',
+        'uncertain': True,
+        'error_code': 'INTERNAL_ERROR',
+    }),
     ('exception', plugin.RunnerCallError('timeout')),
 ])
 def test_ack_temporary_failure_only_retries_ack(tmp_path, monkeypatch, ack_failure):

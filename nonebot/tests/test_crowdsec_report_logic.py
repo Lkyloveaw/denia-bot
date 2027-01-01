@@ -587,3 +587,8 @@ def test_parse_ack_response_branches():
     assert ack({
         'ok': False, 'outcome': 'unknown', 'uncertain': True,
     }).error_code == 'HOST_OPERATION_FAILED'
+    internal = ack({
+        'ok': False, 'outcome': 'unknown', 'uncertain': True,
+        'error_code': 'INTERNAL_ERROR',
+    })
+    assert internal.outcome == 'unknown' and internal.error_code == 'INTERNAL_ERROR'
