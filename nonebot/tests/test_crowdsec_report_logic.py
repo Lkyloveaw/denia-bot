@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -13,34 +13,77 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import crowdsec_report_logic as logic  # noqa: E402
 
 
+def _fmt_z(dt):
+    return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _window(report_id):
+    day = date.fromisoformat(report_id)
+    end = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+    start = end - timedelta(days=1)
+    return start, end
+
+
 def make_item(**overrides):
+    # 默认对齐 server 生成器/校验器：2026-01-01 报告（窗口 [2025-12-31, 2026-01-01)）。
     item = {
         'target': '203.0.113.10',
         'scope': 'Ip',
         'scenario': 'crowdsecurity/ssh-bf',
         'origin': 'crowdsec',
-        'created_at': '2027-01-01T00:00:00Z',
-        'expires_at': None,
-        'duration_seconds': None,
-        'elapsed_seconds': 0,
+        'created_at': '2025-12-31T01:00:00Z',
+        'expires_at': '2025-12-31T05:00:00Z',
+        'duration_seconds': 14400,
+        'elapsed_seconds': 14400,
     }
     item.update(overrides)
     return item
 
 
-def make_report(**overrides):
+def make_report(report_id='2026-01-01', **overrides):
+    start, end = _window(report_id)
     report = {
         'schema_version': 1,
-        'report_id': '2027-01-01',
-        'generated_at': '2027-01-02T00:05:00Z',
-        'window_start': '2027-01-01T00:00:00Z',
-        'window_end': '2027-01-02T00:00:00Z',
+        'report_id': report_id,
+        'generated_at': _fmt_z(end + timedelta(minutes=5)),
+        'window_start': _fmt_z(start),
+        'window_end': _fmt_z(end),
         'backfilled': False,
         'items': [],
         'capi': {'count': 0, 'by_scenario': []},
     }
     report.update(overrides)
     return report
+
+
+def valid_item(index=0, report_id='2026-01-01', origin=None, **overrides):
+    start, end = _window(report_id)
+    created = start + timedelta(hours=1, seconds=index)
+    if index % 2 == 0:
+        expires = created + timedelta(hours=1)
+        expires_at = _fmt_z(expires)
+        duration = 3600
+        elapsed = 3600
+    else:
+        expires_at = None
+        duration = None
+        elapsed = int((end - created).total_seconds())
+    target = (
+        f'203.0.113.{index + 1}' if index < 250
+        else f'10.0.{index // 250}.{index % 250 + 1}'
+    )
+    item = {
+        'target': target,
+        'scope': 'Ip',
+        'scenario': f'scenario-{index:02d}-' + 'x' * 20,
+        'origin': origin or ('crowdsec' if index % 2 == 0 else 'cscli'),
+        'created_at': _fmt_z(created),
+        'expires_at': expires_at,
+        'duration_seconds': duration,
+        'elapsed_seconds': elapsed,
+    }
+    item.update(overrides)
+    return item
 
 
 def rich_report():
@@ -51,20 +94,20 @@ def rich_report():
                 scope='Ip',
                 scenario='crowdsecurity/ssh-bf',
                 origin='crowdsec',
-                created_at='2027-01-01T01:02:03Z',
-                expires_at='2027-01-01T02:02:03Z',
+                created_at='2025-12-31T01:02:03Z',
+                expires_at='2025-12-31T02:02:03Z',
                 duration_seconds=3600,
-                elapsed_seconds=1800,
+                elapsed_seconds=3600,
             ),
             make_item(
                 target='198.51.100.0/24',
                 scope='Range',
                 scenario='manual/traversal',
                 origin='cscli',
-                created_at='2027-01-01T03:00:00Z',
+                created_at='2025-12-31T03:00:00Z',
                 expires_at=None,
                 duration_seconds=None,
-                elapsed_seconds=86400,
+                elapsed_seconds=75600,
             ),
         ],
         capi={
@@ -133,6 +176,10 @@ def test_resolve_state_path_absolute_relative_default(tmp_path):
     assert logic.resolve_state_path('custom/state.json', tmp_path) == tmp_path / 'custom/state.json'
     absolute = tmp_path / 'abs' / 'state.json'
     assert logic.resolve_state_path(str(absolute), tmp_path) == absolute
+    with pytest.raises(ValueError):
+        logic.resolve_state_path(
+            '~this-user-should-not-exist-ybb-9f3/state.json', tmp_path,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +188,7 @@ def test_resolve_state_path_absolute_relative_default(tmp_path):
 
 def test_validate_report_accepts_minimal_and_rich():
     minimal = logic.validate_report(make_report())
-    assert minimal['report_id'] == '2027-01-01'
+    assert minimal['report_id'] == '2026-01-01'
     assert minimal['items'] == []
 
     report = rich_report()
@@ -150,17 +197,35 @@ def test_validate_report_accepts_minimal_and_rich():
     assert normalized is not report
     assert normalized['items'][0] is not report['items'][0]
 
-    # 带前缀的 /32、/128 仍按是否带前缀对应 Range；非规范地址不做改写。
+    # 规范目标：无前缀 Ip、规范 CIDR Range、IPv6；时间/时长与窗口一致。
     ok = make_report(items=[
-        make_item(target='203.0.113.1/32', scope='Range'),
-        make_item(target='2001:db8::1', scope='Ip'),
-        make_item(target='2001:db8::/64', scope='Range', origin='cscli'),
+        make_item(target='203.0.113.10', scope='Ip'),
+        make_item(target='2001:db8::1', scope='Ip',
+                  expires_at=None, duration_seconds=None, elapsed_seconds=82800),
+        make_item(target='2001:db8::/64', scope='Range',
+                  origin='cscli', expires_at=None, duration_seconds=None,
+                  elapsed_seconds=82800),
     ])
     assert len(logic.validate_report(ok)['items']) == 3
-    # expires_at 非空但 duration_seconds 为 null 也允许。
-    assert logic.validate_report(make_report(items=[make_item(
-        expires_at='2027-01-02T00:00:00Z', duration_seconds=None,
-    )]))['items'][0]['duration_seconds'] is None
+    assert logic.validate_report(ok)['items'][0]['scope'] == 'Ip'
+    # 边界：created_at 正好等于窗口起点、scenario 128 字符。
+    boundary = make_report(items=[make_item(
+        created_at='2025-12-31T00:00:00Z',
+        expires_at='2026-01-01T00:00:00Z',
+        duration_seconds=86400,
+        elapsed_seconds=86400,
+        scenario='s' * 128,
+    )])
+    assert logic.validate_report(boundary)['items'][0]['elapsed_seconds'] == 86400
+    # capi 相同 count 时按 scenario 升序。
+    sorted_capi = make_report(capi={
+        'count': 4,
+        'by_scenario': [
+            {'scenario': 'a', 'count': 2},
+            {'scenario': 'b', 'count': 2},
+        ],
+    })
+    assert logic.validate_report(sorted_capi)['capi']['count'] == 4
 
 
 @pytest.mark.parametrize('mutate', [
@@ -168,12 +233,19 @@ def test_validate_report_accepts_minimal_and_rich():
     lambda r: r.update(extra=1),
     lambda r: r.update(schema_version=2),
     lambda r: r.update(schema_version=True),
-    lambda r: r.update(report_id='2027-02-30'),
-    lambda r: r.update(report_id='2027-1-1'),
-    lambda r: r.update(generated_at='2027-01-02T00:05:00+00:00'),
-    lambda r: r.update(generated_at='2027-01-02 00:05:00Z'),
+    lambda r: r.update(report_id='2026-02-30'),
+    lambda r: r.update(report_id='2026-1-1'),
+    lambda r: r.update(report_id='2026-01-02'),  # 窗口与 report_id 不一致
+    lambda r: r.update(generated_at='2026-01-01T00:05:00+00:00'),
+    lambda r: r.update(generated_at='2026-01-01T00:05:00.123Z'),
+    lambda r: r.update(generated_at='2026-01-01 00:05:00Z'),
+    lambda r: r.update(generated_at='2025-12-31T23:59:59Z'),  # 早于窗口结束
     lambda r: r.update(window_start='not-time'),
-    lambda r: r.update(window_end='2027-13-01T00:00:00Z'),
+    lambda r: r.update(window_start='2025-12-31T00:00:00+00:00'),
+    lambda r: r.update(window_start='2025-12-31T00:00:00.123Z'),
+    lambda r: r.update(window_start='2025-12-30T00:00:00Z'),
+    lambda r: r.update(window_end='2026-01-02T00:00:00Z'),
+    lambda r: r.update(window_end='2026-13-01T00:00:00Z'),
     lambda r: r.update(backfilled=1),
     lambda r: r.update(backfilled=None),
     lambda r: r.update(items={}),
@@ -183,10 +255,21 @@ def test_validate_report_accepts_minimal_and_rich():
     lambda r: r.update(capi={'count': True, 'by_scenario': []}),
     lambda r: r.update(capi={'count': 0, 'by_scenario': {}}),
     lambda r: r.update(capi={'count': 0, 'by_scenario': [{'scenario': 'x'}]}),
-    lambda r: r.update(capi={'count': 0, 'by_scenario': [{'scenario': 'x', 'count': 0, 'y': 1}]}),
-    lambda r: r.update(capi={'count': 0, 'by_scenario': [{'scenario': 'a\nb', 'count': 1}]}),
-    lambda r: r.update(capi={'count': 0, 'by_scenario': [{'scenario': 'x', 'count': True}]}),
-    lambda r: r.update(capi={'count': 0, 'by_scenario': [{'scenario': 'x', 'count': -1}]}),
+    lambda r: r.update(capi={'count': 1, 'by_scenario': [{'scenario': 'x', 'count': 1, 'y': 1}]}),
+    lambda r: r.update(capi={'count': 1, 'by_scenario': [{'scenario': 'a\nb', 'count': 1}]}),
+    lambda r: r.update(capi={'count': 1, 'by_scenario': [{'scenario': 'x', 'count': True}]}),
+    lambda r: r.update(capi={'count': 1, 'by_scenario': [{'scenario': 'x', 'count': -1}]}),
+    lambda r: r.update(capi={'count': 1, 'by_scenario': [{'scenario': 'x', 'count': 0}]}),
+    lambda r: r.update(capi={'count': 2, 'by_scenario': [{'scenario': 'x', 'count': 1}]}),
+    lambda r: r.update(capi={'count': 2, 'by_scenario': [
+        {'scenario': 'x', 'count': 1}, {'scenario': 'x', 'count': 1},
+    ]}),
+    lambda r: r.update(capi={'count': 2, 'by_scenario': [
+        {'scenario': 'b', 'count': 1}, {'scenario': 'a', 'count': 1},
+    ]}),
+    lambda r: r.update(capi={'count': 3, 'by_scenario': [
+        {'scenario': 'a', 'count': 1}, {'scenario': 'b', 'count': 2},
+    ]}),
 ])
 def test_validate_report_rejects_bad_top_level_and_capi(mutate):
     report = make_report()
@@ -207,22 +290,36 @@ def test_validate_report_rejects_bad_top_level_and_capi(mutate):
     lambda i: i.update(target='203.0.113.0/24', scope='Ip'),
     lambda i: i.update(target='203.0.113.10', scope='Range'),
     lambda i: i.update(target='203.0.113.10', scope='ip'),
+    lambda i: i.update(target='203.0.113.10/32', scope='Range'),
+    lambda i: i.update(target='::ffff:203.0.113.10', scope='Ip'),
     lambda i: i.update(target=123),
     lambda i: i.update(origin='other'),
     lambda i: i.update(scenario=''),
     lambda i: i.update(scenario='x' * 129),
     lambda i: i.update(scenario='bad\nscenario'),
     lambda i: i.update(scenario=' leading'),
+    lambda i: i.update(scenario='trailing '),
+    lambda i: i.update(scenario='   '),
     lambda i: i.update(scenario=123),
-    lambda i: i.update(created_at='2027-01-01'),
-    lambda i: i.update(created_at='2027-01-01T00:00:00'),
+    lambda i: i.update(created_at='2025-12-31'),
+    lambda i: i.update(created_at='2025-12-31T01:00:00'),
+    lambda i: i.update(created_at='2025-12-31T01:00:00+00:00'),
+    lambda i: i.update(created_at='2025-12-31T01:00:00.5Z'),
+    lambda i: i.update(created_at='2026-01-01T00:00:00Z'),
+    lambda i: i.update(created_at='2025-12-30T23:59:59Z'),
     lambda i: i.update(expires_at='bad'),
+    lambda i: i.update(expires_at='2025-12-31T05:00:00+00:00'),
+    lambda i: i.update(expires_at='2025-12-31T05:00:00.123Z'),
+    lambda i: i.update(expires_at=None, duration_seconds=14400),
+    lambda i: i.update(duration_seconds=None),
+    lambda i: i.update(duration_seconds=14401),
     lambda i: i.update(duration_seconds=-1),
     lambda i: i.update(duration_seconds=True),
     lambda i: i.update(duration_seconds=1.5),
+    lambda i: i.update(elapsed_seconds=None),
+    lambda i: i.update(elapsed_seconds=14399),
     lambda i: i.update(elapsed_seconds=-1),
     lambda i: i.update(elapsed_seconds=False),
-    lambda i: i.update(expires_at=None, duration_seconds=0),
 ])
 def test_validate_report_rejects_bad_items(item_mutate):
     item = make_item()
@@ -282,19 +379,19 @@ def test_render_pages_exact_single_page_layout():
     assert len(page) <= 1200
     assert '（第 ' not in page
     lines = page.splitlines()
-    assert lines[0] == '【CrowdSec 每日封禁日报】2027-01-01（CST）'
-    assert lines[1] == '统计窗口：2027-01-01 08:00:00 CST ~ 2027-01-02 08:00:00 CST'
+    assert lines[0] == '【CrowdSec 每日封禁日报】2026-01-01（CST）'
+    assert lines[1] == '统计窗口：2025-12-31 08:00:00 CST ~ 2026-01-01 08:00:00 CST'
     assert lines[2] == '摘要：本机检测 1 条｜手动 1 条｜CAPI 3 条'
     assert lines[3] == '一、本机检测（origin=crowdsec，1 条）'
     assert lines[4] == '1. 203.0.113.10｜scope=Ip｜crowdsecurity/ssh-bf｜来源 crowdsec'
     assert lines[5] == (
-        '   创建 2027-01-01 09:02:03 CST｜封禁 1小时｜已封 30分钟｜'
-        '到期 2027-01-01 10:02:03 CST'
+        '   创建 2025-12-31 09:02:03 CST｜封禁 1小时｜已封 1小时｜'
+        '到期 2025-12-31 10:02:03 CST'
     )
     assert lines[6] == '二、手动封禁（origin=cscli，1 条）'
     assert lines[7] == '2. 网段 198.51.100.0/24｜scope=Range｜manual/traversal｜来源 cscli'
     assert lines[8] == (
-        '   创建 2027-01-01 11:00:00 CST｜封禁 永久｜已封 1天｜到期 永久'
+        '   创建 2025-12-31 11:00:00 CST｜封禁 永久｜已封 21小时｜到期 永久'
     )
     assert lines[9] == '三、CAPI 汇总（仅汇总，不逐条列出）'
     assert lines[10] == 'CAPI 新增封禁：3 条'
@@ -303,33 +400,20 @@ def test_render_pages_exact_single_page_layout():
 
 
 def test_render_pages_empty_sections_backfill_and_zero_capi():
-    report = make_report(backfilled=True, capi={
-        'count': 0,
-        'by_scenario': [{'scenario': 'ignored', 'count': 0}],
-    })
+    report = make_report(backfilled=True, capi={'count': 0, 'by_scenario': []})
     page = logic.render_pages(report)[0]
-    assert page.splitlines()[0] == '【CrowdSec 每日封禁日报】2027-01-01（CST）（补发）'
+    assert page.splitlines()[0] == '【CrowdSec 每日封禁日报】2026-01-01（CST）（补发）'
     assert '摘要：本机检测 0 条｜手动 0 条｜CAPI 0 条' in page
     assert page.count('（无）') == 2
     assert 'CAPI 新增封禁：0 条' in page
-    assert '- ignored' not in page
+    assert '\n- ' not in page
 
 
 def test_render_pages_many_items_paginates_without_loss():
-    items = []
-    for index in range(60):
-        hour = index % 24
-        items.append(make_item(
-            target=f'203.0.113.{index + 1}',
-            scenario=f'scenario-{index:02d}-' + 'x' * 20,
-            origin='crowdsec' if index % 2 == 0 else 'cscli',
-            expires_at=f'2027-01-01T{hour:02d}:00:00Z',
-            duration_seconds=3600 + index,
-            elapsed_seconds=60 * index,
-        ))
+    items = [valid_item(index) for index in range(60)]
     report = make_report(items=items, capi={
         'count': 60,
-        'by_scenario': [{'scenario': f's{i}', 'count': 1} for i in range(10)],
+        'by_scenario': [{'scenario': f's{i}', 'count': 6} for i in range(10)],
     })
     pages = logic.render_pages(report)
     assert len(pages) > 1
@@ -345,6 +429,16 @@ def test_render_pages_many_items_paginates_without_loss():
     # 两组编号跨组连续：最后一条手动组编号 = 30 本机 + 30 手动 = 60。
     assert '\n60. 203.0.113.60' in rebuilt
     assert '\n1. 203.0.113.1' in rebuilt
+
+
+def test_render_pages_can_exceed_200_pages_marker():
+    # 章节/条目无数量上限；插件层对 >200 页发送前拦截（B1）。
+    items = [valid_item(index, scenario=f'scenario-{index:04d}-' + 'x' * 20)
+             for index in range(2000)]
+    pages = logic.render_pages(make_report(items=items))
+    assert len(pages) > 200
+    for page in pages[:3]:
+        assert len(page) <= 1200
 
 
 def test_render_pages_custom_max_chars_and_overlong_block_slicing():
@@ -424,6 +518,7 @@ def test_normalize_state_keeps_valid_and_drops_bad_entries():
             '2027-01-07': make_state_record(message_ids=[True]),
             '2027-01-08': make_state_record(updated_at='bad'),
             '2027-01-09': make_state_record(acked_at='bad'),
+            '2027-01-10': make_state_record(message_ids=[10 ** 64], total_pages=2),
         },
     }
     state = logic.normalize_state(raw)
@@ -489,9 +584,19 @@ def test_runner_argv_builders_and_validation():
     for bad_id in ('', '2027-02-30', '2027-1-1', 'not-date', 20270101):
         with pytest.raises(ValueError):
             logic.build_ack_argv('py', '/r.py', bad_id, [1])
-    for bad_ids in ([], [0], [-1], [True], [1, 1], list(range(1, 52)), ['1'], '1'):
+    for bad_ids in (
+        [], [0], [-1], [True], [1, 1], list(range(1, 202)), ['1'], '1',
+        [10 ** 64], [logic.MAX_MESSAGE_ID + 1],
+    ):
         with pytest.raises(ValueError):
             logic.build_ack_argv('py', '/r.py', '2027-01-01', bad_ids)
+    ids_200 = list(range(1, 201))
+    argv = logic.build_ack_argv('py', '/r.py', '2027-01-01', ids_200)
+    assert argv[-1] == ','.join(str(i) for i in ids_200)
+    assert len(argv[-1].split(',')) == 200
+    # 64 位 message_id 边界可接受。
+    max_id = logic.MAX_MESSAGE_ID
+    assert logic.validate_message_ids([max_id]) == [max_id]
 
 
 def test_parse_runner_stdout_and_pending_response():

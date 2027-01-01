@@ -35,7 +35,6 @@ import os
 import re
 import subprocess
 import sys
-import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -90,7 +89,10 @@ IPBAN_ACTIONS = ('ipban', 'ipunban', 'ipban-list')
 REPORT_ACTIONS = ('report-pending', 'report-ack')
 REPORT_CLI_TIMEOUT = 50
 MAX_REPORT_CHARS = 128
-MAX_ACK_MESSAGE_IDS = 50
+MAX_ACK_MESSAGE_IDS = 200
+MAX_MESSAGE_ID_DIGITS = 64
+MAX_MESSAGE_ID = 10 ** MAX_MESSAGE_ID_DIGITS - 1
+MAX_ACK_CSV_CHARS = MAX_ACK_MESSAGE_IDS * (MAX_MESSAGE_ID_DIGITS + 1) - 1
 GENERIC_OPERATION_ERROR = '运维命令执行失败，请稍后重试或联系管理员。'
 GENERIC_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ban list 核对封禁状态。'
 GENERIC_IP_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ipban list 核对封禁状态。'
@@ -99,6 +101,7 @@ REPORT_ID_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}')
 REPORT_ISO_Z_RE = re.compile(
     r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
 )
+_REPORT_CONTROL_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 _REPORT_ERROR_CODES = frozenset({
     'VALIDATION_ERROR',
     'FORBIDDEN',
@@ -1046,10 +1049,7 @@ def _handle_ip_result(
 
 
 def _report_has_control(text: str) -> bool:
-    return any(
-        char in '\u2028\u2029' or unicodedata.category(char)[0] == 'C'
-        for char in text
-    )
+    return _REPORT_CONTROL_RE.search(text) is not None
 
 
 def _report_iso_z(value: object) -> datetime | None:
@@ -1081,7 +1081,6 @@ def _valid_report_scenario(value: object) -> bool:
     return (
         isinstance(value, str)
         and 1 <= len(value) <= MAX_REPORT_CHARS
-        and bool(value.strip())
         and value == value.strip()
         and not _report_has_control(value)
     )
@@ -1089,10 +1088,9 @@ def _valid_report_scenario(value: object) -> bool:
 
 def _valid_report_target(value: object, scope: object) -> bool:
     """按 host 报告生成器与 server CLI 的规范化规则校验 target/scope。"""
-    if (
-        not isinstance(value, str) or not value or value.strip() != value
-        or '%' in value or _report_has_control(value)
-    ):
+    if not isinstance(value, str) or not value or value.strip() != value:
+        return False
+    if '%' in value or _report_has_control(value):
         return False
     try:
         if '/' in value:
@@ -1116,40 +1114,57 @@ def _valid_report_target(value: object, scope: object) -> bool:
     return value == expected_target and scope == expected_scope
 
 
-def _valid_report_item(item: object) -> dict | None:
+def _report_seconds_between(later: datetime, earlier: datetime) -> int:
+    return max(0, int((later - earlier).total_seconds()))
+
+
+def _valid_report_item(
+    item: object, window_start: datetime, window_end: datetime
+) -> dict | None:
     if not isinstance(item, dict) or set(item) != _REPORT_ITEM_KEYS:
         return None
     target = item.get('target')
     scope = item.get('scope')
     scenario = item.get('scenario')
     origin = item.get('origin')
-    created_at = item.get('created_at')
-    expires_at = item.get('expires_at')
+    created_raw = item.get('created_at')
+    expires_raw = item.get('expires_at')
     duration = item.get('duration_seconds')
     elapsed = item.get('elapsed_seconds')
     if not (
         _valid_report_target(target, scope)
         and _valid_report_scenario(scenario)
         and origin in _REPORT_ORIGINS
-        and _report_iso_z(created_at) is not None
     ):
         return None
-    if expires_at is not None and _report_iso_z(expires_at) is None:
+    created_at = _report_iso_z(created_raw)
+    if created_at is None or not (window_start <= created_at < window_end):
         return None
+    expires_at = None
+    if expires_raw is not None:
+        expires_at = _report_iso_z(expires_raw)
+        if expires_at is None:
+            return None
     if expires_at is None:
         if duration is not None:
             return None
-    elif type(duration) is not int or duration < 0:
-        return None
-    if type(elapsed) is not int or elapsed < 0:
+        expected_elapsed = _report_seconds_between(window_end, created_at)
+    else:
+        if type(duration) is not int:
+            return None
+        expected_duration = _report_seconds_between(expires_at, created_at)
+        if duration != expected_duration:
+            return None
+        expected_elapsed = _report_seconds_between(min(expires_at, window_end), created_at)
+    if type(elapsed) is not int or elapsed < 0 or elapsed != expected_elapsed:
         return None
     return {
         'target': target,
         'scope': scope,
         'scenario': scenario,
         'origin': origin,
-        'created_at': created_at,
-        'expires_at': expires_at,
+        'created_at': created_raw,
+        'expires_at': expires_raw,
         'duration_seconds': duration,
         'elapsed_seconds': elapsed,
     }
@@ -1163,6 +1178,8 @@ def _valid_report_capi(capi: object) -> dict | None:
     if type(count) is not int or count < 0 or not isinstance(raw_rows, list):
         return None
     rows = []
+    scenarios = set()
+    pairs = []
     total = 0
     for row in raw_rows:
         if not isinstance(row, dict) or set(row) != _REPORT_CAPI_ITEM_KEYS:
@@ -1171,12 +1188,17 @@ def _valid_report_capi(capi: object) -> dict | None:
         row_count = row.get('count')
         if (
             not _valid_report_scenario(scenario)
+            or scenario in scenarios
             or type(row_count) is not int or row_count <= 0
         ):
             return None
+        scenarios.add(scenario)
         total += row_count
+        pairs.append((scenario, row_count))
         rows.append({'scenario': scenario, 'count': row_count})
     if total != count:
+        return None
+    if pairs != sorted(pairs, key=lambda pair: (-pair[1], pair[0])):
         return None
     return {'count': count, 'by_scenario': rows}
 
@@ -1191,16 +1213,25 @@ def _valid_report(obj: object) -> dict | None:
     if (
         type(version) is not int or version != 1
         or not _valid_report_id(report_id)
-        or _report_iso_z(obj.get('generated_at')) is None
-        or _report_iso_z(obj.get('window_start')) is None
-        or _report_iso_z(obj.get('window_end')) is None
         or type(backfilled) is not bool
         or not isinstance(raw_items, list)
     ):
         return None
+    year, month, day = (int(part) for part in report_id.split('-'))
+    expected_end = datetime(year, month, day, tzinfo=timezone.utc)
+    expected_start = expected_end - timedelta(days=1)
+    generated_at = _report_iso_z(obj.get('generated_at'))
+    window_start = _report_iso_z(obj.get('window_start'))
+    window_end = _report_iso_z(obj.get('window_end'))
+    if generated_at is None or window_start is None or window_end is None:
+        return None
+    if window_start != expected_start or window_end != expected_end:
+        return None
+    if generated_at < window_end:
+        return None
     items = []
     for raw_item in raw_items:
-        item = _valid_report_item(raw_item)
+        item = _valid_report_item(raw_item, window_start, window_end)
         if item is None:
             return None
         items.append(item)
@@ -1300,7 +1331,9 @@ def _report_cli_failure_result(
         return _report_fail(
             text, error_code=code, outcome='unknown', uncertain=True
         )
-    return _report_fail(text, error_code=code, uncertain=False)
+    return _report_fail(
+        text, error_code=code, outcome=outcome, uncertain=False
+    )
 
 
 def _handle_report_pending_result(data: object, returncode: int) -> dict:
@@ -1323,6 +1356,7 @@ def _handle_report_pending_result(data: object, returncode: int) -> dict:
     return _report_fail(
         '内部策略响应格式无效',
         error_code='HOST_OPERATION_FAILED',
+        outcome='unknown',
         uncertain=False,
     )
 
@@ -1346,7 +1380,10 @@ def _handle_report_ack_result(
             rid == report_id
             and isinstance(ids, list)
             and 1 <= len(ids) <= MAX_ACK_MESSAGE_IDS
-            and all(type(value) is int and value > 0 for value in ids)
+            and all(
+                type(value) is int and 0 < value <= MAX_MESSAGE_ID
+                for value in ids
+            )
             and ids == message_ids
             and type(replay) is bool
             and _report_iso_z(delivered_at) is not None
@@ -1372,8 +1409,8 @@ def _handle_report_ack_result(
 
 
 def _parse_message_ids_csv(value: str) -> list[int] | None:
-    """与 server CLI ``validate_message_ids_csv`` 一致：1–50 个正整数字面量。"""
-    if not isinstance(value, str) or not value:
+    """与 server CLI ``validate_message_ids_csv`` 一致：1–200 个 1–64 位正整数字面量。"""
+    if not isinstance(value, str) or not value or len(value) > MAX_ACK_CSV_CHARS:
         return None
     parts = value.split(',')
     if not 1 <= len(parts) <= MAX_ACK_MESSAGE_IDS:
@@ -1400,8 +1437,23 @@ def _report_config_failure(action: str) -> dict:
     return _report_fail(
         '运维配置异常，请联系管理员。',
         error_code='HOST_OPERATION_FAILED',
+        outcome='rejected',
         uncertain=False,
     )
+
+
+def _parse_report_cli_stdout(stdout: object) -> dict | None:
+    """report 动作严格解析 server CLI stdout：完整 JSON，不容忍前后噪声。"""
+    if not isinstance(stdout, str):
+        return None
+    raw = stdout.strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *, query: str = '', expires_at: str = '', target: str = '', report_id: str = '', message_ids: list[int] | None = None) -> dict:
@@ -1529,6 +1581,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
                 return _report_fail(
                     '查询待发日报超时，请稍后重试。',
                     error_code='HOST_OPERATION_FAILED',
+                    outcome='unknown',
                     uncertain=False,
                 )
             return _report_fail(
@@ -1568,6 +1621,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
                 return _report_fail(
                     GENERIC_OPERATION_ERROR,
                     error_code='HOST_OPERATION_FAILED',
+                    outcome='unknown',
                     uncertain=False,
                 )
             return _report_fail(
@@ -1578,7 +1632,7 @@ def _call_cli(action: str, user_id: int | None, reason: str, key: str | None, *,
             )
         return {'ok': False, 'error': GENERIC_OPERATION_ERROR, 'uncertain': False}
     if action in REPORT_ACTIONS:
-        data = _extract_json_object(proc.stdout or '', proc.stderr or '')
+        data = _parse_report_cli_stdout(proc.stdout)
         if action == 'report-pending':
             return _handle_report_pending_result(data, proc.returncode)
         return _handle_report_ack_result(
@@ -1791,6 +1845,7 @@ def main(argv: list[str]) -> int:
             _emit(_report_fail(
                 'runner 参数无效',
                 error_code='VALIDATION_ERROR',
+                outcome='rejected',
                 uncertain=False,
             ))
             return 0

@@ -27,7 +27,6 @@ import copy
 import ipaddress
 import math
 import re
-import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -44,7 +43,11 @@ DEFAULT_AT_QQS = ''
 DEFAULT_STATE_FILE_REL = 'nonebot/data/crowdsec_report_state.json'
 MAX_REPORT_CHARS = 1200
 PAGE_FOOTER_RESERVE = 24
-MAX_ACK_MESSAGE_IDS = 50
+MAX_ACK_MESSAGE_IDS = 200
+MAX_MESSAGE_ID_DIGITS = 64
+MAX_MESSAGE_ID = 10 ** MAX_MESSAGE_ID_DIGITS - 1
+MAX_SCENARIO_LENGTH = 128
+MAX_ACK_CSV_CHARS = MAX_ACK_MESSAGE_IDS * (MAX_MESSAGE_ID_DIGITS + 1) - 1
 STATE_VERSION = 1
 STATE_STATUSES = ('sending', 'sent_unacked', 'acked', 'conflict')
 ACKED_RETENTION_SECONDS = 30 * 24 * 60 * 60
@@ -74,8 +77,11 @@ _ISO_RE = re.compile(
     r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})'
     r'(?:\.([0-9]{1,6}))?(Z|[+-][0-9]{2}:[0-9]{2})'
 )
+_ISO_Z_SECONDS_RE = re.compile(
+    r'([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z'
+)
+_CONTROL_TEXT_RE = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]')
 _ERROR_CODE_RE = re.compile(r'[A-Z_]{1,64}')
-_SAFE_IP_CHARS_RE = re.compile(r'[0-9A-Fa-f:./]+')
 
 CST = timezone(timedelta(hours=8))
 
@@ -151,11 +157,17 @@ def parse_poll_seconds(value: Any) -> float:
 
 
 def resolve_state_path(raw: Any, repo_root: Path | str = REPO_ROOT) -> Path:
-    """解析状态文件路径：绝对路径原样，相对路径相对仓库根。"""
+    """解析状态文件路径：绝对路径原样，相对路径相对仓库根。
+
+    无法展开 ``~user`` 等非法路径时抛 ``ValueError``，由配置层安全不启动。
+    """
     text = '' if raw is None else str(raw).strip()
     if not text:
         text = DEFAULT_STATE_FILE_REL
-    path = Path(text).expanduser()
+    try:
+        path = Path(text).expanduser()
+    except (RuntimeError, OSError, KeyError) as exc:
+        raise ValueError('状态文件路径无效') from exc
     if path.is_absolute():
         return path
     return Path(repo_root) / path
@@ -202,12 +214,20 @@ def _parse_iso_tz(value: Any) -> datetime | None:
 
 
 def _parse_iso_z(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value.endswith('Z'):
+    """严格秒级 UTC ``YYYY-MM-DDTHH:MM:SSZ``（与 server CLI 一致）。"""
+    if not isinstance(value, str):
         return None
-    parsed = _parse_iso_tz(value)
-    if parsed is None or parsed.utcoffset() != timedelta(0):
+    match = _ISO_Z_SECONDS_RE.fullmatch(value)
+    if not match:
         return None
-    return parsed
+    try:
+        return datetime(
+            int(match.group(1)), int(match.group(2)), int(match.group(3)),
+            int(match.group(4)), int(match.group(5)), int(match.group(6)),
+            tzinfo=timezone.utc,
+        )
+    except ValueError:
+        return None
 
 
 def parse_iso_timestamp(value: Any) -> datetime | None:
@@ -270,53 +290,56 @@ def humanize_duration(seconds: Any) -> str:
 # ---------------------------------------------------------------------------
 
 def _has_control(text: str) -> bool:
-    return any(
-        char in '\u2028\u2029' or unicodedata.category(char)[0] == 'C'
-        for char in text
-    )
+    return _CONTROL_TEXT_RE.search(text) is not None
 
 
 def _valid_scenario(value: Any) -> bool:
-    if not isinstance(value, str):
-        return False
-    if not 1 <= len(value) <= 128:
-        return False
-    if _has_control(value):
-        return False
-    if value != value.strip():
-        return False
-    return bool(value)
+    return (
+        isinstance(value, str)
+        and 1 <= len(value) <= MAX_SCENARIO_LENGTH
+        and value == value.strip()
+        and _has_control(value) is False
+    )
 
 
 def _valid_target(value: Any, scope: Any) -> bool:
-    if not isinstance(value, str) or not value or value != value.strip():
+    """按 server CLI 的规范化规则校验 target/scope。"""
+    if not isinstance(value, str) or not value or value.strip() != value:
         return False
-    if len(value) > 128 or _has_control(value) or any(ch.isspace() for ch in value):
+    if '%' in value or _has_control(value):
         return False
-    if '%' in value or not _SAFE_IP_CHARS_RE.fullmatch(value):
-        return False
-    has_prefix = '/' in value
-    if scope not in SCOPES:
-        return False
-    if has_prefix:
-        if scope != 'Range' or value.count('/') != 1:
-            return False
-        if value.startswith('/') or value.endswith('/'):
-            return False
-    else:
-        if scope != 'Ip':
-            return False
     try:
-        if has_prefix:
-            ipaddress.ip_network(value, strict=True)
+        if '/' in value:
+            if value.count('/') != 1 or value.startswith('/') or value.endswith('/'):
+                return False
+            net = ipaddress.ip_network(value, strict=False)
         else:
-            ipaddress.ip_address(value)
+            net = ipaddress.ip_network(ipaddress.ip_address(value))
+        if isinstance(net, ipaddress.IPv6Network):
+            mapped = net.network_address.ipv4_mapped
+            if mapped is not None and net.prefixlen >= 96:
+                net = ipaddress.ip_network(f'{mapped}/{net.prefixlen - 96}', strict=False)
     except ValueError:
         return False
-    return True
+    if net.prefixlen == net.max_prefixlen:
+        expected_target = str(net.network_address)
+        expected_scope = 'Ip'
+    else:
+        expected_target = str(net)
+        expected_scope = 'Range'
+    return value == expected_target and scope == expected_scope
 
 
-def _validate_item(item: Any, index: int) -> dict[str, Any]:
+def _seconds_between(later: datetime, earlier: datetime) -> int:
+    return max(0, int((later - earlier).total_seconds()))
+
+
+def _validate_item(
+    item: Any,
+    index: int,
+    window_start: datetime,
+    window_end: datetime,
+) -> dict[str, Any]:
     prefix = f'items[{index}]'
     if not isinstance(item, dict):
         raise ReportValidationError(f'{prefix} 不是对象')
@@ -332,29 +355,41 @@ def _validate_item(item: Any, index: int) -> dict[str, Any]:
     origin = item['origin']
     if origin not in ORIGINS:
         raise ReportValidationError(f'{prefix}.origin 无效')
-    created_at = item['created_at']
-    if _parse_iso_tz(created_at) is None:
+    created_at_raw = item['created_at']
+    created_at = _parse_iso_z(created_at_raw)
+    if created_at is None or not (window_start <= created_at < window_end):
         raise ReportValidationError(f'{prefix}.created_at 无效')
-    expires_at = item['expires_at']
-    if expires_at is not None and _parse_iso_tz(expires_at) is None:
-        raise ReportValidationError(f'{prefix}.expires_at 无效')
+    expires_raw = item['expires_at']
+    expires_at = None
+    if expires_raw is not None:
+        expires_at = _parse_iso_z(expires_raw)
+        if expires_at is None:
+            raise ReportValidationError(f'{prefix}.expires_at 无效')
     duration = item['duration_seconds']
-    if duration is not None and (type(duration) is not int or duration < 0):
-        raise ReportValidationError(f'{prefix}.duration_seconds 无效')
+    if expires_at is None:
+        if duration is not None:
+            raise ReportValidationError(
+                f'{prefix}.expires_at 为 null 时 duration_seconds 必须为 null'
+            )
+        expected_duration = None
+        expected_elapsed = _seconds_between(window_end, created_at)
+    else:
+        if type(duration) is not int:
+            raise ReportValidationError(f'{prefix}.duration_seconds 无效')
+        expected_duration = _seconds_between(expires_at, created_at)
+        if duration != expected_duration:
+            raise ReportValidationError(f'{prefix}.duration_seconds 与时间不一致')
+        expected_elapsed = _seconds_between(min(expires_at, window_end), created_at)
     elapsed = item['elapsed_seconds']
-    if elapsed is not None and (type(elapsed) is not int or elapsed < 0):
+    if type(elapsed) is not int or elapsed < 0 or elapsed != expected_elapsed:
         raise ReportValidationError(f'{prefix}.elapsed_seconds 无效')
-    if expires_at is None and duration is not None:
-        raise ReportValidationError(
-            f'{prefix}.expires_at 为 null 时 duration_seconds 必须为 null'
-        )
     return {
         'target': target,
         'scope': scope,
         'scenario': scenario,
         'origin': origin,
-        'created_at': created_at,
-        'expires_at': expires_at,
+        'created_at': created_at_raw,
+        'expires_at': expires_raw,
         'duration_seconds': duration,
         'elapsed_seconds': elapsed,
     }
@@ -372,6 +407,9 @@ def _validate_capi(capi: Any) -> dict[str, Any]:
     if not isinstance(raw_items, list):
         raise ReportValidationError('capi.by_scenario 不是数组')
     rows = []
+    scenarios: set[str] = set()
+    pairs: list[tuple[str, int]] = []
+    total = 0
     for index, row in enumerate(raw_items):
         prefix = f'capi.by_scenario[{index}]'
         if not isinstance(row, dict):
@@ -381,15 +419,24 @@ def _validate_capi(capi: Any) -> dict[str, Any]:
         scenario = row['scenario']
         if not _valid_scenario(scenario):
             raise ReportValidationError(f'{prefix}.scenario 无效')
+        if scenario in scenarios:
+            raise ReportValidationError(f'{prefix}.scenario 重复')
+        scenarios.add(scenario)
         row_count = row['count']
-        if type(row_count) is not int or row_count < 0:
+        if type(row_count) is not int or row_count <= 0:
             raise ReportValidationError(f'{prefix}.count 无效')
+        total += row_count
+        pairs.append((scenario, row_count))
         rows.append({'scenario': scenario, 'count': row_count})
+    if total != count:
+        raise ReportValidationError('capi.by_scenario 总数与 capi.count 不一致')
+    if pairs != sorted(pairs, key=lambda pair: (-pair[1], pair[0])):
+        raise ReportValidationError('capi.by_scenario 未按 count 降序/scenario 升序排列')
     return {'count': count, 'by_scenario': rows}
 
 
 def validate_report(obj: Any) -> dict[str, Any]:
-    """严格校验日报 schema v1；成功返回规范化副本，失败抛 :class:`ReportValidationError`。"""
+    """严格校验日报 schema v1（与 server CLI 一致）；成功返回规范化副本。"""
     if not isinstance(obj, dict):
         raise ReportValidationError('report 不是对象')
     if set(obj) != REPORT_KEYS:
@@ -400,16 +447,28 @@ def validate_report(obj: Any) -> dict[str, Any]:
     report_id = obj['report_id']
     if not valid_report_id(report_id):
         raise ReportValidationError('report_id 无效')
-    for field in ('generated_at', 'window_start', 'window_end'):
-        if _parse_iso_z(obj[field]) is None:
-            raise ReportValidationError(f'{field} 无效')
+    day = date.fromisoformat(report_id)
+    expected_end = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+    expected_start = expected_end - timedelta(days=1)
+    generated_at = _parse_iso_z(obj['generated_at'])
+    window_start = _parse_iso_z(obj['window_start'])
+    window_end = _parse_iso_z(obj['window_end'])
+    if generated_at is None or window_start is None or window_end is None:
+        raise ReportValidationError('日报时间无效')
+    if window_start != expected_start or window_end != expected_end:
+        raise ReportValidationError('统计窗口与 report_id 不一致')
+    if generated_at < window_end:
+        raise ReportValidationError('generated_at 早于窗口结束')
     backfilled = obj['backfilled']
     if type(backfilled) is not bool:
         raise ReportValidationError('backfilled 必须为布尔值')
     raw_items = obj['items']
     if not isinstance(raw_items, list):
         raise ReportValidationError('items 不是数组')
-    items = [_validate_item(item, index) for index, item in enumerate(raw_items)]
+    items = [
+        _validate_item(item, index, window_start, window_end)
+        for index, item in enumerate(raw_items)
+    ]
     capi = _validate_capi(obj['capi'])
     return {
         'schema_version': 1,
@@ -591,7 +650,10 @@ def _normalize_record(raw: Any) -> dict[str, Any] | None:
     cleaned_ids: list[int] = []
     seen: set[int] = set()
     for value in message_ids:
-        if type(value) is not int or value <= 0 or value in seen:
+        if (
+            type(value) is not int or value <= 0 or value > MAX_MESSAGE_ID
+            or value in seen
+        ):
             return None
         seen.add(value)
         cleaned_ids.append(value)
@@ -637,7 +699,11 @@ def prune_acked(
     now: Any = None,
     retention_seconds: float = ACKED_RETENTION_SECONDS,
 ) -> dict[str, Any]:
-    """清理超过保留期（默认 30 天）的 ``acked`` 记录，返回新状态。"""
+    """清理超过保留期（默认 30 天）的 ``acked`` 记录，返回新状态。
+
+    ``conflict`` 记录不自动清理，保留供人工核对；``sending`` / ``sent_unacked``
+    始终保留，避免丢失去重/重试依据。
+    """
     normalized = normalize_state(copy.deepcopy(state))
     if now is None:
         moment = datetime.now(timezone.utc).timestamp()
@@ -674,12 +740,12 @@ def validate_message_ids(values: Any) -> list[int]:
     if not isinstance(values, (list, tuple)):
         raise ValueError('消息 ID 必须为数组')
     if not 1 <= len(values) <= MAX_ACK_MESSAGE_IDS:
-        raise ValueError('消息 ID 数量必须为 1..50')
+        raise ValueError(f'消息 ID 数量必须为 1..{MAX_ACK_MESSAGE_IDS}')
     result: list[int] = []
     seen: set[int] = set()
     for value in values:
-        if type(value) is not int or value <= 0:
-            raise ValueError('消息 ID 必须为非零整数')
+        if type(value) is not int or value <= 0 or value > MAX_MESSAGE_ID:
+            raise ValueError('消息 ID 必须为 1..64 位正整数')
         if value in seen:
             raise ValueError('消息 ID 不能重复')
         seen.add(value)
@@ -696,13 +762,16 @@ def build_ack_argv(
     if not valid_report_id(report_id):
         raise ValueError('日报 ID 无效')
     ids = validate_message_ids(message_ids)
+    csv = ','.join(str(value) for value in ids)
+    if len(csv) > MAX_ACK_CSV_CHARS:
+        raise ValueError('消息 ID 列表过长')
     return [
         str(python),
         '-I',
         str(runner),
         'report-ack',
         report_id,
-        ','.join(str(value) for value in ids),
+        csv,
     ]
 
 

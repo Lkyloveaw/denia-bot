@@ -1261,7 +1261,7 @@ REPORT_PENDING_OK = {
             'created_at': '2025-12-31T01:00:00Z',
             'expires_at': '2025-12-31T05:00:00Z',
             'duration_seconds': 14400,
-            'elapsed_seconds': 3600,
+            'elapsed_seconds': 14400,
         },
         {
             'target': '203.0.113.0/24',
@@ -1271,7 +1271,7 @@ REPORT_PENDING_OK = {
             'created_at': '2025-12-31T02:00:00Z',
             'expires_at': None,
             'duration_seconds': None,
-            'elapsed_seconds': 7200,
+            'elapsed_seconds': 79200,
         },
     ],
     'capi': {
@@ -1279,9 +1279,16 @@ REPORT_PENDING_OK = {
         'by_scenario': [{'scenario': 'crowdsecurity/http-probing', 'count': 2}],
     },
 }
-REPORT_PENDING_OK_2 = dict(
-    REPORT_PENDING_OK, report_id='2026-01-02', backfilled=True,
-)
+REPORT_PENDING_OK_2 = {
+    **REPORT_PENDING_OK,
+    'report_id': '2026-01-02',
+    'generated_at': '2026-01-02T00:05:00Z',
+    'window_start': '2026-01-01T00:00:00Z',
+    'window_end': '2026-01-02T00:00:00Z',
+    'backfilled': True,
+    'items': [],
+    'capi': {'count': 0, 'by_scenario': []},
+}
 
 
 def report_pending_response(reports, **overrides):
@@ -1377,11 +1384,36 @@ def test_runner_report_pending_success_argv_and_server_contract(policy, monkeypa
     [dict(REPORT_PENDING_OK, capi={'count': 1, 'by_scenario': [{'scenario': '', 'count': 1}]})],
     [dict(REPORT_PENDING_OK, capi={'count': 1, 'by_scenario': [{'scenario': 'x', 'count': 1, 'extra': 1}]})],
     [dict(REPORT_PENDING_OK, capi={'count': 1, 'by_scenario': 'bad'})],
+    # server 严格语义：窗口/日期/生成时间、条目窗口/时长/elapsed、CAPI 排序/唯一/总和。
+    [dict(REPORT_PENDING_OK, report_id='2026-01-02')],
+    [dict(REPORT_PENDING_OK, generated_at='2025-12-31T23:59:59Z')],
+    [dict(REPORT_PENDING_OK, window_start='2025-12-30T00:00:00Z')],
+    [dict(REPORT_PENDING_OK, window_end='2026-01-02T00:00:00Z')],
+    [dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][0], created_at='2026-01-01T00:00:00Z')])],
+    [dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][0], created_at='2025-12-30T23:59:59Z')])],
+    [dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][0], duration_seconds=14401)])],
+    [dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][0], elapsed_seconds=14399)])],
+    [dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][0], duration_seconds=None)])],
+    [dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][1], duration_seconds=14400)])],
+    [dict(REPORT_PENDING_OK, items=[dict(REPORT_PENDING_OK['items'][1], elapsed_seconds=79199)])],
+    [dict(REPORT_PENDING_OK, capi={'count': 2, 'by_scenario': [
+        {'scenario': 'x', 'count': 1}, {'scenario': 'x', 'count': 1},
+    ]})],
+    [dict(REPORT_PENDING_OK, capi={'count': 2, 'by_scenario': [
+        {'scenario': 'b', 'count': 1}, {'scenario': 'a', 'count': 1},
+    ]})],
+    [dict(REPORT_PENDING_OK, capi={'count': 2, 'by_scenario': [
+        {'scenario': 'a', 'count': 1},
+    ]})],
+    [dict(REPORT_PENDING_OK, capi={'count': 2, 'by_scenario': [
+        {'scenario': 'a', 'count': 2}, {'scenario': 'b', 'count': 1},
+    ]})],
 ])
 def test_runner_report_pending_validates_server_report_schema(policy, reports):
     out = policy.call(['report-pending'], response=report_pending_response(reports))
     assert out == {
         'ok': False,
+        'outcome': 'unknown',
         'error': '内部策略响应格式无效',
         'uncertain': False,
         'error_code': 'HOST_OPERATION_FAILED',
@@ -1407,6 +1439,24 @@ def test_runner_report_pending_accepts_canonical_server_targets(policy):
     ]
 
 
+def test_runner_report_pending_scenario_boundary(policy):
+    report_ok = json.loads(json.dumps(REPORT_PENDING_OK))
+    report_ok['items'][0]['scenario'] = 's' * 128
+    out = policy.call(['report-pending'], response=report_pending_response([report_ok]))
+    assert out['ok'] is True
+    for bad_scenario in ('s' * 129, ' leading', 'trailing ', 'a\nb', 'bad\x1b[31m'):
+        report = json.loads(json.dumps(REPORT_PENDING_OK))
+        report['items'][0]['scenario'] = bad_scenario
+        out = policy.call(['report-pending'], response=report_pending_response([report]))
+        assert out == {
+            'ok': False,
+            'outcome': 'unknown',
+            'error': '内部策略响应格式无效',
+            'uncertain': False,
+            'error_code': 'HOST_OPERATION_FAILED',
+        }, repr(bad_scenario)
+
+
 def test_runner_report_pending_five_field_failures_and_strict_envelope(policy):
     for action in ('report-pending', 'unknown'):
         for outcome, code, expected_error in (
@@ -1422,6 +1472,7 @@ def test_runner_report_pending_five_field_failures_and_strict_envelope(policy):
             )
             assert out == {
                 'ok': False,
+                'outcome': outcome,
                 'error': expected_error,
                 'uncertain': False,
                 'error_code': code,
@@ -1444,6 +1495,7 @@ def test_runner_report_pending_five_field_failures_and_strict_envelope(policy):
         out = policy.call(['report-pending'], response=bad, rc=1)
         assert out == {
             'ok': False,
+            'outcome': 'unknown',
             'error': '内部策略响应格式无效',
             'uncertain': False,
             'error_code': 'HOST_OPERATION_FAILED',
@@ -1461,6 +1513,7 @@ def test_runner_report_pending_five_field_failures_and_strict_envelope(policy):
     )
     assert out == {
         'ok': False,
+        'outcome': 'unknown',
         'error': '内部策略响应格式无效',
         'uncertain': False,
         'error_code': 'HOST_OPERATION_FAILED',
@@ -1498,6 +1551,46 @@ def test_runner_report_ack_success_and_argv(policy):
     )
     assert out['ok'] is True and out['message_ids'] == [11, 11]
     assert policy.calls()[-1][-3:] == ['--report-id=2026-01-01', '--message-ids=11,11', '--apply']
+
+
+def test_runner_report_ack_200_ids_boundary_and_64_digit_limit(policy):
+    ids_200 = list(range(1, 201))
+    csv_200 = ','.join(str(value) for value in ids_200)
+    out = policy.call(
+        ['report-ack', '2026-01-01', csv_200],
+        response=report_ack_response(message_ids=ids_200),
+    )
+    assert out['ok'] is True and out['message_ids'] == ids_200
+    assert policy.calls()[-1][-3:] == [
+        '--report-id=2026-01-01', f'--message-ids={csv_200}', '--apply',
+    ]
+
+    ids_201 = list(range(1, 202))
+    out = policy.call(
+        ['report-ack', '2026-01-01', ','.join(str(value) for value in ids_201)],
+        response=report_ack_response(message_ids=ids_201),
+    )
+    assert out == {
+        'ok': False,
+        'outcome': 'rejected',
+        'error': '消息 ID 列表无效',
+        'uncertain': False,
+        'error_code': 'VALIDATION_ERROR',
+    }
+    assert len(policy.calls()) == 1
+
+    max64 = '9' * 64
+    out = policy.call(
+        ['report-ack', '2026-01-01', max64],
+        response=report_ack_response(message_ids=[int(max64)]),
+    )
+    assert out['ok'] is True
+    out = policy.call(
+        ['report-ack', '2026-01-01', '9' * 65],
+        response=report_ack_response(message_ids=[int('9' * 64)]),
+    )
+    assert out['ok'] is False and out['outcome'] == 'rejected'
+    assert out['error_code'] == 'VALIDATION_ERROR'
 
 
 @pytest.mark.parametrize('mutate', [
@@ -1647,6 +1740,7 @@ def test_runner_report_runtime_timeout_connection_and_invalid_output(policy, mon
     )
     assert out == {
         'ok': False,
+        'outcome': 'unknown',
         'error': '内部策略响应格式无效',
         'uncertain': False,
         'error_code': 'HOST_OPERATION_FAILED',
@@ -1677,6 +1771,7 @@ def test_runner_report_runtime_timeout_connection_and_invalid_output(policy, mon
     assert '超时' in out['error']
     out = policy.call(['report-pending'])
     assert out['ok'] is False and out['uncertain'] is False
+    assert out['outcome'] == 'unknown'
     assert out['error_code'] == 'HOST_OPERATION_FAILED'
     assert '超时' in out['error']
 
@@ -1692,7 +1787,47 @@ def test_runner_report_runtime_timeout_connection_and_invalid_output(policy, mon
     assert 'SECRET-XYZ' not in json.dumps(out, ensure_ascii=False)
     out = policy.call(['report-pending'])
     assert out['ok'] is False and out['uncertain'] is False
+    assert out['outcome'] == 'unknown'
     assert out['error_code'] == 'HOST_OPERATION_FAILED'
+
+
+def test_runner_report_strict_stdout_parse_rejects_noise_and_stderr_only(policy):
+    valid_pending = json.dumps(report_pending_response([]), ensure_ascii=False)
+    valid_ack = json.dumps(report_ack_response(), ensure_ascii=False)
+    for response in (
+        'noise\n' + valid_pending,
+        valid_pending + '\nnoise',
+        '[1, 2]',
+    ):
+        out = policy.call(['report-pending'], response=response, rc=0)
+        assert out == {
+            'ok': False,
+            'outcome': 'unknown',
+            'error': '内部策略响应格式无效',
+            'uncertain': False,
+            'error_code': 'HOST_OPERATION_FAILED',
+        }, response
+    for response in ('noise\n' + valid_ack, valid_ack + '\ntrailing'):
+        out = policy.call(
+            ['report-ack', '2026-01-01', '11,22'], response=response, rc=0,
+        )
+        assert out == {
+            'ok': False,
+            'outcome': 'unknown',
+            'error': '内部策略响应格式无效',
+            'uncertain': True,
+            'error_code': 'HOST_OPERATION_FAILED',
+        }, response
+    # 只读 stdout，不扫描 stderr 中的 JSON。
+    out = policy.call(
+        ['report-pending'], response='', response_stderr=valid_pending, rc=0,
+    )
+    assert out['ok'] is False and out['outcome'] == 'unknown'
+    out = policy.call(
+        ['report-ack', '2026-01-01', '11,22'],
+        response='', response_stderr=valid_ack, rc=0,
+    )
+    assert out['ok'] is False and out['outcome'] == 'unknown'
 
 
 @pytest.mark.parametrize('args', [
@@ -1708,7 +1843,8 @@ def test_runner_report_runtime_timeout_connection_and_invalid_output(policy, mon
     ['report-ack', '2026-01-01', '11,0'],
     ['report-ack', '2026-01-01', '11,abc'],
     ['report-ack', '2026-01-01', '11, 22'],
-    ['report-ack', '2026-01-01', ','.join(str(i) for i in range(1, 52))],
+    ['report-ack', '2026-01-01', ','.join(str(i) for i in range(1, 202))],
+    ['report-ack', '2026-01-01', '9' * 65],
 ])
 def test_runner_report_rejects_invalid_args_without_calling_cli(policy, args):
     out = policy.call(args, response=report_ack_response())
@@ -1724,6 +1860,7 @@ def test_runner_report_config_errors(policy, monkeypatch):
     out = policy.call(['report-pending'], response=report_pending_response([]))
     assert out == {
         'ok': False,
+        'outcome': 'rejected',
         'error': '运维配置异常，请联系管理员。',
         'uncertain': False,
         'error_code': 'HOST_OPERATION_FAILED',
@@ -1800,6 +1937,12 @@ def test_optional_cross_repo_server_cli_report_protocol(tmp_path):
     out = run_runner(['report-pending'], report_pending_response([REPORT_PENDING_OK]), 0)
     assert out == {'ok': True, 'reports': [REPORT_PENDING_OK]}
 
+    report_128 = json.loads(json.dumps(REPORT_PENDING_OK))
+    report_128['items'][0]['scenario'] = 's' * 128
+    out = run_runner(['report-pending'], report_pending_response([report_128]), 0)
+    assert out['ok'] is True
+    assert out['reports'][0]['items'][0]['scenario'] == 's' * 128
+
     out = run_runner(
         ['report-ack', '2026-01-01', '11,22'],
         report_ack_response(report_id='2026-01-01', message_ids=[11, 22]),
@@ -1812,6 +1955,14 @@ def test_optional_cross_repo_server_cli_report_protocol(tmp_path):
         'idempotent_replay': False,
         'delivered_at': '2026-01-01T00:05:00Z',
     }
+
+    ids_200 = list(range(1, 201))
+    out = run_runner(
+        ['report-ack', '2026-01-01', ','.join(str(value) for value in ids_200)],
+        report_ack_response(report_id='2026-01-01', message_ids=ids_200),
+        0,
+    )
+    assert out['ok'] is True and out['message_ids'] == ids_200
 
     out = run_runner(
         ['report-ack', '2026-01-01', '11,22'],
@@ -1852,6 +2003,7 @@ def test_optional_cross_repo_server_cli_report_protocol(tmp_path):
     # SSH 255 -> server CLI 转成 unknown HOST_OPERATION_FAILED 五字段。
     out = run_runner(['report-pending'], '', 255)
     assert out['ok'] is False and out['uncertain'] is False
+    assert out['outcome'] == 'unknown'
     assert out['error_code'] == 'HOST_OPERATION_FAILED'
     out = run_runner(['report-ack', '2026-01-01', '11,22'], '', 255)
     assert out['outcome'] == 'unknown'

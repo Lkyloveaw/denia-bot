@@ -6,6 +6,7 @@ import json
 import stat
 import subprocess
 import sys
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -87,36 +88,60 @@ class RunnerRecorder:
         return result
 
 
+def _fmt_z(dt):
+    return dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _window(report_id):
+    day = date.fromisoformat(report_id)
+    end = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+    return end - timedelta(days=1), end
+
+
 def make_report(report_id='2027-01-01', items=None, backfilled=False, capi=None):
+    start, end = _window(report_id)
     return {
         'schema_version': 1,
         'report_id': report_id,
-        'generated_at': '2027-01-15T08:00:00Z',
-        'window_start': '2027-01-01T00:00:00Z',
-        'window_end': '2027-01-02T00:00:00Z',
+        'generated_at': _fmt_z(end + timedelta(minutes=5)),
+        'window_start': _fmt_z(start),
+        'window_end': _fmt_z(end),
         'backfilled': backfilled,
         'items': items or [],
         'capi': capi or {'count': 0, 'by_scenario': []},
     }
 
 
-def item(index=0, origin='crowdsec'):
+def item(index=0, origin='crowdsec', report_id='2027-01-01'):
+    start, end = _window(report_id)
+    created = start + timedelta(hours=1, seconds=index)
+    if index % 2 == 0:
+        expires_at = _fmt_z(created + timedelta(hours=1))
+        duration = 3600
+        elapsed = 3600
+    else:
+        expires_at = None
+        duration = None
+        elapsed = int((end - created).total_seconds())
     return {
         'target': f'203.0.113.{index + 1}',
         'scope': 'Ip',
         'scenario': f'scenario-{index:02d}-' + 'x' * 20,
         'origin': origin,
-        'created_at': '2027-01-01T00:00:00Z',
-        'expires_at': None,
-        'duration_seconds': None,
-        'elapsed_seconds': index * 60,
+        'created_at': _fmt_z(created),
+        'expires_at': expires_at,
+        'duration_seconds': duration,
+        'elapsed_seconds': elapsed,
     }
 
 
 def many_items_report(report_id='2027-01-01', count=24):
     return make_report(
         report_id=report_id,
-        items=[item(index, 'crowdsec' if index % 2 == 0 else 'cscli') for index in range(count)],
+        items=[
+            item(index, 'crowdsec' if index % 2 == 0 else 'cscli', report_id=report_id)
+            for index in range(count)
+        ],
         capi={'count': 2, 'by_scenario': [{'scenario': 'a', 'count': 2}]},
     )
 
@@ -511,8 +536,9 @@ def test_send_failure_does_not_ack_and_resumes_without_resending(tmp_path, monke
 
 
 @pytest.mark.parametrize('bad_response', [
-    None, {}, {'message_id': 0}, {'message_id': True}, {'message_id': '123'},
-    {'message_id': None}, 'ok',
+    None, {}, {'message_id': 0}, {'message_id': -5}, {'message_id': True},
+    {'message_id': '123'}, {'message_id': None}, {'message_id': 10 ** 64},
+    {'message_id': logic.MAX_MESSAGE_ID + 1}, 'ok',
 ])
 def test_invalid_message_id_is_not_recorded_or_acked(tmp_path, monkeypatch, bad_response):
     config = make_config(tmp_path)
@@ -700,7 +726,7 @@ def test_ack_rejected_not_found_or_not_pending_marks_acked_and_continues(
 ):
     config = make_config(tmp_path)
     first = make_report(report_id='2027-01-01', items=[item(0)])
-    second = make_report(report_id='2027-01-02', items=[item(1)])
+    second = make_report(report_id='2027-01-02', items=[item(1, report_id='2027-01-02')])
     bot = FakeBot(responses=[{'message_id': 601}, {'message_id': 602}])
     monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
     delays, sleep = collect_sleeps()
@@ -733,7 +759,7 @@ def test_ack_conflict_marks_conflict_continues_and_skips_later(tmp_path, monkeyp
     monkeypatch.setattr(plugin, 'logger', recorder)
     config = make_config(tmp_path)
     first = make_report(report_id='2027-01-01', items=[item(0)])
-    second = make_report(report_id='2027-01-02', items=[item(1)])
+    second = make_report(report_id='2027-01-02', items=[item(1, report_id='2027-01-02')])
     bot = FakeBot(responses=[{'message_id': 601}, {'message_id': 602}])
     monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
     delays, sleep = collect_sleeps()
@@ -769,7 +795,7 @@ def test_ack_conflict_marks_conflict_continues_and_skips_later(tmp_path, monkeyp
 def test_ack_validation_or_forbidden_stops_round_with_backoff(tmp_path, monkeypatch, code):
     config = make_config(tmp_path)
     first = make_report(report_id='2027-01-01', items=[item(0)])
-    second = make_report(report_id='2027-01-02', items=[item(1)])
+    second = make_report(report_id='2027-01-02', items=[item(1, report_id='2027-01-02')])
     bot = FakeBot(responses=[{'message_id': 601}])
     monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
     delays, sleep = collect_sleeps()
@@ -802,7 +828,7 @@ def test_multi_day_processed_in_ascending_order(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     reports = [
         make_report(report_id='2027-01-01', items=[item(0)]),
-        make_report(report_id='2027-01-02', items=[item(1)]),
+        make_report(report_id='2027-01-02', items=[item(1, report_id='2027-01-02')]),
     ]
     events = []
     bot = FakeBot(hook=lambda n, action, params: events.append(
@@ -832,7 +858,7 @@ def test_multi_day_processed_in_ascending_order(tmp_path, monkeypatch):
 def test_first_failure_stops_later_dates(tmp_path, monkeypatch):
     config = make_config(tmp_path)
     first = make_report(report_id='2027-01-01', items=[item(0)])
-    second = make_report(report_id='2027-01-02', items=[item(1)])
+    second = make_report(report_id='2027-01-02', items=[item(1, report_id='2027-01-02')])
     bot = FakeBot(responses=[{'message_id': 0}])  # 非法响应
     monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
     delays, sleep = collect_sleeps()
@@ -1095,6 +1121,253 @@ def test_logs_do_not_leak_config_secrets(tmp_path, monkeypatch):
         'secret-send-exception', str(config.state_path),
     ):
         assert secret not in text
+
+
+def test_message_id_from_response_positive_and_64_digit_bounds():
+    assert plugin.message_id_from_response({'message_id': 1}) == 1
+    assert plugin.message_id_from_response(
+        {'message_id': logic.MAX_MESSAGE_ID}
+    ) == logic.MAX_MESSAGE_ID
+    for bad in (
+        -1, 0, True, False, logic.MAX_MESSAGE_ID + 1, 10 ** 65,
+        '123', None, 1.5,
+    ):
+        assert plugin.message_id_from_response({'message_id': bad}) is None, bad
+    assert plugin.message_id_from_response(None) is None
+    assert plugin.message_id_from_response([]) is None
+
+
+# ---------------------------------------------------------------------------
+# B1：超过 200 页拦截、201 边界、200 页可完成、已有记录 >200 拒绝
+# ---------------------------------------------------------------------------
+
+def test_too_many_pages_skips_without_sends_or_state_pollution(tmp_path, monkeypatch):
+    recorder = RecordingLogger()
+    monkeypatch.setattr(plugin, 'logger', recorder)
+    config = make_config(tmp_path)
+    report = make_report(items=[item(0)])
+    bot = FakeBot()
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+    monkeypatch.setattr(logic, 'render_pages', lambda report, max_chars=1200: ['p'] * 201)
+    delays, sleep = collect_sleeps()
+    ack_calls = []
+    pending_calls = []
+
+    def handler(argv, _n):
+        if argv[3] == 'report-pending':
+            pending_calls.append(1)
+            return pending_payload([report] if len(pending_calls) == 1 else [])
+        ack_calls.append(ack_info(argv))
+        return ack_ok(*ack_info(argv))
+
+    runner = RunnerRecorder(handler)
+    result = asyncio.run(plugin.run_worker(
+        config, runner_call=runner, sleep=sleep, max_cycles=2, now_fn=lambda: T0,
+    ))
+    assert delays == [300.0]
+    assert bot.calls == []
+    assert ack_calls == []
+    assert not config.state_path.exists()
+    assert result['reports'] == {}
+    assert 'error=too_many_pages' in recorder.text
+    assert 'pages=201' in recorder.text and 'limit=200' in recorder.text
+
+
+def test_too_many_pages_skips_and_continues_later_dates(tmp_path, monkeypatch):
+    recorder = RecordingLogger()
+    monkeypatch.setattr(plugin, 'logger', recorder)
+    config = make_config(tmp_path)
+    too_big = make_report(report_id='2027-01-01', items=[item(0)])
+    normal = make_report(report_id='2027-01-02', items=[item(1, report_id='2027-01-02')])
+    bot = FakeBot(responses=[{'message_id': 812}])
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+
+    def fake_render(report, max_chars=1200):
+        return ['p'] * 201 if report['report_id'] == '2027-01-01' else ['normal-page']
+
+    monkeypatch.setattr(logic, 'render_pages', fake_render)
+    acks = []
+
+    def handler(argv, _n):
+        if argv[3] == 'report-pending':
+            return pending_payload([too_big, normal])
+        report_id, ids = ack_info(argv)
+        acks.append((report_id, ids))
+        return ack_ok(report_id, ids)
+
+    runner = RunnerRecorder(handler)
+    state = asyncio.run(plugin.run_worker(
+        config, runner_call=runner, sleep=no_sleep, max_cycles=1, now_fn=lambda: T0,
+    ))
+    assert len(bot.calls) == 1
+    assert bot.calls[0][1]['message'][-1]['data']['text'] == 'normal-page'
+    assert acks == [('2027-01-02', [812])]
+    assert set(state['reports']) == {'2027-01-02'}
+    assert 'error=too_many_pages' in recorder.text
+
+
+def test_200_pages_boundary_completes_and_acks(tmp_path, monkeypatch):
+    config = make_config(tmp_path)
+    report = make_report(items=[item(0)])
+    pages = [f'page-{index}' for index in range(200)]
+    monkeypatch.setattr(logic, 'render_pages', lambda report, max_chars=1200: list(pages))
+    bot = FakeBot()
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+    acks = []
+
+    def handler(argv, _n):
+        if argv[3] == 'report-pending':
+            return pending_payload([report])
+        report_id, ids = ack_info(argv)
+        acks.append((report_id, ids))
+        return ack_ok(report_id, ids)
+
+    runner = RunnerRecorder(handler)
+    state = asyncio.run(plugin.run_worker(
+        config, runner_call=runner, sleep=no_sleep, max_cycles=1, now_fn=lambda: T0,
+    ))
+    assert len(bot.calls) == 200
+    assert bot.calls[0][1]['message'][0]['type'] == 'at'
+    assert bot.calls[1][1]['message'] == [
+        {'type': 'text', 'data': {'text': 'page-1'}},
+    ]
+    expected_ids = [501 + index for index in range(200)]
+    assert len(acks) == 1 and acks[0][0] == '2027-01-01'
+    assert acks[0][1] == expected_ids
+    record = state['reports']['2027-01-01']
+    assert record['status'] == 'acked'
+    assert record['message_ids'] == expected_ids
+    saved = read_state(config)
+    assert saved['reports']['2027-01-01']['message_ids'] == expected_ids
+
+
+def test_existing_local_record_over_200_message_ids_is_rejected(tmp_path, monkeypatch):
+    recorder = RecordingLogger()
+    monkeypatch.setattr(plugin, 'logger', recorder)
+    config = make_config(tmp_path)
+    old_ids = list(range(1, 202))
+    plugin.save_state(config.state_path, {
+        'schema_version': 1,
+        'reports': {
+            '2027-01-01': {
+                'status': 'sent_unacked',
+                'total_pages': 201,
+                'message_ids': old_ids,
+                'updated_at': '2027-01-10T00:00:00Z',
+                'acked_at': None,
+            },
+        },
+    })
+    before = config.state_path.read_text(encoding='utf-8')
+    report = make_report(items=[item(0)])
+    bot = FakeBot()
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+    ack_calls = []
+    runner = RunnerRecorder(lambda argv, n: (
+        pending_payload([report]) if argv[3] == 'report-pending'
+        else (ack_calls.append(ack_info(argv)) or ack_ok(*ack_info(argv)))
+    ))
+    asyncio.run(plugin.run_worker(
+        config, runner_call=runner, sleep=no_sleep, max_cycles=1, now_fn=lambda: T0,
+    ))
+    assert bot.calls == []
+    assert ack_calls == []
+    assert config.state_path.read_text(encoding='utf-8') == before
+    assert 'error=too_many_message_ids' in recorder.text
+    assert 'message_ids_count=201' in recorder.text
+
+
+# ---------------------------------------------------------------------------
+# H1：非法 UTF-8 状态文件降级并保持轮询；后台任务异常自恢复
+# ---------------------------------------------------------------------------
+
+def test_invalid_utf8_state_file_degrades_and_worker_continues(tmp_path, monkeypatch):
+    recorder = RecordingLogger()
+    monkeypatch.setattr(plugin, 'logger', recorder)
+    config = make_config(tmp_path)
+    config.state_path.parent.mkdir(parents=True, exist_ok=True)
+    config.state_path.write_bytes(b'\xff\xfe{"schema_version": 1')
+    assert plugin.load_state(config.state_path) == logic.new_state()
+    assert '状态文件读取失败' in recorder.text
+    assert 'UnicodeDecodeError' in recorder.text
+
+    report = make_report(items=[item(0)])
+    bot = FakeBot(responses=[{'message_id': 901}])
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+
+    def handler(argv, _n):
+        if argv[3] == 'report-pending':
+            return pending_payload([report])
+        report_id, ids = ack_info(argv)
+        return ack_ok(report_id, ids)
+
+    delays, sleep = collect_sleeps()
+    state = asyncio.run(plugin.run_worker(
+        config, runner_call=RunnerRecorder(handler), sleep=sleep, max_cycles=1,
+        now_fn=lambda: T0,
+    ))
+    assert delays == []
+    assert state['reports']['2027-01-01']['status'] == 'acked'
+    assert read_state(config)['reports']['2027-01-01']['message_ids'] == [901]
+
+
+def test_run_task_restarts_after_unexpected_exception(tmp_path, monkeypatch):
+    recorder = RecordingLogger()
+    monkeypatch.setattr(plugin, 'logger', recorder)
+    config = make_config(tmp_path)
+    attempts = []
+    sleeps = []
+
+    async def flaky_run_worker(_config):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError('secret-background-error')
+        return None
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(plugin, 'run_worker', flaky_run_worker)
+    monkeypatch.setattr(plugin.asyncio, 'sleep', fake_sleep)
+    asyncio.run(plugin._run_task(config))
+    assert len(attempts) == 2
+    assert sleeps == [60]
+    assert '准备重启' in recorder.text
+    assert 'secret-background-error' not in recorder.text
+    assert '[crowdsec_report]' in recorder.text
+
+
+# ---------------------------------------------------------------------------
+# L5：非法状态路径配置安全不启动
+# ---------------------------------------------------------------------------
+
+def test_invalid_state_path_config_safe_no_start(tmp_path, monkeypatch):
+    recorder = RecordingLogger()
+    monkeypatch.setattr(plugin, 'logger', recorder)
+    values = {
+        'CROWDSEC_REPORT_ENABLED': 'true',
+        'CROWDSEC_REPORT_GROUP_ID': '123456789',
+        'CROWDSEC_REPORT_STATE_FILE': '~this-user-should-not-exist-ybb-9f3/state.json',
+    }
+    config = plugin.load_config(values.get)
+    assert config.config_error == 'CROWDSEC_REPORT_STATE_FILE 路径无效'
+    assert config.ready is False
+    assert 'STATE_FILE' in config.not_ready_reason()
+    result = asyncio.run(plugin.run_worker(
+        config, runner_call=RunnerRecorder(lambda argv, n: pending_payload([])),
+        max_cycles=1, sleep=no_sleep,
+    ))
+    assert result is None
+    assert '[crowdsec_report]' in recorder.text
+    assert '未启动' in recorder.text
+
+    async def scenario():
+        monkeypatch.setattr(plugin, '_task', None)
+        monkeypatch.setattr(plugin, 'load_config', lambda: config)
+        await plugin.start()
+        assert plugin._task is None
+
+    asyncio.run(scenario())
 
 
 # ---------------------------------------------------------------------------

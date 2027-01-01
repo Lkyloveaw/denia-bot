@@ -12,15 +12,19 @@ NoneBot 接线、本地 runner 调用、状态文件读写与 OneBot 发送。
 - ``CROWDSEC_REPORT_AT_QQS``：可选，首页开头 @ 的 QQ 号，逗号/空格分隔；
 - ``CROWDSEC_REPORT_POLL_SECONDS``：默认 300，最小 30；
 - ``CROWDSEC_REPORT_STATE_FILE``：默认 ``nonebot/data/crowdsec_report_state.json``；
-  绝对路径原样，相对路径相对仓库根；
+  绝对路径原样，相对路径相对仓库根；展开失败按非法配置安全不启动并 warning；
 - ``QQBOT_OPS_RUNNER`` / ``QQBOT_OPS_PYTHON``：复用 Ybbubble-Ops 的受信任本地
   runner 与解释器配置（解释器默认当前 ``sys.executable``）。
 
-投递语义：每页发送成功拿到非零整数 ``message_id`` 后才追加并立即原子落盘
+投递语义：每页发送成功拿到 1..64 位正整数 ``message_id`` 后才追加并立即原子落盘
 （状态文件权限 0600），全部页发完置 ``sent_unacked``，随后调用 runner
-``report-ack <report_id> <message_ids_csv>``；ack 结果未知/超时只重试 ack，不重发
-已有页。日志统一带 ``[crowdsec_report]`` 前缀，只记录 report_id、页数、
-message_ids、状态与错误类别，不打印配置值、原始 stderr/stdout 或异常明文。
+``report-ack <report_id> <message_ids_csv>``（最多 200 个消息 ID）；ack 结果未知/
+超时只重试 ack，不重发已有页。单份日报超过 200 页或本地已有 >200 个 message_id
+时在发送任何页之前记录 error 并跳过该报告（不污染本地状态、不阻塞后续日期，需人工
+处理服务端报告）。状态文件损坏（含非法 UTF-8）降级为空状态；``acked`` 保留 30 天
+清理，``conflict`` 记录保留供人工核对。日志统一带 ``[crowdsec_report]`` 前缀，
+只记录 report_id、页数、message_ids、状态与错误类别，不打印配置值、原始
+stderr/stdout 或异常明文。
 """
 
 from __future__ import annotations
@@ -92,6 +96,7 @@ class Config:
     state_file: Path = DEFAULT_STATE_FILE
     runner: str = ''
     python: str = ''
+    config_error: str = ''
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -115,6 +120,10 @@ class Config:
             self, 'python',
             '' if self.python is None else str(self.python).strip(),
         )
+        object.__setattr__(
+            self, 'config_error',
+            '' if self.config_error is None else str(self.config_error).strip(),
+        )
 
     @property
     def python_executable(self) -> str:
@@ -123,6 +132,8 @@ class Config:
     def not_ready_reason(self) -> str:
         if not self.enabled:
             return '未启用 CROWDSEC_REPORT_ENABLED'
+        if self.config_error:
+            return self.config_error
         if not logic.is_valid_group_id(self.group_id):
             return '未配置有效的 CROWDSEC_REPORT_GROUP_ID'
         return ''
@@ -167,9 +178,14 @@ def load_config(getter: Callable[[str], str | None] | None = None) -> Config:
     at_raw = raw('CROWDSEC_REPORT_AT_QQS')
     at_qqs = DEFAULT_AT_QQS if at_raw is None else at_raw.strip()
     poll_seconds = logic.parse_poll_seconds(raw('CROWDSEC_REPORT_POLL_SECONDS'))
-    state_file = logic.resolve_state_path(
-        raw('CROWDSEC_REPORT_STATE_FILE'), repo_root=REPO_ROOT
-    )
+    state_error = ''
+    try:
+        state_file = logic.resolve_state_path(
+            raw('CROWDSEC_REPORT_STATE_FILE'), repo_root=REPO_ROOT
+        )
+    except (ValueError, RuntimeError, OSError):
+        state_file = DEFAULT_STATE_FILE
+        state_error = 'CROWDSEC_REPORT_STATE_FILE 路径无效'
     runner = (raw('QQBOT_OPS_RUNNER') or '').strip()
     python = (raw('QQBOT_OPS_PYTHON') or '').strip() or sys.executable
     return Config(
@@ -180,6 +196,7 @@ def load_config(getter: Callable[[str], str | None] | None = None) -> Config:
         state_file=state_file,
         runner=runner,
         python=python,
+        config_error=state_error,
     )
 
 
@@ -193,7 +210,7 @@ def load_state(path: Path | str) -> dict[str, Any]:
         raw = target.read_text(encoding='utf-8')
     except FileNotFoundError:
         return logic.new_state()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
         logger.warning(f'[crowdsec_report] 状态文件读取失败，使用空状态 error={type(exc).__name__}')
         return logic.new_state()
     try:
@@ -303,7 +320,7 @@ def message_id_from_response(response: Any) -> int | None:
     if not isinstance(response, dict):
         return None
     value = response.get('message_id')
-    if type(value) is int and value != 0:
+    if type(value) is int and 0 < value <= logic.MAX_MESSAGE_ID:
         return value
     return None
 
@@ -433,12 +450,29 @@ async def _process_report(
     runner_call: Callable[[list[str]], Any],
     now_ts: float,
 ) -> str:
-    """处理单份日报；返回 ``done``（继续下一份）或 ``stop``（本轮退避）。"""
+    """处理单份日报；返回 ``done``（继续下一份）、``skip``（跳过该报告）或 ``stop``（本轮退避）。"""
     report_id = report['report_id']
     total_pages = len(pages)
     now_text = logic.now_iso(now_ts)
     reports_state = state['reports']
+    if total_pages > logic.MAX_ACK_MESSAGE_IDS:
+        logger.error(
+            f'[crowdsec_report] 日报页数超过 ack 上限 report_id={report_id} '
+            f'pages={total_pages} limit={logic.MAX_ACK_MESSAGE_IDS} '
+            f'error=too_many_pages'
+        )
+        return 'skip'
     record = reports_state.get(report_id)
+    if (
+        record is not None
+        and len(record.get('message_ids') or []) > logic.MAX_ACK_MESSAGE_IDS
+    ):
+        logger.error(
+            f'[crowdsec_report] 本地 message_ids 超过 ack 上限 report_id={report_id} '
+            f'message_ids_count={len(record["message_ids"])} '
+            f'limit={logic.MAX_ACK_MESSAGE_IDS} error=too_many_message_ids'
+        )
+        return 'skip'
     if record is None:
         record = {
             'status': 'sending',
@@ -637,6 +671,8 @@ async def run_cycle(
                 f'error={type(exc).__name__}'
             )
             return state, failures, logic.backoff(failures)
+        if outcome == 'skip':
+            continue
         if outcome == 'stop':
             failures += 1
             return state, failures, logic.backoff(failures)
@@ -714,14 +750,20 @@ async def run_worker(
 
 
 async def _run_task(config: Config) -> None:
-    try:
-        await run_worker(config)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - 后台任务异常不外溢
-        logger.warning(
-            f'[crowdsec_report] 后台任务异常 error={type(exc).__name__}'
-        )
+    attempt = 0
+    while True:
+        try:
+            await run_worker(config)
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 后台任务异常自恢复重启
+            attempt += 1
+            logger.warning(
+                f'[crowdsec_report] 后台任务异常，准备重启 '
+                f'error={type(exc).__name__}'
+            )
+            await asyncio.sleep(logic.backoff(attempt))
 
 
 @get_driver().on_startup
