@@ -92,7 +92,7 @@ MAX_REPORT_CHARS = 128
 MAX_ACK_MESSAGE_IDS = 200
 MAX_MESSAGE_ID_DIGITS = 64
 MAX_MESSAGE_ID = 10 ** MAX_MESSAGE_ID_DIGITS - 1
-MAX_ACK_CSV_CHARS = MAX_ACK_MESSAGE_IDS * (MAX_MESSAGE_ID_DIGITS + 1) - 1
+MAX_ACK_CSV_CHARS = MAX_ACK_MESSAGE_IDS * (MAX_MESSAGE_ID_DIGITS + 2) - 1
 GENERIC_OPERATION_ERROR = '运维命令执行失败，请稍后重试或联系管理员。'
 GENERIC_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ban list 核对封禁状态。'
 GENERIC_IP_UNKNOWN_ERROR = '运维命令执行失败，结果未知，请先用 .ops ipban list 核对封禁状态。'
@@ -1382,7 +1382,7 @@ def _handle_report_ack_result(
             and isinstance(ids, list)
             and 1 <= len(ids) <= MAX_ACK_MESSAGE_IDS
             and all(
-                type(value) is int and 0 < value <= MAX_MESSAGE_ID
+                type(value) is int and value != 0 and abs(value) <= MAX_MESSAGE_ID
                 for value in ids
             )
             and ids == message_ids
@@ -1410,7 +1410,7 @@ def _handle_report_ack_result(
 
 
 def _parse_message_ids_csv(value: str) -> list[int] | None:
-    """与 server CLI ``validate_message_ids_csv`` 一致：1–200 个 1–64 位正整数字面量。"""
+    """与 server CLI 一致：1–200 个 64 位内非零有符号整数字面量（``^-?[0-9]{1,64}$``）。"""
     if not isinstance(value, str) or not value or len(value) > MAX_ACK_CSV_CHARS:
         return None
     parts = value.split(',')
@@ -1418,10 +1418,10 @@ def _parse_message_ids_csv(value: str) -> list[int] | None:
         return None
     ids: list[int] = []
     for part in parts:
-        if not re.fullmatch(r'[0-9]{1,64}', part):
+        if not re.fullmatch(r'-?[0-9]{1,64}', part):
             return None
         number = int(part)
-        if number <= 0:
+        if number == 0:
             return None
         ids.append(number)
     return ids

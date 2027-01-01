@@ -536,9 +536,12 @@ def test_send_failure_does_not_ack_and_resumes_without_resending(tmp_path, monke
 
 
 @pytest.mark.parametrize('bad_response', [
-    None, {}, {'message_id': 0}, {'message_id': -5}, {'message_id': True},
-    {'message_id': '123'}, {'message_id': None}, {'message_id': 10 ** 64},
-    {'message_id': logic.MAX_MESSAGE_ID + 1}, 'ok',
+    None, {}, {'message_id': 0}, {'message_id': True}, {'message_id': False},
+    {'message_id': '123'}, {'message_id': '-930645990'}, {'message_id': '+123'},
+    {'message_id': None}, {'message_id': 1.5}, {'message_id': 10 ** 64},
+    {'message_id': logic.MAX_MESSAGE_ID + 1},
+    {'message_id': -(logic.MAX_MESSAGE_ID + 1)},
+    {'message_id': -(10 ** 64)}, 'ok',
 ])
 def test_invalid_message_id_is_not_recorded_or_acked(tmp_path, monkeypatch, bad_response):
     config = make_config(tmp_path)
@@ -688,7 +691,7 @@ def test_acked_local_record_retries_ack_idempotently_without_resending(tmp_path,
             '2027-01-01': {
                 'status': 'acked',
                 'total_pages': 1,
-                'message_ids': [701],
+                'message_ids': [-930645990],
                 'updated_at': '2027-01-10T00:00:00Z',
                 'acked_at': '2027-01-10T00:00:00Z',
             },
@@ -710,7 +713,7 @@ def test_acked_local_record_retries_ack_idempotently_without_resending(tmp_path,
         config, runner_call=runner, sleep=no_sleep, max_cycles=1, now_fn=lambda: T0,
     ))
     assert bot.calls == []
-    assert acks == [[701]]
+    assert acks == [[-930645990]]
     record = read_state(config)['reports']['2027-01-01']
     assert record['status'] == 'acked'
     assert record['acked_at'] == T0_ISO
@@ -1123,14 +1126,15 @@ def test_logs_do_not_leak_config_secrets(tmp_path, monkeypatch):
         assert secret not in text
 
 
-def test_message_id_from_response_positive_and_64_digit_bounds():
-    assert plugin.message_id_from_response({'message_id': 1}) == 1
-    assert plugin.message_id_from_response(
-        {'message_id': logic.MAX_MESSAGE_ID}
-    ) == logic.MAX_MESSAGE_ID
+def test_message_id_from_response_signed_64_digit_bounds():
+    for good in (
+        1, 282238862, -1, -930645990, -1906043843,
+        logic.MAX_MESSAGE_ID, -logic.MAX_MESSAGE_ID,
+    ):
+        assert plugin.message_id_from_response({'message_id': good}) == good
     for bad in (
-        -1, 0, True, False, logic.MAX_MESSAGE_ID + 1, 10 ** 65,
-        '123', None, 1.5,
+        0, True, False, logic.MAX_MESSAGE_ID + 1, -(logic.MAX_MESSAGE_ID + 1),
+        10 ** 64, -(10 ** 64), 10 ** 65, '123', '-930645990', '+123', None, 1.5,
     ):
         assert plugin.message_id_from_response({'message_id': bad}) is None, bad
     assert plugin.message_id_from_response(None) is None
@@ -1211,7 +1215,13 @@ def test_200_pages_boundary_completes_and_acks(tmp_path, monkeypatch):
     report = make_report(items=[item(0)])
     pages = [f'page-{index}' for index in range(200)]
     monkeypatch.setattr(logic, 'render_pages', lambda report, max_chars=1200: list(pages))
-    bot = FakeBot()
+    expected_ids = [
+        (600 + index) if index % 2 == 0 else -(600 + index)
+        for index in range(200)
+    ]
+    bot = FakeBot(responses=[
+        {'message_id': value} for value in expected_ids
+    ])
     monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
     acks = []
 
@@ -1231,7 +1241,6 @@ def test_200_pages_boundary_completes_and_acks(tmp_path, monkeypatch):
     assert bot.calls[1][1]['message'] == [
         {'type': 'text', 'data': {'text': 'page-1'}},
     ]
-    expected_ids = [501 + index for index in range(200)]
     assert len(acks) == 1 and acks[0][0] == '2027-01-01'
     assert acks[0][1] == expected_ids
     record = state['reports']['2027-01-01']
@@ -1392,6 +1401,95 @@ def test_plugin_rejects_nonprintable_scenario_before_sending(tmp_path, monkeypat
     assert bot.calls == []
     assert not config.state_path.exists()
     assert 'error=invalid_report' in recorder.text
+
+
+def test_negative_message_id_responses_recorded_and_acked_in_order(tmp_path, monkeypatch):
+    config = make_config(tmp_path)
+    report = make_report(items=[item(0)])
+    pages = ['page-one', 'page-two']
+    monkeypatch.setattr(logic, 'render_pages', lambda report, max_chars=1200: list(pages))
+    bot = FakeBot(responses=[
+        {'message_id': 282238862},
+        {'message_id': -930645990},
+    ])
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+    acks = []
+    snapshots = []
+
+    def hook(call_number, action, params):
+        snapshots.append(read_state(config)['reports']['2027-01-01']['message_ids'])
+
+    bot.hook = hook
+
+    def handler(argv, _n):
+        if argv[3] == 'report-pending':
+            return pending_payload([report])
+        report_id, ids = ack_info(argv)
+        acks.append((report_id, ids, argv[5]))
+        return ack_ok(report_id, ids)
+
+    runner = RunnerRecorder(handler)
+    state = asyncio.run(plugin.run_worker(
+        config, runner_call=runner, sleep=no_sleep, max_cycles=1, now_fn=lambda: T0,
+    ))
+    assert len(bot.calls) == 2  # 负 id 不被当作失败重试
+    assert snapshots == [[], [282238862]]
+    assert acks == [(
+        '2027-01-01', [282238862, -930645990], '282238862,-930645990',
+    )]
+    record = state['reports']['2027-01-01']
+    assert record['status'] == 'acked'
+    assert record['message_ids'] == [282238862, -930645990]
+    saved = read_state(config)['reports']['2027-01-01']
+    assert saved['message_ids'] == [282238862, -930645990]
+
+
+def test_negative_message_id_resume_without_resending_and_ack(tmp_path, monkeypatch):
+    config = make_config(tmp_path)
+    report = make_report(items=[item(0)])
+    pages = ['page-one', 'page-two']
+    monkeypatch.setattr(logic, 'render_pages', lambda report, max_chars=1200: list(pages))
+    plugin.save_state(config.state_path, {
+        'schema_version': 1,
+        'reports': {
+            '2027-01-01': {
+                'status': 'sending',
+                'total_pages': 2,
+                'message_ids': [-930645990],
+                'updated_at': '2027-01-10T00:00:00Z',
+                'acked_at': None,
+            },
+        },
+    })
+    bot = FakeBot(responses=[{'message_id': -1906043843}])
+    monkeypatch.setattr(plugin, 'get_bots', lambda: {'100': bot})
+    ack_calls = []
+    pending_calls = []
+
+    def handler(argv, _n):
+        if argv[3] == 'report-pending':
+            pending_calls.append(1)
+            return pending_payload([report] if len(pending_calls) == 1 else [])
+        report_id, ids = ack_info(argv)
+        ack_calls.append((report_id, ids, argv[5]))
+        return ack_ok(report_id, ids)
+
+    runner = RunnerRecorder(handler)
+    delays, sleep = collect_sleeps()
+    state = asyncio.run(plugin.run_worker(
+        config, runner_call=runner, sleep=sleep, max_cycles=2, now_fn=lambda: T0,
+    ))
+    assert delays == [300.0]
+    assert len(bot.calls) == 1  # 只续发第 2 页，不重发已记录的第 1 页
+    parts = bot.calls[0][1]['message']
+    assert parts == [{'type': 'text', 'data': {'text': 'page-two'}}]
+    assert ack_calls == [(
+        '2027-01-01', [-930645990, -1906043843],
+        '-930645990,-1906043843',
+    )]
+    record = state['reports']['2027-01-01']
+    assert record['status'] == 'acked'
+    assert record['message_ids'] == [-930645990, -1906043843]
 
 
 # ---------------------------------------------------------------------------
