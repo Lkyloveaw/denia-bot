@@ -50,6 +50,8 @@ PLUGINS = (
      'description': '资源采样、状态卡、告警、日报和周报。', 'guide': True},
     {'id': 'grafana_alert', 'module': 'plugins.grafana_alert', 'label': 'Grafana 告警通知',
      'description': '轮询 Grafana 当前告警并推送到指定 QQ 群，支持重复提醒与恢复通知。', 'guide': False},
+    {'id': 'crowdsec_report', 'module': 'plugins.crowdsec_report', 'label': 'CrowdSec 每日封禁日报',
+     'description': '轮询 CrowdSec 每日新增封禁日报并分页推送到指定 QQ 群，支持 ack 与断点去重。', 'guide': False},
     {'id': 'bilibili', 'module': 'plugins.bilibili', 'label': 'B站动态订阅',
      'description': '按会话订阅 UP 主动态并推送卡片。', 'guide': True},
     {'id': 'disaster_warning', 'module': 'plugins.disaster_warning', 'label': '灾害预警',
