@@ -23,7 +23,7 @@ assert any(any(check.call is denied_command_fallback for check in matcher.rule.c
            and matcher.block for matcher in matchers[98])
 async def check_rules():
     for text, expected in (('.build feature/demo', True), ('.build feature/demo protect', True),
-                           ('.build', True),
+                           ('.build feature/demo none', True), ('.build', True),
                            ('.buildfoo', False), ('/build main', False), ('build main', False)):
         event, state = group_event(text), {}
         TrieRule.get_value(None, event, state)

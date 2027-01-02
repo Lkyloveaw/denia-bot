@@ -43,14 +43,32 @@ def valid_registered_build(source: str, version: str, dev_branch: str) -> bool:
     return valid_version(source) and not version
 
 
-def parse_registered_request(value: str, dev_branch: str) -> tuple[str, str] | None:
-    """Return the original ref and an optional dev-only version, never a shell fragment."""
-    match = re.fullmatch(r'[ \t]*(\S+)(?:[ \t]+([0-9.]+))?(?:[ \t]+protect)?[ \t]*', value)
+def parse_registered_request(value: str, dev_branch: str) -> tuple[str, str, bool] | None:
+    """Return (source, optional dev-only version, protect intent), never a shell fragment."""
+    match = re.fullmatch(r'[ \t]*(\S+(?:[ \t]+\S+)*)[ \t]*', value)
     if not match:
         return None
-    source, version = match.groups()
-    override = version or ''
-    return (source, override) if valid_registered_build(source, override, dev_branch) else None
+    tokens = re.split(r'[ \t]+', match[1])
+    if not 1 <= len(tokens) <= 3:
+        return None
+    source = tokens[0]
+    version = ''
+    protect = True
+    if len(tokens) == 2:
+        if tokens[1] in ('protect', 'none'):
+            protect = tokens[1] == 'protect'
+        else:
+            version = tokens[1]
+    elif len(tokens) == 3:
+        version, mode = tokens[1], tokens[2]
+        if mode not in ('protect', 'none'):
+            return None
+        protect = mode == 'protect'
+    if not valid_registered_build(source, version, dev_branch):
+        return None
+    if not protect and source != dev_branch:
+        return None
+    return source, version, protect
 
 
 def registered_product(data: dict[str, str], source: str, dev: bool, override: str) -> bool:
@@ -61,6 +79,16 @@ def registered_product(data: dict[str, str], source: str, dev: bool, override: s
             and data.get('target') == ('windows-protected-real' if dev else 'windows-protected-prod')
             and data.get('source') == ('branch/' if dev else 'tag/') + source
             and valid_version(version) and (not expected or version == expected))
+
+
+def unprotected_product(data: dict[str, str], dev_branch: str, override: str) -> bool:
+    """Validate the less strict unprotected dev build report (no registration/digest required)."""
+    version = data.get('version', '') or override
+    channel = data.get('channel', '')
+    return (data.get('target') == 'windows-real'
+            and data.get('source') == 'branch/' + dev_branch
+            and (not channel or channel == 'dev')
+            and valid_version(version) and (not override or version == override))
 
 
 def now() -> str:
@@ -92,7 +120,12 @@ class Report:
         return '构建成功 · 已回传' if self.uploaded else '构建成功 · 回传失败'
 
     def rows(self):
-        target = 'windows-protected · 基础保护（未加壳）' if self.target == 'windows-protected' else self.target
+        if self.target == 'windows-protected':
+            target = 'windows-protected · 基础保护（未加壳）'
+        elif self.target == 'windows-real':
+            target = 'windows-real · 未保护（测试）'
+        else:
+            target = self.target
         source = 'origin/' + self.branch
         if self.channel:
             source = ('branch/' if self.channel == 'dev' else 'tag/') + self.branch
@@ -142,25 +175,29 @@ def allowed_group(runner: Path) -> int | None:
 
 
 def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool = False,
-        dev_branch: str = '', dev_version: str = '') -> Report:
+        dev_branch: str = '', dev_version: str = '', dev_protect: bool = True) -> Report:
     """The trusted runner writes result.json and, only on success, artifact.exe."""
     if not valid_branch(branch) or not runner.is_absolute() or runner.suffix != '.py':
         raise ValueError('invalid build request')
     if dev_branch:
         if not valid_registered_build(branch, dev_version, dev_branch):
             raise ValueError('invalid registered build request')
-        protect = True
+        if not dev_protect and branch != dev_branch:
+            raise ValueError('invalid registered build request')
     elif dev_version:
         raise ValueError('version overrides require a registered runner')
     started = now()
     tick = time.monotonic()
     error = '执行器未返回有效结果，请检查本机构建日志。'
     argv = [sys.executable, '-I', str(runner), str(group_id), branch, str(output)]
-    suffix = '-protect' if protect else ''
     if dev_version:
         argv.append(dev_version)
-    if protect:
+    if dev_branch:
+        argv.append('protect' if dev_protect else 'none')
+    elif protect:
         argv.append('protect')
+    protected = bool(dev_protect) if dev_branch else bool(protect)
+    suffix = '-protect' if protected else ''
     data = {}
     try:
         proc = subprocess.run(argv,
@@ -176,19 +213,29 @@ def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool
         artifact = output / 'artifact.exe'
         if data.get('error'):
             error = data['error'][:240]
-        elif (proc.returncode == 0
-              and re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', ''))
-              and (registered_product(data, branch, branch == dev_branch, dev_version)
-                   if dev_branch else (data.get('target') == 'windows-protected') == protect)
-              and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}' + suffix + r'\.exe', data.get('filename', ''))
-              and not artifact.is_symlink() and artifact.is_file()):
-            with artifact.open('rb') as stream:
-                if stream.read(2) == b'MZ':
-                    if dev_branch:
-                        stream.seek(0)
-                        if hashlib.file_digest(stream, 'sha256').hexdigest() != data.get('artifact_sha256'):
-                            raise ValueError('registered artifact changed')
-                    error = ''
+        else:
+            commit_ok = bool(re.fullmatch('[a-f0-9]{40}(?:[a-f0-9]{24})?', data.get('commit', '')))
+            if dev_branch:
+                if dev_protect:
+                    product_ok = commit_ok and registered_product(
+                        data, branch, branch == dev_branch, dev_version)
+                else:
+                    product_ok = unprotected_product(data, dev_branch, dev_version)
+            else:
+                product_ok = (commit_ok
+                              and (data.get('target') == 'windows-protected') == protect)
+            if (proc.returncode == 0
+                    and product_ok
+                    and re.fullmatch(r'Ybbubble-[0-9]{4}-[0-9]{3,}' + re.escape(suffix) + r'\.exe',
+                                     data.get('filename', ''))
+                    and not artifact.is_symlink() and artifact.is_file()):
+                with artifact.open('rb') as stream:
+                    if stream.read(2) == b'MZ':
+                        if dev_branch and dev_protect:
+                            stream.seek(0)
+                            if hashlib.file_digest(stream, 'sha256').hexdigest() != data.get('artifact_sha256'):
+                                raise ValueError('registered artifact changed')
+                        error = ''
     except subprocess.TimeoutExpired:
         error = '构建超时，请检查执行器。'
     except (OSError, ValueError):
@@ -200,10 +247,17 @@ def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool
                     data.get('subject', '')[:240], data.get('target', ''), error)
     if dev_branch:
         report.channel = 'dev' if branch == dev_branch else 'stable'
-        report.version = data.get('version', dev_version if branch == dev_branch else branch)
+        if dev_protect:
+            report.version = data.get('version', dev_version if branch == dev_branch else branch)
+        else:
+            report.version = data.get('version') or dev_version or ''
     if not error:
         report.size = artifact.stat().st_size
         # Keep validating the runner's internal sequence name; publish only the verified channel/version.
-        report.filename = (f'Ybbubble-{report.channel.capitalize()}-{report.version}-x64.exe'
-                           if report.channel else data['filename'])
+        if report.channel:
+            suffix_name = '-unprotected' if dev_branch and not dev_protect else ''
+            report.filename = (f'Ybbubble-{report.channel.capitalize()}-{report.version}-x64'
+                               f'{suffix_name}.exe')
+        else:
+            report.filename = data['filename']
     return report

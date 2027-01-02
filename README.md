@@ -127,17 +127,20 @@ QQ 协议端 ── OneBot v11 反向 WebSocket ──> NoneBot2 + MuiceBot
 
 ### 可选：受信构建模式
 
-仅在执行器支持登记协议时设置 `QQBOT_BUILD_DEV_BRANCH=feature/demo` 并重启。未配置保留上述兼容模式。配置后仅接受三段数字 Tag（正式版）和指定分支（测试版），两者均默认保护，末尾可显式写 `protect`。
+仅在执行器支持登记协议时设置 `QQBOT_BUILD_DEV_BRANCH=feature/demo` 并重启。未配置保留上述兼容模式。配置后仅接受三段数字 Tag（正式版）和指定分支（测试版），两者均默认保护，末尾可显式写 `protect`；测试版分支还可写 `none` 取消保护（仅用于测试），Tag 不允许 `none`。
 
 - `.build 1.0.0` 只从同名远端 Tag 构建 stable，不可另传版本。
 - `.build feature/demo` 使用该分支最新提交中的版本；`.build feature/demo 1.0.1` 仍从相同分支构建 dev，只覆盖本次产物版本。版本为最多 64 个 ASCII 字符的 X.Y.Z，无前导零、前缀或后缀。
+- `.build feature/demo none` / `.build feature/demo 1.0.1 none`：取消 protect 保护，仅用于测试。执行器末尾参数传 `none`（不是 `protect`）；不要求 `registration`，但仍校验 `target=windows-real`、`source=branch/feature/demo`、`channel`（若提供须为 `dev`）、合法 `version`、无 `-protect` 后缀的 `Ybbubble-MMDD-NNN.exe` 文件名以及非 symlink 的 MZ 产物。`.build 1.0.0 none` 会提示用法并被拒绝。
+- `.build feature/demo protect` / `.build feature/demo 1.0.1 protect`：保持原保护构建行为，执行器末尾参数传 `protect`。
 
-执行器参数为 `<群号> <来源> <临时目录> [仅 dev 的指定版本] protect`。执行器必须复核允许的远端引用和提交、完成保护和可信登记，失败时不得降级。成功报告还需以字符串返回 `source`（`tag/版本` 或 `branch/分支`）、`channel`（stable/dev）、`version`、`registration=verified`、`artifact_sha256` 及 `target`（windows-protected-prod / windows-protected-real）。Bot 核对上述字段、文件摘要和保护包文件名后才回传。
+受信构建模式执行器参数为 `<群号> <来源> <临时目录> [仅 dev 的指定版本] protect`（`.build ... none` 时为 `none`）。保护模式执行器必须复核允许的远端引用和提交、完成保护和可信登记，失败时不得降级；成功报告还需以字符串返回 `source`（`tag/版本` 或 `branch/分支`）、`channel`（stable/dev）、`version`、`registration=verified`、`artifact_sha256` 及 `target`（windows-protected-prod / windows-protected-real）。Bot 核对上述字段、文件摘要和保护包文件名后才回传。`none` 模式不要求 `registration`/`artifact_sha256`，但仍须返回 `source=branch/<dev>`、`target=windows-real`、合法 `version` 与无 `-protect` 的 `Ybbubble-MMDD-NNN.exe`；Bot 核对 MZ 产物后才回传。
 
-受信构建的每日编号仅用于执行器内部校验。群文件、包内 EXE 和结果卡片统一使用 `Ybbubble-<Stable|Dev>-<X.Y.Z>-x64` 命名。版本取自已核验的构建结果，重命名不改变 EXE 内容或登记摘要。
+受信构建的每日编号仅用于执行器内部校验。群文件、包内 EXE 和结果卡片统一使用 `Ybbubble-<Stable|Dev>-<X.Y.Z>-x64` 命名（`none` 未保护测试包追加 `-unprotected`，卡片目标显示 `windows-real · 未保护（测试）`）。版本取自已核验的构建结果，重命名不改变 EXE 内容或登记摘要。
 
 - 正式版：`Ybbubble-Stable-1.0.3-x64.zip`，内含 `Ybbubble-Stable-1.0.3-x64.exe`。
-- 测试版：`Ybbubble-Dev-1.0.3-x64.zip`，内含 `Ybbubble-Dev-1.0.3-x64.exe`。
+- 测试版（保护）：`Ybbubble-Dev-1.0.3-x64.zip`，内含 `Ybbubble-Dev-1.0.3-x64.exe`。
+- 测试版（未保护，`.build ... none`）：`Ybbubble-Dev-1.0.3-x64-unprotected.zip`，内含 `Ybbubble-Dev-1.0.3-x64-unprotected.exe`。
 
 ## Ybbubble-Ops 运维插件（测试人员名单与账号封禁）
 
