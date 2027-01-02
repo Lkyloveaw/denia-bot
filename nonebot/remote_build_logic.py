@@ -220,7 +220,8 @@ def run(runner: Path, group_id: int, branch: str, output: Path, *, protect: bool
                     product_ok = commit_ok and registered_product(
                         data, branch, branch == dev_branch, dev_version)
                 else:
-                    product_ok = unprotected_product(data, dev_branch, dev_version)
+                    product_ok = commit_ok and unprotected_product(
+                        data, dev_branch, dev_version)
             else:
                 product_ok = (commit_ok
                               and (data.get('target') == 'windows-protected') == protect)

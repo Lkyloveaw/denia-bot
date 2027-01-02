@@ -469,6 +469,9 @@ def test_registered_unprotected_none_allows_missing_channel_version_fallback(tmp
 
 def test_registered_unprotected_none_fail_closed(tmp_path):
     cases = [
+        ('missing_commit', "commit='e'*40, ", ""),
+        ('short_commit', "commit='e'*40", "commit='e'*39"),
+        ('bad_commit_chars', "commit='e'*40", "commit='g'*40"),
         ('wrong_target', "target='windows-real'", "target='windows-protected-real'"),
         ('wrong_source', "source='branch/feature/demo'", "source='tag/1.0.0'"),
         ('wrong_channel', "channel='dev'", "channel='stable'"),
