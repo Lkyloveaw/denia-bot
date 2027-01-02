@@ -1,6 +1,8 @@
 """Use a disposable runner and real OneBot message objects, never a live bot or CI."""
 import asyncio
 import zipfile
+
+import pytest
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -213,18 +215,28 @@ def test_protected_upload_requires_matching_runner(tmp_path):
 def test_registered_source_and_version_allowlist():
     parse = logic.parse_registered_request
     dev = 'feature/demo'
-    for suffix in ('', ' protect'):
-        assert parse('1.0.0' + suffix, dev) == ('1.0.0', '')
-        assert parse(dev + suffix, dev) == (dev, '')
-        assert parse('  feature/demo\t1.0.1' + suffix + ' ', dev) == (dev, '1.0.1')
-    for arg in ('main', 'feature/other 1.0.1', '1.0.0 1.0.1', 'v1.0.1',
-                'feature/demo protect 1.0.1', 'feature/demo 1.0.1 protect extra',
-                'feature/demo\n1.0.1', 'feature/demo 1.0.1\n', 'feature/demo 1.2.3 4.5.6',
-                'feature/demo --version=1.0.1', 'feature/demo 1.0.1;foo'):
+    assert parse('1.0.0', dev) == ('1.0.0', '', True)
+    assert parse('1.0.0 protect', dev) == ('1.0.0', '', True)
+    assert parse(dev, dev) == (dev, '', True)
+    assert parse(dev + ' protect', dev) == (dev, '', True)
+    assert parse(dev + ' none', dev) == (dev, '', False)
+    assert parse('  feature/demo\t1.0.1  ', dev) == (dev, '1.0.1', True)
+    assert parse(dev + ' 1.0.1 protect', dev) == (dev, '1.0.1', True)
+    assert parse(dev + ' 1.0.1 none', dev) == (dev, '1.0.1', False)
+    for arg in (
+        'main', 'feature/other 1.0.1', '1.0.0 1.0.1', 'v1.0.1',
+        '1.0.0 none', '1.0.0 protect none',
+        'feature/demo protect 1.0.1', 'feature/demo none 1.0.1',
+        'feature/demo 1.0.1 protect extra', 'feature/demo 1.0.1 none extra',
+        'feature/demo protect none', 'feature/demo none protect',
+        'feature/demo\n1.0.1', 'feature/demo 1.0.1\n', 'feature/demo 1.2.3 4.5.6',
+        'feature/demo --version=1.0.1', 'feature/demo 1.0.1;foo', '',
+    ):
         assert parse(arg, dev) is None, arg
     for bad in ('1.2', '00.1.0', '1.2.3.4', '1.0.1-beta', '1.0.1+abc', '１.０.１',
                 '1.2.' + '9'*61, 'v1.0.1'):
         assert parse(f'{dev} {bad}', dev) is None, bad
+        assert parse(f'{dev} {bad} none', dev) is None, bad
         assert parse(bad, dev) is None, bad
 
 
@@ -278,7 +290,8 @@ def test_registered_commands_send_zip_containing_only_verified_exe(tmp_path):
             assert version in report.plain() and channel in report.html()
         assert send.await_count == 5
         with patch.object(logic, 'run') as run:
-            for arg in ['feature/demo 01.2.3', '1.0.0 1.1.1', 'other 1.0.1', 'feature/demo protect extra']:
+            for arg in ['feature/demo 01.2.3', '1.0.0 1.1.1', 'other 1.0.1', 'feature/demo protect extra',
+                    '1.0.0 none', 'feature/demo none extra', 'feature/demo 1.0.1 none protect']:
                 bot = AsyncMock()
                 asyncio.run(plugin.handle(bot, group_event('.build ' + arg), Message(arg)))
                 assert '用法' in str(bot.send.await_args.args[1])
@@ -369,3 +382,230 @@ def test_upload_network_timeout_is_unconfirmed_and_not_replayed(tmp_path):
     assert 'Ybbubble-1217-001.zip' in report.detail and 'WebSocket' not in report.detail
     assert [c.args[0] for c in bot.call_api.await_args_list] == ['set_msg_emoji_like', 'upload_group_file']
     assert not list(tmp_path.glob('*.zip'))
+
+
+UNPROTECTED_RUNNER = '''
+import json, sys
+from pathlib import Path
+group, source, out, *args = sys.argv[1:]
+assert args[-1:] == ['none'], args
+assert group == '123456789'
+assert source == 'feature/demo'
+assert len(args) in (1, 2)
+version = args[0] if len(args) == 2 else '0.2.3'
+binary = b'MZ' + source.encode() + version.encode()
+Path(out, 'artifact.exe').write_bytes(binary)
+record = dict(
+    source='branch/feature/demo', commit='e'*40, version=version,
+    target='windows-real', channel='dev', filename='Ybbubble-1217-001.exe',
+)
+Path(out, 'result.json').write_text(json.dumps(record), encoding='utf-8')
+'''
+
+
+def test_registered_unprotected_none_build_and_report(tmp_path):
+    runner = tmp_path / 'runner.py'
+    runner.write_text(UNPROTECTED_RUNNER, encoding='utf-8')
+    out = tmp_path / 'out1'
+    out.mkdir()
+    report = logic.run(
+        runner, GROUP, 'feature/demo', out,
+        dev_branch='feature/demo', dev_version='1.0.5', dev_protect=False,
+    )
+    assert not report.error
+    assert report.target == 'windows-real' and report.channel == 'dev'
+    assert report.version == '1.0.5'
+    assert report.filename == 'Ybbubble-Dev-1.0.5-x64-unprotected.exe'
+    assert 'windows-real · 未保护（测试）' in report.plain()
+    assert 'windows-real · 未保护（测试）' in report.html()
+    assert report.filename in report.plain() and report.filename in report.html()
+
+    out2 = tmp_path / 'out2'
+    out2.mkdir()
+    report = logic.run(
+        runner, GROUP, 'feature/demo', out2,
+        dev_branch='feature/demo', dev_protect=False,
+    )
+    assert not report.error and report.version == '0.2.3'
+    assert report.filename == 'Ybbubble-Dev-0.2.3-x64-unprotected.exe'
+
+    # 默认 dev_protect=True 仍按保护构建要求 argv 含 protect，不匹配 none runner。
+    out3 = tmp_path / 'out3'
+    out3.mkdir()
+    protected = logic.run(
+        runner, GROUP, 'feature/demo', out3,
+        dev_branch='feature/demo', dev_version='1.0.5',
+    )
+    assert protected.error and not protected.filename
+
+    # tag 形态永远不允许 none。
+    with pytest.raises(ValueError):
+        logic.run(
+            runner, GROUP, '1.0.0', tmp_path,
+            dev_branch='feature/demo', dev_protect=False,
+        )
+
+
+def test_registered_unprotected_none_allows_missing_channel_version_fallback(tmp_path):
+    code = UNPROTECTED_RUNNER.replace(
+        "    target='windows-real', channel='dev', filename='Ybbubble-1217-001.exe',\n",
+        "    target='windows-real', filename='Ybbubble-1217-001.exe',\n",
+    ).replace(
+        "    source='branch/feature/demo', commit='e'*40, version=version,\n",
+        "    source='branch/feature/demo', commit='e'*40,\n",
+    )
+    runner = tmp_path / 'runner.py'
+    runner.write_text(code, encoding='utf-8')
+    out = tmp_path / 'out'
+    out.mkdir()
+    report = logic.run(
+        runner, GROUP, 'feature/demo', out,
+        dev_branch='feature/demo', dev_version='1.0.7', dev_protect=False,
+    )
+    assert not report.error
+    assert report.version == '1.0.7'
+    assert report.filename == 'Ybbubble-Dev-1.0.7-x64-unprotected.exe'
+
+
+def test_registered_unprotected_none_fail_closed(tmp_path):
+    cases = [
+        ('missing_commit', "commit='e'*40, ", ""),
+        ('short_commit', "commit='e'*40", "commit='e'*39"),
+        ('bad_commit_chars', "commit='e'*40", "commit='g'*40"),
+        ('wrong_target', "target='windows-real'", "target='windows-protected-real'"),
+        ('wrong_source', "source='branch/feature/demo'", "source='tag/1.0.0'"),
+        ('wrong_channel', "channel='dev'", "channel='stable'"),
+        ('version_mismatch', "version=version", "version='1.0.6'"),
+        ('invalid_version', "version=version", "version='v1'"),
+        ('protect_filename', "filename='Ybbubble-1217-001.exe'",
+         "filename='Ybbubble-1217-001-protect.exe'"),
+        ('bad_filename', "filename='Ybbubble-1217-001.exe'",
+         "filename='../Ybbubble-1217-001.exe'"),
+        ('bad_magic', "binary = b'MZ' +", "binary = b'PK' +"),
+        ('nonzero_exit', "Path(out, 'result.json').write_text(json.dumps(record), encoding='utf-8')",
+         "Path(out, 'result.json').write_text(json.dumps(record), encoding='utf-8')\nsys.exit(1)"),
+        ('missing_artifact', "Path(out, 'artifact.exe').write_bytes(binary)", "pass"),
+    ]
+    for index, (label, old, new) in enumerate(cases):
+        assert old in UNPROTECTED_RUNNER, label
+        runner = tmp_path / f'runner-{label}.py'
+        runner.write_text(UNPROTECTED_RUNNER.replace(old, new), encoding='utf-8')
+        out = tmp_path / f'out-{index}'
+        out.mkdir()
+        report = logic.run(
+            runner, GROUP, 'feature/demo', out,
+            dev_branch='feature/demo', dev_version='1.0.5', dev_protect=False,
+        )
+        assert report.error and not report.filename, label
+
+    # 产物为 symlink 时拒绝。
+    symlink_code = UNPROTECTED_RUNNER.replace(
+        "Path(out, 'artifact.exe').write_bytes(binary)",
+        "import os\n"
+        "outside = Path(out).parent / 'outside.exe'\n"
+        "outside.write_bytes(binary)\n"
+        "os.symlink(outside, Path(out, 'artifact.exe'))",
+    )
+    runner = tmp_path / 'runner-symlink.py'
+    runner.write_text(symlink_code, encoding='utf-8')
+    out = tmp_path / 'out-symlink'
+    out.mkdir()
+    report = logic.run(
+        runner, GROUP, 'feature/demo', out,
+        dev_branch='feature/demo', dev_version='1.0.5', dev_protect=False,
+    )
+    assert report.error and not report.filename
+
+
+def test_registered_unprotected_error_message_truncation(tmp_path):
+    long_error = 'E' * 300
+    runner = tmp_path / 'runner.py'
+    runner.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "group, source, out, *args = sys.argv[1:]\n"
+        f"Path(out, 'result.json').write_text(json.dumps({{'error': {long_error!r}}}), encoding='utf-8')\n"
+        "sys.exit(1)\n",
+        encoding='utf-8',
+    )
+    out = tmp_path / 'out'
+    out.mkdir()
+    report = logic.run(
+        runner, GROUP, 'feature/demo', out,
+        dev_branch='feature/demo', dev_protect=False,
+    )
+    assert report.error == 'E' * 240 and not report.filename
+
+
+def test_plugin_registered_passes_protect_intent_to_run():
+    dev = 'feature/demo'
+    with (patch.object(plugin, '_DEV_BRANCH', dev), patch.object(plugin, '_GROUP', GROUP),
+          patch.object(plugin, 'acknowledge', new_callable=AsyncMock),
+          patch.object(plugin, 'send_report', new_callable=AsyncMock)):
+        for command, expected_version, expected_protect in (
+            ('feature/demo', '', True),
+            ('feature/demo 1.1.5', '1.1.5', True),
+            ('feature/demo protect', '', True),
+            ('feature/demo 1.1.5 protect', '1.1.5', True),
+            ('feature/demo none', '', False),
+            ('feature/demo 1.1.5 none', '1.1.5', False),
+            ('1.1.5', '', True),
+            ('1.1.5 protect', '', True),
+        ):
+            with patch.object(
+                logic, 'run', return_value=logic.Report('x', '', '', '', error='stop'),
+            ) as run:
+                bot = AsyncMock()
+                event = group_event('.build ' + command)
+                asyncio.run(plugin.handle(bot, event, Message(command)))
+                run.assert_called_once()
+                args, kwargs = run.call_args
+                assert args == (plugin._RUNNER, GROUP, command.split()[0], run.call_args.args[3])
+                assert kwargs == {
+                    'dev_branch': dev,
+                    'dev_version': expected_version,
+                    'dev_protect': expected_protect,
+                }
+
+
+def test_handle_unprotected_none_upload_and_card(tmp_path):
+    runner = tmp_path / 'runner.py'
+    runner.write_text(UNPROTECTED_RUNNER, encoding='utf-8')
+    config = SimpleNamespace(cache_dir=tmp_path, container_cache_dir='/shared')
+    with (patch.object(plugin, '_DEV_BRANCH', 'feature/demo'),
+          patch.object(plugin, '_GROUP', GROUP), patch.object(plugin, '_RUNNER', runner),
+          patch('media_parser.core.config.PluginConfig', return_value=config),
+          patch.object(plugin, 'send_report', new_callable=AsyncMock) as send):
+        bot, uploads = delivery_bot(tmp_path)
+        event = group_event('.build feature/demo 1.0.5 none')
+        asyncio.run(plugin.handle(bot, event, Message('feature/demo 1.0.5 none')))
+        report = send.await_args.args[-1]
+        assert report.uploaded and not report.error
+        assert report.target == 'windows-real'
+        assert report.filename == 'Ybbubble-Dev-1.0.5-x64-unprotected.zip'
+        check_zip(uploads[0], 'Ybbubble-Dev-1.0.5-x64-unprotected.exe',
+                  b'MZfeature/demo1.0.5')
+        assert 'windows-real · 未保护（测试）' in report.plain()
+        assert 'windows-real · 未保护（测试）' in report.html()
+        assert report.filename in report.plain() and report.filename in report.html()
+
+
+def test_plugin_registered_usage_mentions_none_and_rejects_tag_none():
+    dev = 'feature/demo'
+    with (patch.object(plugin, '_DEV_BRANCH', dev), patch.object(plugin, '_GROUP', GROUP),
+          patch.object(plugin, 'acknowledge', new_callable=AsyncMock),
+          patch.object(plugin, 'send_report', new_callable=AsyncMock)):
+        assert '[none]' in plugin._usage_text()
+        assert 'protect' in plugin._usage_text()
+        bot = AsyncMock()
+        asyncio.run(plugin.handle(
+            bot, group_event('.build 1.1.5 none'), Message('1.1.5 none'),
+        ))
+        notice = str(bot.send.await_args.args[1])
+        assert '用法' in notice and '[none]' in notice
+        bot.reset_mock()
+        asyncio.run(plugin.handle(
+            bot, group_event('.build feature/demo none extra'),
+            Message('feature/demo none extra'),
+        ))
+        assert '用法' in str(bot.send.await_args.args[1])

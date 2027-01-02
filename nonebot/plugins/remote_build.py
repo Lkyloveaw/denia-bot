@@ -17,8 +17,14 @@ from command_policy import has_command_prefix
 from private_env import get_private
 
 _DEV_BRANCH = get_private('QQBOT_BUILD_DEV_BRANCH')
-_USAGE = (f'.build X.Y.Z 或 .build {_DEV_BRANCH} [X.Y.Z]，默认 protect' if _DEV_BRANCH
-          else '.build <branch> [protect]，默认无保护。基础保护示例：.build feature/demo protect')
+def _usage_text() -> str:
+    if _DEV_BRANCH:
+        return (f'.build X.Y.Z 或 .build {_DEV_BRANCH} [X.Y.Z] [protect|none]'
+                '（可选 [none] 取消保护，仅用于测试；默认 protect）')
+    return '.build <branch> [protect]，默认无保护。基础保护示例：.build feature/demo protect'
+
+
+_USAGE = _usage_text()
 __plugin_meta__ = PluginMetadata(name='remote_build', description='远程构建与产物回传', usage=_USAGE)
 matcher = on_command('build', rule=has_command_prefix, force_whitespace=True, priority=5, block=True)
 # Highway may still be retrying chunks after the ordinary media timeout.
@@ -30,7 +36,8 @@ if _GROUP is not None:
     if _DEV_BRANCH:
         gate_logic.register_help_rows([
             ('build X.Y.Z', '正式版，版本取自 Tag，保护登记后回传 ZIP（仅指定群）'),
-            (f'build {_DEV_BRANCH} [X.Y.Z]', '测试版，选填本次版本，保护登记后回传 ZIP（仅指定群）'),
+            (f'build {_DEV_BRANCH} [X.Y.Z] [protect|none]',
+             '测试版，选填本次版本；默认保护登记后回传 ZIP，[none] 取消保护仅用于测试（windows-real，仅指定群）'),
         ])
     else:
         gate_logic.register_help_rows([('build <branch> [protect]', '构建并回传 ZIP，默认无保护，加 protect 启用基础保护（仅指定群）')])
@@ -121,11 +128,14 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
     request = (logic.parse_registered_request(raw, _DEV_BRANCH) if _DEV_BRANCH
                else logic.parse_request(raw))
     if any(segment.type != 'text' for segment in args) or request is None:
-        await bot.send(event, '用法：' + _USAGE)
+        await bot.send(event, '用法：' + _usage_text())
         return
-    branch, option = request
-    kwargs = ({'dev_branch': _DEV_BRANCH, 'dev_version': option} if _DEV_BRANCH
-              else {'protect': option})
+    if _DEV_BRANCH:
+        branch, version, protect = request
+        kwargs = {'dev_branch': _DEV_BRANCH, 'dev_version': version, 'dev_protect': protect}
+    else:
+        branch, protect = request
+        kwargs = {'protect': protect}
     if _slot.locked():
         await bot.send(event, '已有构建正在执行或回传，请稍后重试。')
         return
